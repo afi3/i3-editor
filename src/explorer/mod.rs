@@ -94,6 +94,13 @@ impl ExplorerState {
     /// Whether the explorer would show `path`. File watching uses the same
     /// rules so ignored build output never rebuilds the tree.
     pub fn is_visible(&self, path: &Path) -> bool {
+        // The explorer only renders entries below its root; watcher events from
+        // config directories or other workspace roots are not ours to judge.
+        // This must run before the matcher: `matched_path_or_any_parents`
+        // panics when handed an absolute path outside its root.
+        if !path.starts_with(&self.root) {
+            return false;
+        }
         // Showing hidden files also reveals entries hidden by `.gitignore`, so
         // a file such as `.env` becomes reachable with one toggle.
         if self.show_hidden {

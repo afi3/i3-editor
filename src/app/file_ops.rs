@@ -144,6 +144,9 @@ impl App {
         }
         if active_moved {
             self.state.explorer.root = self.state.workspaces.active().root.clone();
+            // The ignore matcher is rooted at the old directory; leaving it
+            // stale makes later watcher paths look outside their root.
+            self.state.explorer.refresh();
         }
     }
 

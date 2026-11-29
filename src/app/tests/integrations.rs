@@ -143,6 +143,42 @@ fn external_documents_are_watched_outside_the_workspace_root() {
 }
 
 #[test]
+fn watcher_events_outside_the_workspace_root_do_not_panic() {
+    let (mut app, dir) = fixture("one\n");
+    // A non-empty matcher is what makes the ignore crate assert on foreign paths.
+    std::fs::write(dir.join(".gitignore"), "target/\n").expect("gitignore");
+    app.state.explorer.refresh();
+
+    let outside = std::env::temp_dir()
+        .join(format!("i3-outside-watch-{}", std::process::id()))
+        .join("config.toml");
+    assert!(
+        !app.state.explorer.is_visible(&outside),
+        "paths outside the workspace root are never explorer rows"
+    );
+
+    let workspace = app.state.workspaces.active().id;
+    let watcher = crate::watch::Watcher::empty().expect("watcher");
+    watcher.inject_for_test(Ok(notify::Event {
+        kind: notify::EventKind::Modify(notify::event::ModifyKind::Any),
+        paths: vec![outside],
+        attrs: Default::default(),
+    }));
+    app.watchers.push((workspace, watcher));
+
+    app.pump_watcher();
+    assert!(
+        app.state
+            .explorer
+            .rows
+            .iter()
+            .any(|row| row.name == "note.txt"),
+        "a foreign event must leave the tree intact"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn external_change_to_a_dirty_buffer_is_reported_not_reloaded() {
     let (mut app, dir) = fixture("one\n");
     let path = app

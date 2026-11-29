@@ -13,7 +13,9 @@ implemented and verified before the next one started.
   macOS/Linux harness with automatic context, hard budgets, non-Rust LSP
   verification, MCP subscriptions, and macOS/Linux keyring support. Maturity
   work after `v0.2.2` ships as `v0.2.3`, `v0.2.4`, and so on; `v0.2.4` is the
-  AI panel follow-up. No `v0.3.0` is planned. Supported run targets are macOS and Linux.
+  AI panel follow-up, and `v0.2.5` fixes the explorer watcher panic on paths
+  outside the workspace root. No `v0.3.0` is planned. Supported run targets are
+  macOS and Linux.
 
 ## Phase 1 — Terminal foundation and pane skeleton: done
 
@@ -1326,3 +1328,32 @@ hand-editing `config.toml`. No new subsystem or dependency.
 - [x] `cargo fmt --check` -> clean.
 - [x] The tagged release installs and reports `i3-editor 0.2.4`; the aarch64
       macOS asset passes its SHA-256 and `install.sh --version 0.2.4` installs it.
+
+## Release v0.2.5 — shipped
+
+Shipped as `v0.2.5` on 2026-11-29. A patch release for a crash in the explorer
+watcher: events outside the workspace root could panic the editor through
+`ignore`'s gitignore matcher. No new subsystem, dependency, or configuration.
+
+### Shipped scope
+
+- **Explorer watcher crash** (2026-11-29). The workspace watcher also reports
+  config and plugin directories, and `retarget_workspaces` used to move the
+  explorer root without rebuilding its ignore matcher. Either way,
+  `ExplorerState::is_visible` handed an absolute path outside the matcher root
+  to `Gitignore::matched_path_or_any_parents`, which panics with
+  `path is expected to be under the root`. Paths outside the explorer root are
+  now never visible, and moving a workspace root refreshes the matcher. Covered
+  by `watcher_events_outside_the_workspace_root_do_not_panic`.
+
+### Delivery checklist
+
+- [x] Full suite, fmt, and clippy pass.
+- [x] README, ROADMAP, and the docs page updated for this release.
+- [x] Version `0.2.5` and tag `v0.2.5` point at the release commit.
+
+### Acceptance
+
+- [x] `cargo test` -> 749 passed, 1 ignored (742 lib, 6 CLI, 1 PTY).
+- [x] `cargo clippy --all-targets --all-features --locked` -> 0 warnings.
+- [x] `cargo fmt --check` -> clean.

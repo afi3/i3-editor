@@ -33,7 +33,7 @@ curl -fsSL https://raw.githubusercontent.com/afi3/i3-editor/main/install.sh \
 
 # pinned version
 curl -fsSL https://raw.githubusercontent.com/afi3/i3-editor/main/install.sh \
-  | sh -s -- --version 0.2.4
+  | sh -s -- --version 0.2.5
 
 # update an existing install (installer or the binary itself)
 i3-editor --update
@@ -1494,13 +1494,13 @@ cargo test
 cargo clippy --all-targets --all-features
 
 # 2. commit, then tag the same commit
-git tag -a v0.2.4 -m "v0.2.4"
+git tag -a v0.2.5 -m "v0.2.5"
 git push origin main
-git push origin v0.2.4
+git push origin v0.2.5
 
 # 3. the release workflow builds four targets and publishes assets:
 #    i3-editor-<target>.tar.gz + .sha256
-gh release view v0.2.4
+gh release view v0.2.5
 
 # 4. the docs page is deployed by .github/workflows/pages.yml whenever a push
 #    touches docs/. Pages uses GitHub Actions as its source (already enabled for
