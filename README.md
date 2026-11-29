@@ -553,10 +553,12 @@ keyring_account = ""
 # fallback_providers are tried in order after an exhausted request fails.
 # compaction_provider names a provider used only for summaries and branch reports.
 # subagent_provider names a provider used only for native/task subagents.
+# vision_provider handles requests containing image parts.
 # active_provider = "openrouter"
 # fallback_providers = ["local", "anthropic"]
 # compaction_provider = "local"
 # subagent_provider = "local"
+# vision_provider = "local"
 # [ai.providers.openrouter]
 # base_url = "https://openrouter.ai/api/v1"
 # model = "anthropic/claude-sonnet-4"
@@ -630,9 +632,10 @@ is unavailable; MCP servers are not sandboxed by this option.
   try in order after a request exhausts its retries; a fallback switches the
   running session only, and never runs after partial streamed output.
   `compaction_provider` selects a different provider for compaction and branch
-  summaries, and `subagent_provider` for `native/task`, without changing the
-  main chat provider. `ai_roles` shows the effective chat, compaction, and
-  subagent models plus the fallback order. A key typed into the last field is stored as `api_key`
+  summaries, `subagent_provider` for `native/task`, and `vision_provider` for
+  requests that contain image parts, without changing the main chat provider.
+  `ai_roles` shows the effective chat, compaction, subagent, and vision models
+  plus the fallback order. A key typed into the last field is stored as `api_key`
   in `config.toml` — plaintext, mode `0600`, and it takes precedence over the
   env var and keyring only when no keyring is configured; leaving it empty keeps
   the env/keyring path. All three commands edit `config.toml` in place and apply

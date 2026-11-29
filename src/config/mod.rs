@@ -174,6 +174,8 @@ pub struct AiConfig {
     pub compaction_provider: String,
     /// Named provider used for native/task subagents; empty uses the active one.
     pub subagent_provider: String,
+    /// Named provider used when a request contains image parts.
+    pub vision_provider: String,
     /// Inject the workspace's MEMORY.md into the system prompt.
     pub workspace_memory: bool,
     /// Named verification commands the model may run by name.
@@ -278,6 +280,7 @@ impl Default for AiConfig {
             idle_compact: false,
             compaction_provider: String::new(),
             subagent_provider: String::new(),
+            vision_provider: String::new(),
             workspace_memory: true,
             verify: BTreeMap::new(),
             verify_after_edit: false,
@@ -345,6 +348,11 @@ impl AiConfig {
     /// Effective settings for a native/task subagent.
     pub fn subagent_config(&self) -> Self {
         self.role_config(&self.subagent_provider)
+    }
+
+    /// Effective settings for a request that carries image parts.
+    pub fn vision_config(&self) -> Self {
+        self.role_config(&self.vision_provider)
     }
 
     fn role_config(&self, provider: &str) -> Self {
@@ -1027,6 +1035,7 @@ pub fn load_from(path: &Path) -> (AppConfig, Vec<String>) {
     for (label, provider) in [
         ("compaction_provider", &mut config.ai.compaction_provider),
         ("subagent_provider", &mut config.ai.subagent_provider),
+        ("vision_provider", &mut config.ai.vision_provider),
     ] {
         *provider = provider.trim().to_string();
         if !provider.is_empty() && !config.ai.providers.contains_key(provider) {
@@ -1111,6 +1120,7 @@ const AI_KEYS: &[&str] = &[
     "idle_compact",
     "compaction_provider",
     "subagent_provider",
+    "vision_provider",
     "workspace_memory",
     "verify",
     "max_session_tokens",
@@ -1915,29 +1925,33 @@ mod strict_tests {
         let path = dir.join("config.toml");
         std::fs::write(
             &path,
-            "[ai]\nactive_provider = \"main\"\ncompaction_provider = \"cheap\"\nsubagent_provider = \"cheap\"\n\n[ai.providers.main]\nbase_url = \"http://main/v1\"\nmodel = \"main-model\"\n\n[ai.providers.cheap]\nbase_url = \"http://cheap/v1\"\nmodel = \"cheap-model\"\n",
+            "[ai]\nactive_provider = \"main\"\ncompaction_provider = \"cheap\"\nsubagent_provider = \"cheap\"\nvision_provider = \"cheap\"\n\n[ai.providers.main]\nbase_url = \"http://main/v1\"\nmodel = \"main-model\"\n\n[ai.providers.cheap]\nbase_url = \"http://cheap/v1\"\nmodel = \"cheap-model\"\n",
         )
         .expect("write");
         let (config, warnings) = load_from(&path);
         assert!(!warnings.iter().any(|w| w.contains("compaction_provider")));
         assert!(!warnings.iter().any(|w| w.contains("subagent_provider")));
+        assert!(!warnings.iter().any(|w| w.contains("vision_provider")));
         assert_eq!(config.ai.model, "main-model");
         let summary = config.ai.summary_config();
         let subagent = config.ai.subagent_config();
+        let vision = config.ai.vision_config();
         assert_eq!(summary.model, "cheap-model");
         assert_eq!(summary.base_url, "http://cheap/v1");
         assert_eq!(subagent.model, "cheap-model");
         assert_eq!(subagent.base_url, "http://cheap/v1");
+        assert_eq!(vision.model, "cheap-model");
         assert_eq!(config.ai.model, "main-model", "role clones only");
 
         std::fs::write(
             &path,
-            "[ai]\ncompaction_provider = \"missing\"\nsubagent_provider = \"missing\"\n",
+            "[ai]\ncompaction_provider = \"missing\"\nsubagent_provider = \"missing\"\nvision_provider = \"missing\"\n",
         )
         .expect("write");
         let (config, warnings) = load_from(&path);
         assert!(config.ai.compaction_provider.is_empty());
         assert!(config.ai.subagent_provider.is_empty());
+        assert!(config.ai.vision_provider.is_empty());
         assert!(
             warnings
                 .iter()
@@ -1950,6 +1964,12 @@ mod strict_tests {
                 .iter()
                 .any(|warning| warning.contains("subagent_provider")
                     && warning.contains("missing")),
+            "{warnings:?}"
+        );
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.contains("vision_provider") && warning.contains("missing")),
             "{warnings:?}"
         );
         std::fs::remove_dir_all(&dir).ok();

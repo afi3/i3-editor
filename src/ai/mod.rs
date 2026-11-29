@@ -33,6 +33,19 @@ impl ApiFormat {
     }
 }
 
+pub(crate) fn messages_have_images(messages: &[Value]) -> bool {
+    messages.iter().any(|message| {
+        message
+            .get("content")
+            .and_then(Value::as_array)
+            .is_some_and(|parts| {
+                parts
+                    .iter()
+                    .any(|part| part.get("type").and_then(Value::as_str) == Some("image"))
+            })
+    })
+}
+
 fn api_format(config: &AiConfig) -> ApiFormat {
     ApiFormat::parse(&config.api_format)
 }
@@ -2042,6 +2055,20 @@ mod tests {
             messages_url("https://api.anthropic.com/v1"),
             "https://api.anthropic.com/v1/messages"
         );
+    }
+
+    #[test]
+    fn image_parts_are_detected_for_vision_routing() {
+        assert!(!messages_have_images(&[
+            json!({"role": "user", "content": "text"})
+        ]));
+        assert!(!messages_have_images(&[
+            json!({"role": "user", "content": [{"type": "text", "text": "x"}]})
+        ]));
+        assert!(messages_have_images(&[json!({
+            "role": "user",
+            "content": [{"type": "image", "mimeType": "image/png", "data": "YWJj"}]
+        })]));
     }
 
     #[test]

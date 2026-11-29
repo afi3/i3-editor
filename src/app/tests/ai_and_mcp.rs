@@ -3158,6 +3158,7 @@ fn ai_roles_overlay_lists_chat_summary_subagent_and_fallbacks() {
         ai.model = "main-model".to_string();
         ai.compaction_provider = "cheap".to_string();
         ai.subagent_provider = "cheap".to_string();
+        ai.vision_provider = "cheap".to_string();
         ai.fallback_providers = vec!["cheap".to_string()];
     }
     app.dispatch(Command::AiRoles).expect("roles");
@@ -3171,6 +3172,7 @@ fn ai_roles_overlay_lists_chat_summary_subagent_and_fallbacks() {
     assert!(lines.contains("chat: main"), "{lines}");
     assert!(lines.contains("compaction: cheap (cheap-model)"), "{lines}");
     assert!(lines.contains("subagent: cheap (cheap-model)"), "{lines}");
+    assert!(lines.contains("vision: cheap (cheap-model)"), "{lines}");
     assert!(lines.contains("fallbacks: cheap"), "{lines}");
     std::fs::remove_dir_all(&dir).ok();
 }

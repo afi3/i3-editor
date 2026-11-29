@@ -800,6 +800,7 @@ impl App {
         };
         let summary = config.summary_config();
         let subagent = config.subagent_config();
+        let vision = config.vision_config();
         let mut lines = vec![
             format!("chat: {chat}"),
             format!("  model: {}", config.model),
@@ -807,6 +808,7 @@ impl App {
             format!("  base_url: {}", config.base_url),
             role("compaction", &config.compaction_provider, &summary.model),
             role("subagent", &config.subagent_provider, &subagent.model),
+            role("vision", &config.vision_provider, &vision.model),
             format!(
                 "fallbacks: {}",
                 if config.fallback_providers.is_empty() {
@@ -2172,9 +2174,14 @@ impl App {
             self.state.ai.busy = false;
             return;
         }
-        let config = self.state.config.ai.clone();
+        let base_config = self.state.config.ai.clone();
         let tools = self.ai_tool_definitions();
         let messages = self.ai_request_messages();
+        let config = if crate::ai::messages_have_images(&messages) {
+            base_config.vision_config()
+        } else {
+            base_config
+        };
         let mut trim_config = config.clone();
         if self.ai_context_pressure(&config) {
             trim_config.max_context_tokens =

@@ -462,8 +462,9 @@ the latest, then stops instead of issuing another model request. `AiConfig::summ
 activates `[ai] compaction_provider` in a clone, so compaction and branch
 summaries can use a cheaper model while the main conversation keeps its active
 provider; `subagent_config` does the same for `native/task` through
-`[ai] subagent_provider`. `ai_roles` renders those effective models, the chat
-provider, and the fallback order without exposing keys. With
+`[ai] subagent_provider`, and `vision_config` for requests containing image
+parts through `[ai] vision_provider`. `ai_roles` renders those effective
+models, the chat provider, and the fallback order without exposing keys. With
 `[ai] idle_compact`, a completed foreground turn at 75% of
 `max_context_tokens` triggers that manual path automatically once; it never
 runs while a background objective is active.
