@@ -105,6 +105,7 @@ pub enum Command {
     AiImportSession,
     AiExportSession,
     AiNote,
+    AiRoles,
     AiLabel,
     AiCheckpoint,
     AiRewind,
@@ -360,6 +361,7 @@ impl Command {
                 "Export the AI session JSONL to the workspace",
             ),
             Command::AiNote => ("ai_note", "Add a workspace memory note"),
+            Command::AiRoles => ("ai_roles", "Show AI provider roles"),
             Command::AiLabel => ("ai_label", "Label the current conversation entry"),
             Command::AiCheckpoint => ("ai_checkpoint", "Mark a conversation checkpoint"),
             Command::AiRewind => ("ai_rewind", "Rewind to the checkpoint with a report"),
@@ -442,6 +444,7 @@ impl Command {
             | Command::AiImportSession
             | Command::AiExportSession
             | Command::AiNote
+            | Command::AiRoles
             | Command::AiLabel
             | Command::AiCheckpoint
             | Command::AiRewind
@@ -721,6 +724,7 @@ impl Command {
             Command::AiImportSession,
             Command::AiExportSession,
             Command::AiNote,
+            Command::AiRoles,
             Command::AiLabel,
             Command::AiCheckpoint,
             Command::AiRewind,
@@ -916,6 +920,7 @@ mod tests {
             Command::AiImportSession,
             Command::AiExportSession,
             Command::AiNote,
+            Command::AiRoles,
             Command::AiLabel,
             Command::AiCheckpoint,
             Command::AiRewind,

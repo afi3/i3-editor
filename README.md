@@ -630,7 +630,8 @@ is unavailable; MCP servers are not sandboxed by this option.
   running session only, and never runs after partial streamed output.
   `compaction_provider` selects a different provider for compaction and branch
   summaries, and `subagent_provider` for `native/task`, without changing the
-  main chat provider. A key typed into the last field is stored as `api_key`
+  main chat provider. `ai_roles` shows the effective chat, compaction, and
+  subagent models plus the fallback order. A key typed into the last field is stored as `api_key`
   in `config.toml` — plaintext, mode `0600`, and it takes precedence over the
   env var and keyring only when no keyring is configured; leaving it empty keeps
   the env/keyring path. All three commands edit `config.toml` in place and apply

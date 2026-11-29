@@ -779,6 +779,59 @@ impl App {
         self.dirty = true;
     }
 
+    pub(crate) fn open_ai_roles(&mut self) {
+        let config = &self.state.config.ai;
+        let chat = if config.active_provider.is_empty() {
+            "top-level"
+        } else {
+            config.active_provider.as_str()
+        };
+        let role = |label: &str, provider: &str, model: &str| {
+            if provider.is_empty() {
+                format!("{label}: same as chat ({model})")
+            } else {
+                format!("{label}: {provider} ({model})")
+            }
+        };
+        let summary = config.summary_config();
+        let subagent = config.subagent_config();
+        let mut lines = vec![
+            format!("chat: {chat}"),
+            format!("  model: {}", config.model),
+            format!("  api_format: {}", config.api_format),
+            format!("  base_url: {}", config.base_url),
+            role("compaction", &config.compaction_provider, &summary.model),
+            role("subagent", &config.subagent_provider, &subagent.model),
+            format!(
+                "fallbacks: {}",
+                if config.fallback_providers.is_empty() {
+                    "none".to_string()
+                } else {
+                    config.fallback_providers.join(", ")
+                }
+            ),
+            format!(
+                "providers: {}",
+                if config.providers.is_empty() {
+                    "none".to_string()
+                } else {
+                    config
+                        .providers
+                        .keys()
+                        .map(String::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                }
+            ),
+        ];
+        lines.push(String::new());
+        lines.push("Esc or q closes this overlay".to_string());
+        self.state.help = None;
+        self.state.trace_view = None;
+        self.state.rules_view = Some(HelpView { lines, scroll: 0 });
+        self.dirty = true;
+    }
+
     pub(crate) fn open_ai_note(&mut self) {
         self.state.mode = InputMode::Prompt(PromptState::new(PromptKind::AiNote));
         self.dirty = true;

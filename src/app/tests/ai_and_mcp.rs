@@ -2938,6 +2938,40 @@ fn plugin_argument_rewrites_apply_before_approval_and_storage() {
 }
 
 #[test]
+fn ai_roles_overlay_lists_chat_summary_subagent_and_fallbacks() {
+    let (mut app, dir) = fixture("x\n");
+    {
+        let ai = &mut app.state.config.ai;
+        ai.providers.insert(
+            "cheap".to_string(),
+            crate::config::ProviderConfig {
+                base_url: "http://cheap/v1".to_string(),
+                model: "cheap-model".to_string(),
+                ..Default::default()
+            },
+        );
+        ai.active_provider = "main".to_string();
+        ai.model = "main-model".to_string();
+        ai.compaction_provider = "cheap".to_string();
+        ai.subagent_provider = "cheap".to_string();
+        ai.fallback_providers = vec!["cheap".to_string()];
+    }
+    app.dispatch(Command::AiRoles).expect("roles");
+    let lines = app
+        .state
+        .rules_view
+        .as_ref()
+        .expect("roles overlay")
+        .lines
+        .join("\n");
+    assert!(lines.contains("chat: main"), "{lines}");
+    assert!(lines.contains("compaction: cheap (cheap-model)"), "{lines}");
+    assert!(lines.contains("subagent: cheap (cheap-model)"), "{lines}");
+    assert!(lines.contains("fallbacks: cheap"), "{lines}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn session_import_replaces_the_conversation() {
     let (mut app, dir) = fixture("x\n");
     std::fs::write(
