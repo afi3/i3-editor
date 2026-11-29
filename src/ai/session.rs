@@ -43,28 +43,53 @@ struct RawEntry {
     messages: Option<Vec<Value>>,
 }
 
-fn session_path() -> Option<PathBuf> {
-    crate::config::config_dir().map(|dir| dir.join(FILE))
+fn session_path(root: &Path) -> Option<PathBuf> {
+    crate::config::ai_workspace_dir(root).map(|dir| dir.join(FILE))
+}
+
+fn legacy_path() -> Option<PathBuf> {
+    Some(crate::config::config_dir()?.join(FILE))
+}
+
+/// Move the old global session file into the workspace bucket on first use.
+fn migrate_legacy(dest: &Path) {
+    if dest.is_file() {
+        return;
+    }
+    let Some(legacy) = legacy_path() else {
+        return;
+    };
+    if !legacy.is_file() {
+        return;
+    }
+    if let Some(parent) = dest.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if fs::rename(&legacy, dest).is_err() && fs::copy(&legacy, dest).is_ok() {
+        let _ = fs::remove_file(&legacy);
+    }
 }
 
 pub fn load(root: &Path) -> Result<Option<Loaded>, String> {
-    let Some(path) = session_path() else {
+    let Some(path) = session_path(root) else {
         return Ok(None);
     };
+    migrate_legacy(&path);
     if !path.is_file() {
         return Ok(None);
     }
     load_at(&path, root)
 }
 
-/// Open the existing session or create a new header at the fixed path.
+/// Open the existing session or create a new header at the workspace path.
 pub fn open(root: &Path) -> Result<Session, String> {
-    let path = session_path().ok_or_else(|| "config directory is unavailable".to_string())?;
+    let path = session_path(root).ok_or_else(|| "config directory is unavailable".to_string())?;
+    migrate_legacy(&path);
     open_at(&path, root)
 }
 
-pub fn remove() {
-    if let Some(path) = session_path() {
+pub fn remove(root: &Path) {
+    if let Some(path) = session_path(root) {
         remove_at(&path);
     }
 }

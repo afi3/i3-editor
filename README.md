@@ -827,9 +827,13 @@ unavailable server or timeout does not block the turn.
 - A plaintext `api_key` in a `config.toml` that other users can read is reported
   at startup; prefer the keyring or `api_key_env`, or `chmod 600` the file. The
   config directory itself is created (and tightened) to `0700`.
-- With `persist_history = true`, the transcript is saved to
-  `<config>/i3-editor/ai_history.json` and the conversation to an append-only
-  `<config>/i3-editor/ai_session.jsonl`. Session entries carry an id and parent
+- With `persist_history = true`, the transcript and conversation are scoped to
+  the canonical workspace root under
+  `<config>/i3-editor/ai/<name>-<hash>/` (`history.json` and the append-only
+  `session.jsonl`). The old global `ai_history.json`/`ai_session.jsonl` files
+  are migrated into the first workspace that opens them. Switching workspaces
+  cancels an active turn, clears the draft and session grants, and reloads that
+  workspace's history. Session entries carry an id and parent
   id; the active path is rebuilt from the last entry, a compaction entry clears
   the messages before it and replays its summary as user context, and a
   truncated tail is ignored. The old JSON conversation remains the fallback

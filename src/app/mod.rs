@@ -487,11 +487,15 @@ impl App {
         if self.state.explorer.root == resolved {
             return Ok(());
         }
+        if self.ai_turn_active() {
+            self.cancel_ai_turn();
+        }
         let visible = self.state.explorer.visible;
         let show_hidden = self.state.explorer.show_hidden;
         let mut explorer = ExplorerState::new(root, show_hidden)?;
         explorer.visible = visible;
         self.state.explorer = explorer;
+        self.reset_ai_for_workspace();
         self.quick_open_files = None;
         self.state.project_search = None;
         self.restart_lsp();

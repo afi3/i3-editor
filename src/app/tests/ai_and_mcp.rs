@@ -2489,6 +2489,31 @@ fn model_trace_records_latency_usage_and_lists_in_overlay() {
 }
 
 #[test]
+fn switching_workspaces_resets_the_ai_state() {
+    let (mut app, dir) = fixture("x\n");
+    app.state.ai.conversation.push(serde_json::json!({
+        "role": "user",
+        "content": "old workspace",
+    }));
+    app.state.ai.input = "draft".to_string();
+    app.state
+        .ai
+        .session_grants
+        .insert(crate::ai::approval::grant_key("mock", "read", None));
+    app.state.ai.checkpoint = Some(crate::state::AiCheckpoint {
+        conversation_len: 1,
+        entry_id: None,
+    });
+    app.reset_ai_for_workspace();
+    assert!(app.state.ai.conversation.is_empty());
+    assert!(app.state.ai.entries.is_empty());
+    assert!(app.state.ai.input.is_empty());
+    assert!(app.state.ai.session_grants.is_empty());
+    assert!(app.state.ai.checkpoint.is_none());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn checkpoint_rewind_replaces_exploration_with_a_report() {
     let (mut app, dir) = fixture("x\n");
     app.state.ai.conversation = vec![

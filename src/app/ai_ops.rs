@@ -310,7 +310,7 @@ impl App {
         self.dirty = true;
     }
 
-    fn cancel_ai_turn(&mut self) {
+    pub(crate) fn cancel_ai_turn(&mut self) {
         self.record_ai_trace("cancelled", None, None, 0);
         self.clear_ai_tool_previews();
         self.ai_compact_dropped = None;
@@ -528,6 +528,49 @@ impl App {
             }
             Err(error) => self.notify(format!("AI branch not changed: {error}")),
         }
+    }
+
+    pub(crate) fn ai_turn_active(&self) -> bool {
+        self.ai_task.is_some()
+            || self.ai_stream.is_some()
+            || self.state.ai.busy
+            || self.state.ai.waiting.is_some()
+            || !self.state.ai.pending.is_empty()
+    }
+
+    pub(crate) fn reset_ai_for_workspace(&mut self) {
+        self.clear_ai_tool_previews();
+        self.ai_task = None;
+        self.ai_stream = None;
+        self.ai_streamed = false;
+        self.native_check = None;
+        self.native_check_output = None;
+        self.native_verify = None;
+        self.native_subagent = None;
+        self.native_diagnostics = None;
+        self.state.ai.entries.clear();
+        self.state.ai.conversation.clear();
+        self.state.ai.input.clear();
+        self.state.ai.cursor = 0;
+        self.state.ai.scroll = 0;
+        self.state.ai.scroll_x = 0;
+        self.state.ai.follow = true;
+        self.state.ai.pending.clear();
+        self.state.ai.waiting = None;
+        self.state.ai.checkpoint = None;
+        self.state.ai.rounds = 0;
+        self.state.ai.queued_question = None;
+        self.state.ai.session_grants.clear();
+        self.state.ai.tool_map.clear();
+        self.state.ai.attachments.clear();
+        self.state.ai.tool_preview.clear();
+        self.state.ai.busy = false;
+        self.ai_session = None;
+        self.ai_session_appended = 0;
+        self.ai_compacted = false;
+        self.ai_compact_dropped = None;
+        self.load_ai_history();
+        self.dirty = true;
     }
 
     pub(crate) fn set_ai_checkpoint(&mut self) {
@@ -2829,7 +2872,7 @@ impl App {
         if !self.state.config.ai.persist_history {
             return;
         }
-        let history = crate::ai_history::load();
+        let history = crate::ai_history::load(&self.state.explorer.root);
         if let Some(history) = &history {
             self.state.ai.entries = history.entries.clone();
         }
@@ -2924,7 +2967,7 @@ impl App {
             entries: self.state.ai.entries.clone(),
             conversation: self.state.ai.conversation.clone(),
         };
-        if let Err(error) = crate::ai_history::save(&history) {
+        if let Err(error) = crate::ai_history::save(&self.state.explorer.root, &history) {
             self.notify(format!("AI history not saved: {error}"));
         }
         self.sync_ai_session();
@@ -2952,8 +2995,9 @@ impl App {
     }
 
     fn remove_ai_history(&mut self) {
-        crate::ai_history::remove();
-        crate::ai::session::remove();
+        let root = self.state.explorer.root.clone();
+        crate::ai_history::remove(&root);
+        crate::ai::session::remove(&root);
         self.ai_session = None;
         self.ai_session_appended = 0;
     }

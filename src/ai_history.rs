@@ -1,6 +1,6 @@
 //! Optional persistent AI transcript and conversation history.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -21,17 +21,34 @@ fn default_version() -> u8 {
     VERSION
 }
 
-pub fn path() -> Option<PathBuf> {
+fn path(root: &Path) -> Option<PathBuf> {
+    crate::config::ai_workspace_dir(root).map(|dir| dir.join("history.json"))
+}
+
+fn legacy_path() -> Option<PathBuf> {
     Some(crate::config::config_dir()?.join("ai_history.json"))
 }
 
-pub fn load() -> Option<History> {
-    let bytes = std::fs::read(path()?).ok()?;
-    decode(&bytes)
+pub fn load(root: &Path) -> Option<History> {
+    if let Some(path) = path(root)
+        && let Some(history) = read(&path)
+    {
+        return Some(history);
+    }
+    // Migrate the old global snapshot into the first workspace that opens it.
+    let legacy = legacy_path()?;
+    let history = read(&legacy)?;
+    if save(root, &history).is_ok() {
+        let _ = std::fs::remove_file(legacy);
+    }
+    Some(history)
 }
 
-pub fn save(history: &History) -> Result<(), String> {
-    let path = path().ok_or_else(|| "config directory is unavailable".to_string())?;
+pub fn save(root: &Path, history: &History) -> Result<(), String> {
+    let path = path(root).ok_or_else(|| "config directory is unavailable".to_string())?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| format!("AI history dir: {error}"))?;
+    }
     let bytes = serde_json::to_vec_pretty(history).map_err(|error| error.to_string())?;
     crate::editor::document::write_atomic(&path, &bytes).map_err(|error| error.to_string())?;
     #[cfg(unix)]
@@ -42,10 +59,15 @@ pub fn save(history: &History) -> Result<(), String> {
     Ok(())
 }
 
-pub fn remove() {
-    if let Some(path) = path() {
+pub fn remove(root: &Path) {
+    if let Some(path) = path(root) {
         let _ = std::fs::remove_file(path);
     }
+}
+
+fn read(path: &Path) -> Option<History> {
+    let bytes = std::fs::read(path).ok()?;
+    decode(&bytes)
 }
 
 fn decode(bytes: &[u8]) -> Option<History> {

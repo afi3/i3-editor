@@ -477,7 +477,11 @@ fresh conversation, read-only native tools, and its own round/token budget; the
 parent receives one text result through the same `waiting` call id path as
 verify/check.
 With `persist_history`, the conversation is an append-only
-`<config>/i3-editor/ai_session.jsonl`: each entry has an id and parent id, load
+`<config>/i3-editor/ai/<name>-<hash>/session.jsonl`, scoped by the canonical
+workspace root; `history.json` sits beside it and the old global files migrate
+on first open. `apply_active_root` cancels an active turn while the old root is
+still current, then clears transient AI state and reloads the new workspace.
+Each session entry has an id and parent id, load
 walks back from the last entry to rebuild the active branch, a compaction entry
 clears earlier messages and replays its summary as user context, and a
 malformed tail is skipped. `Session::fork` moves the active leaf to an older

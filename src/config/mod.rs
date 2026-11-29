@@ -491,6 +491,40 @@ pub fn config_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config").join("i3-editor"))
 }
 
+/// Per-workspace directory for AI history and session logs. The canonical
+/// root is hashed so equivalent path spellings share one bucket.
+pub fn ai_workspace_dir(root: &Path) -> Option<PathBuf> {
+    config_dir().map(|base| ai_workspace_dir_for(&base, root))
+}
+
+pub(crate) fn ai_workspace_dir_for(base: &Path, root: &Path) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let digest = Sha256::digest(canonical.to_string_lossy().as_bytes());
+    let hash: String = digest[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let mut name: String = canonical
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("workspace")
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+                ch
+            } else {
+                '-'
+            }
+        })
+        .take(48)
+        .collect();
+    if name.is_empty() {
+        name.push_str("workspace");
+    }
+    base.join("ai").join(format!("{name}-{hash}"))
+}
+
 pub fn themes_dir() -> Option<PathBuf> {
     config_dir().map(|dir| dir.join("themes"))
 }
@@ -1785,6 +1819,25 @@ mod strict_tests {
                 .any(|warning| warning.contains("approval_mode"))
         );
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn ai_workspace_directories_are_stable_and_root_scoped() {
+        let base = config_dir("aiws");
+        let root_a = base.join("a");
+        let root_b = base.join("b");
+        std::fs::create_dir_all(&root_a).expect("a");
+        std::fs::create_dir_all(&root_b).expect("b");
+        let first = ai_workspace_dir_for(&base, &root_a);
+        assert_eq!(first, ai_workspace_dir_for(&base, &root_a));
+        assert_ne!(first, ai_workspace_dir_for(&base, &root_b));
+        assert!(first.starts_with(base.join("ai")), "{}", first.display());
+        assert!(
+            first
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().len() > 16)
+        );
+        std::fs::remove_dir_all(&base).ok();
     }
 
     #[test]
