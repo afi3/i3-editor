@@ -412,6 +412,11 @@ impl App {
         if let Some(task) = self.native_subagent.take() {
             task.cancel();
         }
+        if let Some(batch) = self.native_tasks.take() {
+            for task in batch.tasks {
+                task.cancel();
+            }
+        }
         self.native_check_output = None;
         self.native_diagnostics = None;
         self.native_lsp = None;
@@ -1056,6 +1061,7 @@ impl App {
         self.native_verify = None;
         self.native_git_commit = None;
         self.native_subagent = None;
+        self.native_tasks = None;
         self.native_diagnostics = None;
         self.native_lsp = None;
         self.native_mcp = None;
@@ -3459,6 +3465,10 @@ impl App {
 
     fn allow_native_tool(&mut self, call: AiToolCall) {
         super::audit::decision(&self.state, &call, "allowed");
+        if call.tool == "tasks" {
+            self.start_native_tasks(&call);
+            return;
+        }
         if matches!(
             call.tool.as_str(),
             "mcp_resources"
@@ -3969,6 +3979,137 @@ impl App {
             "git_commit",
             &[ToolContent::Text(output)],
             is_error,
+        );
+        self.dirty = true;
+    }
+
+    pub(crate) fn start_native_tasks(&mut self, call: &AiToolCall) {
+        self.state.ai.waiting = Some(AiWaiting {
+            id: call.id.clone(),
+            server: call.server.clone(),
+            tool: call.tool.clone(),
+            capability: call.capability.clone(),
+        });
+        if self.native_tasks.is_some() {
+            self.fail_native_tasks(call, "another task batch is already running".to_string());
+            return;
+        }
+        let prompts = match batch_prompts(&call.arguments) {
+            Ok(prompts) => prompts,
+            Err(error) => {
+                self.fail_native_tasks(call, error);
+                return;
+            }
+        };
+        let root = self.state.explorer.root.clone();
+        let context = self.ai_workspace_context();
+        let config = self.state.config.ai.subagent_config();
+        let git = self.state.config.git.binary.clone();
+        let tasks = prompts
+            .iter()
+            .map(|prompt| {
+                crate::ai::subagent::SubagentTask::spawn(
+                    root.clone(),
+                    config.clone(),
+                    context.clone(),
+                    prompt.clone(),
+                    git.clone(),
+                    false,
+                )
+            })
+            .collect::<Vec<_>>();
+        let count = tasks.len();
+        self.native_tasks = Some(super::NativeTaskBatch {
+            tasks,
+            reports: (0..count).map(|_| None).collect(),
+        });
+        self.state.ai.busy = true;
+        self.state
+            .ai
+            .entries
+            .push(format!("[tasks] running {count} read-only subagents..."));
+        self.dirty = true;
+    }
+
+    fn fail_native_tasks(&mut self, call: &AiToolCall, message: String) {
+        self.finish_ai_tool(
+            &call.id,
+            &call.server,
+            &call.tool,
+            &[ToolContent::Text(message)],
+            true,
+        );
+    }
+
+    pub(crate) fn pump_native_tasks(&mut self) {
+        let mut progress = Vec::new();
+        let done;
+        {
+            let Some(batch) = self.native_tasks.as_mut() else {
+                return;
+            };
+            for (index, task) in batch.tasks.iter().enumerate() {
+                while let Some(event) = task.try_recv() {
+                    match event {
+                        crate::ai::subagent::SubagentEvent::Round { round, rounds } => {
+                            progress.push(format!(
+                                "[tasks {}/{}] round {round}/{rounds}",
+                                index + 1,
+                                batch.tasks.len()
+                            ));
+                        }
+                        crate::ai::subagent::SubagentEvent::Tool { round, name } => {
+                            progress.push(format!(
+                                "[tasks {}/{}] round {round}: {name}",
+                                index + 1,
+                                batch.tasks.len()
+                            ));
+                        }
+                        crate::ai::subagent::SubagentEvent::Done(result) => {
+                            batch.reports[index] = Some(result);
+                            progress.push(format!(
+                                "[tasks {}/{}] done",
+                                index + 1,
+                                batch.tasks.len()
+                            ));
+                        }
+                    }
+                }
+            }
+            done = batch.reports.iter().all(Option::is_some);
+        }
+        for line in progress {
+            self.state.ai.entries.push(line);
+        }
+        if !done {
+            self.dirty = true;
+            return;
+        }
+        let Some(batch) = self.native_tasks.take() else {
+            return;
+        };
+        let reports = batch
+            .reports
+            .into_iter()
+            .map(|report| report.expect("all reports are present"))
+            .collect::<Vec<_>>();
+        let all_failed = reports.iter().all(|report| !report.success);
+        let text = format_batch_reports(&reports);
+        let Some(waiting) = self.state.ai.waiting.take() else {
+            return;
+        };
+        if waiting.tool != "tasks" {
+            self.state.ai.waiting = Some(waiting);
+            return;
+        }
+        let id = waiting.id.clone();
+        self.state.ai.waiting = Some(waiting);
+        self.finish_ai_tool(
+            &id,
+            crate::native::SERVER,
+            "tasks",
+            &[ToolContent::Text(text)],
+            all_failed,
         );
         self.dirty = true;
     }
@@ -4588,6 +4729,43 @@ pub(crate) fn idle_compact_due(messages: &[Value], config: &crate::config::AiCon
         >= config
             .max_context_tokens
             .saturating_mul(IDLE_COMPACT_PERCENT)
+}
+
+pub(crate) fn batch_prompts(arguments: &Value) -> Result<Vec<String>, String> {
+    let Some(prompts) = arguments.get("prompts").and_then(Value::as_array) else {
+        return Err("prompts must be a non-empty array".to_string());
+    };
+    if prompts.is_empty() || prompts.len() > 4 {
+        return Err("tasks needs between 1 and 4 prompts".to_string());
+    }
+    let mut result = Vec::new();
+    for prompt in prompts {
+        let Some(prompt) = prompt
+            .as_str()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        else {
+            return Err("each task prompt must be a non-empty string".to_string());
+        };
+        result.push(prompt.to_string());
+    }
+    Ok(result)
+}
+
+pub(crate) fn format_batch_reports(reports: &[crate::ai::subagent::SubagentResult]) -> String {
+    let mut text = String::new();
+    for (index, report) in reports.iter().enumerate() {
+        if !text.is_empty() {
+            text.push_str("\n\n");
+        }
+        text.push_str(&format!(
+            "## Task {}\nstatus: {}\n{}",
+            index + 1,
+            if report.success { "ok" } else { "error" },
+            report.output.trim()
+        ));
+    }
+    text
 }
 
 pub(crate) fn manual_compaction_dropped(

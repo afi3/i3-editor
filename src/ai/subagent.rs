@@ -33,6 +33,7 @@ anything the parent must verify. Never claim a tool ran without its result.";
 pub struct SubagentTask {
     receiver: Receiver<SubagentEvent>,
     cancel: Arc<AtomicBool>,
+    finished: Arc<AtomicBool>,
 }
 
 #[derive(Debug)]
@@ -59,6 +60,7 @@ impl SubagentTask {
     ) -> Self {
         let (sender, receiver) = mpsc::channel::<SubagentEvent>();
         let cancel = Arc::new(AtomicBool::new(false));
+        let finished = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&cancel);
         let fallback = sender.clone();
         if let Err(error) = thread::Builder::new()
@@ -93,17 +95,32 @@ impl SubagentTask {
                 output: format!("subagent worker could not start: {error}"),
             }));
         }
-        Self { receiver, cancel }
+        Self {
+            receiver,
+            cancel,
+            finished,
+        }
     }
 
     pub fn try_recv(&self) -> Option<SubagentEvent> {
+        if self.finished.load(Ordering::Relaxed) {
+            return None;
+        }
         match self.receiver.try_recv() {
-            Ok(event) => Some(event),
+            Ok(event) => {
+                if matches!(event, SubagentEvent::Done(_)) {
+                    self.finished.store(true, Ordering::Relaxed);
+                }
+                Some(event)
+            }
             Err(mpsc::TryRecvError::Empty) => None,
-            Err(mpsc::TryRecvError::Disconnected) => Some(SubagentEvent::Done(SubagentResult {
-                success: false,
-                output: "subagent worker stopped".to_string(),
-            })),
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.finished.store(true, Ordering::Relaxed);
+                Some(SubagentEvent::Done(SubagentResult {
+                    success: false,
+                    output: "subagent worker stopped".to_string(),
+                }))
+            }
         }
     }
 

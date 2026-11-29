@@ -543,7 +543,8 @@ appends or replaces it atomically under the 16 KiB instruction cap and the
 write approval tier. `ai_note` is the user-facing append path and never calls
 the model. `native/task` spawns `ai::subagent::SubagentTask` on a worker thread
 with a fresh conversation, its own round/token budget, and read-only native
-tools by default; `allow_write` adds `write_file`/`edit_file` to that tool list
+tools by default; `native/tasks` spawns up to four such workers in parallel and
+aggregates their reports under one waiting call; `allow_write` adds `write_file`/`edit_file` to that tool list
 but the task call remains destructive-tier and the writes are not in the
 editor's undo history. It emits round/tool progress through an mpsc channel, and
 the parent receives one text result through the same `waiting` call id path as

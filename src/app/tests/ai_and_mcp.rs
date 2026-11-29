@@ -2938,6 +2938,141 @@ fn plugin_argument_rewrites_apply_before_approval_and_storage() {
 }
 
 #[test]
+fn parallel_tasks_validate_prompts_and_aggregate_reports() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn read_request(stream: &mut std::net::TcpStream) {
+        let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+        let mut request = Vec::new();
+        let mut length = 0usize;
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                return;
+            }
+            request.extend_from_slice(line.as_bytes());
+            if line == "\r\n" {
+                break;
+            }
+            if let Some(value) = line.strip_prefix("Content-Length:") {
+                length = value.trim().parse().unwrap_or(0);
+            }
+        }
+        let mut body = vec![0; length];
+        let _ = reader.read_exact(&mut body);
+    }
+
+    let prompts =
+        crate::app::ai_ops::batch_prompts(&json!({"prompts": ["one", "two"]})).expect("prompts");
+    assert_eq!(prompts, vec!["one".to_string(), "two".to_string()]);
+    assert!(crate::app::ai_ops::batch_prompts(&json!({"prompts": []})).is_err());
+    assert!(
+        crate::app::ai_ops::batch_prompts(&json!({"prompts": ["1", "2", "3", "4", "5"]})).is_err()
+    );
+    let formatted = crate::app::ai_ops::format_batch_reports(&[
+        crate::ai::subagent::SubagentResult {
+            success: true,
+            output: "first".to_string(),
+        },
+        crate::ai::subagent::SubagentResult {
+            success: false,
+            output: "second".to_string(),
+        },
+    ]);
+    assert!(
+        formatted.contains("## Task 1\nstatus: ok\nfirst"),
+        "{formatted}"
+    );
+    assert!(
+        formatted.contains("## Task 2\nstatus: error\nsecond"),
+        "{formatted}"
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+    listener.set_nonblocking(true).expect("nonblocking");
+    let address = listener.local_addr().expect("address");
+    let counter = Arc::new(AtomicUsize::new(0));
+    let server = std::thread::spawn(move || {
+        let mut workers = Vec::new();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while workers.len() < 2 && std::time::Instant::now() < deadline {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let counter = Arc::clone(&counter);
+                    workers.push(std::thread::spawn(move || {
+                        let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                        read_request(&mut stream);
+                        let index = counter.fetch_add(1, Ordering::Relaxed);
+                        let body = format!(
+                            r#"{{"choices":[{{"message":{{"role":"assistant","content":"report {index}"}}}}]}}"#
+                        );
+                        let response = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = stream.write_all(response.as_bytes());
+                    }));
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+        for worker in workers {
+            let _ = worker.join();
+        }
+    });
+
+    let (mut app, dir) = fixture("x\n");
+    {
+        let ai = &mut app.state.config.ai;
+        ai.base_url = format!("http://{address}/v1");
+        ai.model = "mock".to_string();
+        ai.api_key_env = String::new();
+        ai.retry_attempts = 0;
+        ai.timeout_secs = 2;
+        ai.subagent_max_rounds = 1;
+    }
+    app.state.ai.pending.push_back(AiToolCall {
+        id: "next".to_string(),
+        server: crate::native::SERVER.to_string(),
+        tool: "read_file".to_string(),
+        capability: "read-only".to_string(),
+        arguments: json!({"path": "note.txt"}),
+    });
+    app.start_native_tasks(&AiToolCall {
+        id: "batch".to_string(),
+        server: crate::native::SERVER.to_string(),
+        tool: "tasks".to_string(),
+        capability: "destructive".to_string(),
+        arguments: json!({"prompts": ["research one", "research two"]}),
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while app.state.ai.waiting.is_some() && std::time::Instant::now() < deadline {
+        app.pump_native_tasks();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let content = app
+        .state
+        .ai
+        .conversation
+        .last()
+        .and_then(|message| message.get("content"))
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    assert!(content.contains("## Task 1"), "{content}");
+    assert!(content.contains("## Task 2"), "{content}");
+    assert!(content.contains("report 0"), "{content}");
+    assert!(content.contains("report 1"), "{content}");
+    drop(server);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn ai_roles_overlay_lists_chat_summary_subagent_and_fallbacks() {
     let (mut app, dir) = fixture("x\n");
     {

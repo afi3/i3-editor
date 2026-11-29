@@ -35,7 +35,7 @@ pub fn capability(tool: &str) -> &'static str {
             "read-only"
         }
         "git_stage" | "git_unstage" | "memory_write" => "write",
-        "edit_file" | "write_file" | "verify" | "task" | "git_commit" => "destructive",
+        "edit_file" | "write_file" | "verify" | "task" | "tasks" | "git_commit" => "destructive",
         _ => "unknown",
     }
 }
@@ -68,6 +68,7 @@ pub fn description(tool: &str) -> &'static str {
         "memory_read" => "Read the workspace MEMORY.md notes",
         "memory_write" => "Append to or replace the workspace MEMORY.md notes",
         "task" => "Run a subagent with its own conversation and budget",
+        "tasks" => "Run up to four read-only subagents in parallel",
         "verify" => "Run a configured verification command by name",
         _ => "Native tool",
     }
@@ -101,6 +102,7 @@ pub fn tools() -> Vec<(&'static str, Value)> {
         ("memory_read", memory_read_schema()),
         ("memory_write", memory_write_schema()),
         ("task", task_schema()),
+        ("tasks", tasks_schema()),
     ]
 }
 
@@ -322,6 +324,22 @@ fn task_schema() -> Value {
             }
         },
         "required": ["prompt"]
+    })
+}
+
+fn tasks_schema() -> Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": {
+            "prompts": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 4,
+                "items": {"type": "string"},
+                "description": "Independent self-contained research tasks"
+            }
+        },
+        "required": ["prompts"]
     })
 }
 

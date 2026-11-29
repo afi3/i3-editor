@@ -858,6 +858,11 @@ The harness also exposes built-in tools, independent of MCP:
   self-contained because the subagent does not see the parent conversation. The
   panel shows `[task] round n/m` and each tool the subagent invokes while it
   runs.
+- `native/tasks {"prompts": ["...", "..."]}` runs 1–4 independent read-only
+  subagents in parallel under the same per-agent round/token budget. It is
+  destructive-tier, so the batch is approved once; each report is returned
+  under `## Task <n>` with `status: ok|error`. Write mode is not available to a
+  batch.
 - `native/edit_file` takes `path`, the `snapshot`, and an `edits` array of
   `{line, hash, text}`. Every line hash and the snapshot are validated before
   one atomic write; edits apply from bottom to top. Empty `text` deletes the
