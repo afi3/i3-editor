@@ -213,6 +213,10 @@ pub struct AiConfig {
     pub keyring_account: String,
     /// Tools auto-approved for background agents; empty keeps confirmation.
     pub background_auto_tools: Vec<String>,
+    /// `always-ask`, `write`, or `yolo`; unknown values fall back to always-ask.
+    pub approval_mode: String,
+    /// Paths whose tools always prompt, even under a grant or a wider mode.
+    pub restricted_folders: Vec<String>,
     /// Named API providers; `active_provider` selects the one whose values are
     /// copied over the fields above at load time.
     pub providers: std::collections::BTreeMap<String, ProviderConfig>,
@@ -273,6 +277,8 @@ impl Default for AiConfig {
             keyring_service: String::new(),
             keyring_account: String::new(),
             background_auto_tools: Vec::new(),
+            approval_mode: "always-ask".to_string(),
+            restricted_folders: Vec::new(),
             providers: BTreeMap::new(),
             active_provider: String::new(),
         }
@@ -880,6 +886,20 @@ pub fn load_from(path: &Path) -> (AppConfig, Vec<String>) {
     config.ai.retry_base_ms = config.ai.retry_base_ms.clamp(50, 60_000);
     config.ai.retry_max_ms = config.ai.retry_max_ms.clamp(100, 120_000);
     config.ai.panel_width = config.ai.panel_width.clamp(15, 40);
+    let approval_mode = config.ai.approval_mode.trim().to_ascii_lowercase();
+    if crate::ai::approval::Mode::parse(&approval_mode).is_some() {
+        config.ai.approval_mode = approval_mode;
+    } else {
+        warnings.push(format!(
+            "ai.approval_mode [{}] is not always-ask, write, or yolo; using always-ask",
+            config.ai.approval_mode
+        ));
+        config.ai.approval_mode = "always-ask".to_string();
+    }
+    config
+        .ai
+        .restricted_folders
+        .retain(|folder| !folder.trim().is_empty());
     config.ai.semantic_top_k = config.ai.semantic_top_k.clamp(1, 50);
     config.ai.semantic_max_chars = config.ai.semantic_max_chars.clamp(500, 100_000);
     let active = config.ai.active_provider.trim().to_string();
@@ -970,6 +990,8 @@ const AI_KEYS: &[&str] = &[
     "keyring_service",
     "keyring_account",
     "background_auto_tools",
+    "approval_mode",
+    "restricted_folders",
 ];
 const LUA_KEYS: &[&str] = &["enabled", "allow_file", "allow_process", "time_budget_ms"];
 const KEYS_KEYS: &[&str] = &["preset", "global", "editing", "explorer"];
@@ -1692,6 +1714,36 @@ mod strict_tests {
         assert_eq!(
             config.editor.tab_size, 2,
             "valid keys in the section survive"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn invalid_approval_mode_warns_and_restricted_folders_are_kept() {
+        let dir = config_dir("approval");
+        let path = dir.join("config.toml");
+        std::fs::write(
+            &path,
+            "[ai]\napproval_mode = \"ask\"\nrestricted_folders = [\"~/secrets\", \"  \"]\n",
+        )
+        .expect("write");
+        let (config, warnings) = load_from(&path);
+        assert_eq!(config.ai.approval_mode, "always-ask");
+        assert_eq!(config.ai.restricted_folders, vec!["~/secrets".to_string()]);
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.contains("approval_mode")),
+            "{warnings:?}"
+        );
+
+        std::fs::write(&path, "[ai]\napproval_mode = \"write\"\n").expect("write");
+        let (config, warnings) = load_from(&path);
+        assert_eq!(config.ai.approval_mode, "write");
+        assert!(
+            !warnings
+                .iter()
+                .any(|warning| warning.contains("approval_mode"))
         );
         std::fs::remove_dir_all(&dir).ok();
     }

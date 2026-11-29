@@ -80,6 +80,7 @@ impl App {
             .entries
             .push("AI conversation cleared.".to_string());
         self.state.ai.conversation.clear();
+        self.state.ai.session_grants.clear();
         self.state.ai.input.clear();
         self.state.ai.cursor = 0;
         self.state.ai.scroll = 0;
@@ -183,6 +184,7 @@ impl App {
     fn handle_ai_confirmation(&mut self, combo: KeyCombo) {
         match combo.code {
             KeyCode::Char('y') | KeyCode::Enter => self.allow_ai_tool(),
+            KeyCode::Char('a') => self.allow_ai_tool_for_session(),
             KeyCode::Char('n') | KeyCode::Esc => self.deny_ai_tool(),
             _ => {}
         }
@@ -422,14 +424,20 @@ impl App {
     }
 
     pub(crate) fn ai_request_messages(&self) -> Vec<Value> {
-        let mut messages = Vec::with_capacity(self.state.ai.conversation.len() + 1);
-        messages.push(json!({"role": "system", "content": self.ai_system_prompt()}));
+        let mut messages = Vec::with_capacity(self.state.ai.conversation.len() + 2);
+        // Keep the instruction block first and stable; project text follows in
+        // its own block so an edited AGENTS.md only invalidates the tail.
+        messages.push(json!({"role": "system", "content": BASE_SYSTEM_PROMPT}));
+        let context = self.ai_workspace_context();
+        if !context.is_empty() {
+            messages.push(json!({"role": "system", "content": context}));
+        }
         messages.extend(self.state.ai.conversation.iter().cloned());
         messages
     }
 
-    pub(crate) fn ai_system_prompt(&self) -> String {
-        let mut prompt = BASE_SYSTEM_PROMPT.to_string();
+    pub(crate) fn ai_workspace_context(&self) -> String {
+        let mut prompt = String::new();
         if self.state.config.ai.workspace_rules {
             let rules = crate::ai::rules::load(&self.state.explorer.root);
             append_instruction_block(&mut prompt, "workspace_rules", &rules);
@@ -437,6 +445,18 @@ impl App {
         if self.state.config.ai.workspace_memory {
             let memory = crate::ai::rules::load_memory(&self.state.explorer.root);
             append_instruction_block(&mut prompt, "workspace_memory", &memory);
+        }
+        prompt
+    }
+
+    /// Combined prompt for the read-only rules overlay and prompt tests.
+    #[cfg(test)]
+    pub(crate) fn ai_system_prompt(&self) -> String {
+        let mut prompt = BASE_SYSTEM_PROMPT.to_string();
+        let context = self.ai_workspace_context();
+        if !context.is_empty() {
+            prompt.push_str("\n\n");
+            prompt.push_str(&context);
         }
         prompt
     }
@@ -1093,6 +1113,7 @@ impl App {
     }
 
     fn stop_for_budget(&mut self, reason: &str) {
+        self.close_pending_ai_tools(&format!("Tool not run: {reason}"), "budget");
         self.state.ai.entries.push(format!("[limit] {reason}"));
         self.notify(reason);
         if self.background_agent {
@@ -1480,7 +1501,7 @@ impl App {
         self.dirty = true;
     }
 
-    fn replace_compacted(&mut self, dropped: usize, summary: &str) {
+    pub(crate) fn replace_compacted(&mut self, dropped: usize, summary: &str) {
         let mut removed = 0;
         let mut index = 0;
         while removed < dropped && index < self.state.ai.conversation.len() {
@@ -1506,11 +1527,13 @@ impl App {
             .iter()
             .take_while(|message| message.get("role").and_then(Value::as_str) == Some("system"))
             .count();
+        // A summary is context, not a new instruction block: keeping it out of
+        // the system prefix preserves prompt-cache stability and turn ordering.
         self.state.ai.conversation.insert(
             position,
             json!({
-                "role": "system",
-                "content": format!("Summary of earlier conversation:\n{summary}")
+                "role": "user",
+                "content": format!("<conversation_summary>\n{summary}\n</conversation_summary>")
             }),
         );
     }
@@ -1546,9 +1569,11 @@ impl App {
                     .entries
                     .push(format!("[blocked] {}/{}: {reason}", call.name, call.id));
             }
+            self.close_pending_ai_tools(&format!("Tool not run: {reason}"), "budget");
             self.stop_for_budget(&reason);
             return;
         }
+        let mut handled_results = 0usize;
         for call in reply.tool_calls {
             let Some((server, tool)) = self.state.ai.tool_map.get(&call.name).cloned() else {
                 super::audit::blocked(
@@ -1568,6 +1593,7 @@ impl App {
                     "tool_call_id": call.id,
                     "content": format!("Unknown tool {}", call.name)
                 }));
+                handled_results += 1;
                 continue;
             };
             let capability = self.ai_tool_capability(&server, &tool);
@@ -1619,55 +1645,171 @@ impl App {
             });
         }
         if self.state.ai.pending.is_empty() {
-            self.finish_background();
+            if handled_results > 0 {
+                // The model received tool results and must be allowed to react
+                // to them, even when every call was unknown.
+                self.start_ai_request();
+            } else {
+                self.finish_background();
+            }
         } else if self.background_agent {
             self.auto_allow_background_tool();
-        } else if let Some(call) = self.state.ai.pending.front() {
-            self.state.ai.entries.push(format!(
-                "Allow {}/{} [{}]? [y] yes  [n] no",
-                call.server, call.tool, call.capability
-            ));
+        } else {
+            self.prompt_or_auto_allow();
         }
         self.save_ai_history();
     }
 
-    fn allow_ai_tool(&mut self) {
-        let Some(call) = self.state.ai.pending.pop_front() else {
+    fn prompt_or_auto_allow(&mut self) {
+        let Some(call) = self.state.ai.pending.front().cloned() else {
             return;
         };
-        if !tool_allowed(&self.state.config.ai, &call.server, &call.tool) {
+        if self.ai_approval_decision(&call) == crate::ai::approval::Decision::Auto {
+            self.allow_ai_tool();
+            return;
+        }
+        let tier = crate::ai::approval::Tier::from_capability(&call.capability);
+        let mut line = format!(
+            "Allow {}/{} [{}]? [y] yes  [n] no  [a] this session",
+            call.server,
+            call.tool,
+            tier.label()
+        );
+        if let Some(folder) = self.ai_restricted_target(&call.arguments) {
+            line.push_str(&format!("  [restricted: {folder}]"));
+        }
+        self.state.ai.entries.push(line);
+        self.state.ai.busy = false;
+        self.dirty = true;
+    }
+
+    pub(crate) fn ai_approval_decision(&self, call: &AiToolCall) -> crate::ai::approval::Decision {
+        let config = &self.state.config.ai;
+        let mode = crate::ai::approval::Mode::parse(&config.approval_mode)
+            .unwrap_or(crate::ai::approval::Mode::AlwaysAsk);
+        let granted = self
+            .state
+            .ai
+            .session_grants
+            .contains(&format!("{}/{}", call.server, call.tool));
+        let restricted = self.ai_restricted_target(&call.arguments).is_some();
+        crate::ai::approval::decide(
+            mode,
+            crate::ai::approval::Tier::from_capability(&call.capability),
+            granted,
+            restricted,
+        )
+    }
+
+    pub(crate) fn ai_restricted_target(&self, arguments: &Value) -> Option<String> {
+        let raw = arguments
+            .get("path")
+            .and_then(Value::as_str)
+            .or_else(|| arguments.get("cwd").and_then(Value::as_str))?;
+        let root = &self.state.explorer.root;
+        let candidate = if std::path::Path::new(raw).is_absolute() {
+            std::path::PathBuf::from(raw)
+        } else {
+            root.join(raw)
+        };
+        let candidate = canonicalish(&candidate);
+        for folder in &self.state.config.ai.restricted_folders {
+            let folder = expand_home(folder);
+            let folder = if folder.is_absolute() {
+                folder
+            } else {
+                root.join(folder)
+            };
+            let folder = canonicalish(&folder);
+            if candidate.starts_with(&folder) {
+                return Some(folder.display().to_string());
+            }
+        }
+        None
+    }
+
+    fn allow_ai_tool_for_session(&mut self) {
+        let Some(call) = self.state.ai.pending.front().cloned() else {
+            return;
+        };
+        if self.ai_restricted_target(&call.arguments).is_some() {
+            self.notify("restricted folder: approval applies to this call only");
+            self.allow_ai_tool();
+            return;
+        }
+        self.state
+            .ai
+            .session_grants
+            .insert(format!("{}/{}", call.server, call.tool));
+        self.allow_ai_tool();
+    }
+
+    fn close_pending_ai_tools(&mut self, content: &str, reason: &str) {
+        let pending: Vec<AiToolCall> = self.state.ai.pending.drain(..).collect();
+        for call in pending {
             super::audit::blocked(
                 &self.state,
                 &call.id,
                 &call.server,
                 &call.tool,
                 &call.arguments,
-                "tool policy",
+                reason,
             );
-            self.state.ai.entries.push(format!(
-                "[blocked] {}/{} by tool policy",
-                call.server, call.tool
-            ));
             self.state.ai.conversation.push(json!({
                 "role": "tool",
                 "tool_call_id": call.id,
-                "content": "Tool call blocked by tool policy."
+                "content": content
             }));
-            self.state.ai.busy = false;
+        }
+    }
+
+    fn allow_ai_tool(&mut self) {
+        let Some(call) = self.state.ai.pending.front().cloned() else {
+            return;
+        };
+        if !tool_allowed(&self.state.config.ai, &call.server, &call.tool) {
+            self.close_pending_ai_tools("Tool call blocked by tool policy.", "tool policy");
+            self.state
+                .ai
+                .entries
+                .push("[blocked] tool call(s) by tool policy".to_string());
+            if self.background_agent {
+                self.stop_background_with_error("background agent tool policy blocked the request");
+            } else {
+                self.state.ai.busy = false;
+            }
+            self.save_ai_history();
             return;
         }
         if call.server == crate::native::SERVER {
+            self.state.ai.pending.pop_front();
             self.allow_native_tool(call);
             return;
         }
-        let Some(manager) = self.mcp.as_mut() else {
+        if self.mcp.is_none() {
+            self.close_pending_ai_tools(
+                "Tool call not run: MCP manager unavailable.",
+                "MCP manager unavailable",
+            );
             self.state
                 .ai
                 .entries
                 .push("[error] MCP manager unavailable".to_string());
+            if self.background_agent {
+                self.stop_background_with_error("background agent cannot reach MCP");
+            } else {
+                self.state.ai.busy = false;
+            }
             return;
-        };
-        match manager.call_tool(&call.server, &call.tool, call.arguments.clone()) {
+        }
+        self.state.ai.pending.pop_front();
+        let result = self.mcp.as_mut().expect("checked").call_tool_tagged(
+            &call.server,
+            &call.tool,
+            call.arguments.clone(),
+            &call.id,
+        );
+        match result {
             Ok(()) => {
                 super::audit::decision(&self.state, &call, "allowed");
                 self.state.ai.waiting = Some(AiWaiting {
@@ -1694,22 +1836,10 @@ impl App {
                     "tool_call_id": call.id,
                     "content": format!("Tool call failed: {error}")
                 }));
-                let pending: Vec<AiToolCall> = self.state.ai.pending.drain(..).collect();
-                for rest in pending {
-                    super::audit::blocked(
-                        &self.state,
-                        &rest.id,
-                        &rest.server,
-                        &rest.tool,
-                        &rest.arguments,
-                        "not run after previous failure",
-                    );
-                    self.state.ai.conversation.push(json!({
-                        "role": "tool",
-                        "tool_call_id": rest.id,
-                        "content": "Tool call was not run."
-                    }));
-                }
+                self.close_pending_ai_tools(
+                    "Tool call was not run.",
+                    "not run after previous failure",
+                );
                 self.state.ai.busy = false;
             }
         }
@@ -1748,6 +1878,7 @@ impl App {
                 }
                 _ => {
                     self.finish_ai_tool(
+                        &call.id,
                         crate::native::SERVER,
                         "verify",
                         &[ToolContent::Text(
@@ -1827,6 +1958,7 @@ impl App {
                     return;
                 }
                 self.finish_ai_tool(
+                    &call.id,
                     crate::native::SERVER,
                     &call.tool,
                     &[ToolContent::Text(text)],
@@ -1835,6 +1967,7 @@ impl App {
             }
             Err(error) => {
                 self.finish_ai_tool(
+                    &call.id,
                     crate::native::SERVER,
                     &call.tool,
                     &[ToolContent::Text(error)],
@@ -1859,6 +1992,7 @@ impl App {
         let Some(waiting) = self.state.ai.waiting.take() else {
             return;
         };
+        let id = waiting.id.clone();
         let tool = waiting.tool.clone();
         let errors = diagnostics
             .iter()
@@ -1870,6 +2004,7 @@ impl App {
         );
         self.state.ai.waiting = Some(waiting);
         self.finish_ai_tool(
+            &id,
             crate::native::SERVER,
             &tool,
             &[ToolContent::Text(text)],
@@ -1889,9 +2024,11 @@ impl App {
         let Some(waiting) = self.state.ai.waiting.take() else {
             return;
         };
+        let id = waiting.id.clone();
         let tool = waiting.tool.clone();
         self.state.ai.waiting = Some(waiting);
         self.finish_ai_tool(
+            &id,
             crate::native::SERVER,
             &tool,
             &[ToolContent::Text(format!(
@@ -1916,9 +2053,11 @@ impl App {
         let Some(waiting) = self.state.ai.waiting.take() else {
             return;
         };
+        let id = waiting.id.clone();
         let tool = waiting.tool.clone();
         self.state.ai.waiting = Some(waiting);
         self.finish_ai_tool(
+            &id,
             crate::native::SERVER,
             &tool,
             &[ToolContent::Text(result.output)],
@@ -1941,10 +2080,12 @@ impl App {
         let Some(waiting) = self.state.ai.waiting.take() else {
             return;
         };
+        let id = waiting.id.clone();
         let tool = waiting.tool.clone();
         let text = format!("{prefix}\n\ncargo check:\n{}", result.output);
         self.state.ai.waiting = Some(waiting);
         self.finish_ai_tool(
+            &id,
             crate::native::SERVER,
             &tool,
             &[ToolContent::Text(text)],
@@ -1961,6 +2102,9 @@ impl App {
         // `search` takes a query and an optional glob; it has no path argument.
         if call.tool == "search" {
             return crate::native::search(root, &call.arguments);
+        }
+        if call.tool == "read_output" {
+            return crate::native::read_output(&call.arguments);
         }
         let raw = call
             .arguments
@@ -2110,6 +2254,7 @@ impl App {
 
     pub(crate) fn finish_ai_tool(
         &mut self,
+        call_id: &str,
         server: &str,
         tool: &str,
         content: &[ToolContent],
@@ -2118,14 +2263,13 @@ impl App {
         let Some(waiting) = self.state.ai.waiting.take() else {
             return;
         };
-        if waiting.server != server || waiting.tool != tool {
+        if waiting.id != call_id || waiting.server != server || waiting.tool != tool {
+            // A late result from a cancelled call must never satisfy the new
+            // call that happens to use the same server and tool.
             self.state.ai.waiting = Some(waiting);
             return;
         }
-        let text = truncate_tool_text(
-            tool_content_text(content),
-            self.state.config.ai.max_tool_output_chars,
-        );
+        let text = self.limit_tool_text(tool_content_text(content));
         super::audit::result(
             &self.state,
             &waiting,
@@ -2157,15 +2301,41 @@ impl App {
             self.state.ai.busy = true;
             self.auto_allow_background_tool();
         } else {
-            let call = self.state.ai.pending.front().expect("pending tool");
-            self.state.ai.entries.push(format!(
-                "Allow {}/{} [{}]? [y] yes  [n] no",
-                call.server, call.tool, call.capability
-            ));
-            self.state.ai.busy = false;
+            self.prompt_or_auto_allow();
         }
         self.save_ai_history();
         self.dirty = true;
+    }
+
+    fn limit_tool_text(&self, text: String) -> String {
+        self.limit_tool_text_in(text, None)
+    }
+
+    pub(crate) fn limit_tool_text_in(
+        &self,
+        text: String,
+        spill_dir: Option<&std::path::Path>,
+    ) -> String {
+        let max_chars = self.state.config.ai.max_tool_output_chars;
+        if text.chars().count() <= max_chars {
+            return text;
+        }
+        let spill = match spill_dir {
+            Some(dir) => crate::native::spill_to(dir, &text),
+            None => crate::native::spill(&text),
+        };
+        match spill {
+            Ok(spill) => {
+                let preview_chars = max_chars.saturating_sub(240).max(200);
+                let preview: String = text.chars().take(preview_chars).collect();
+                format!(
+                    "{preview}\n[output truncated: {} chars total; full text is output id \"{}\". \
+                     Read it with native__read_output.]",
+                    spill.chars, spill.id
+                )
+            }
+            Err(_) => truncate_tool_text(text, max_chars),
+        }
     }
 
     pub(crate) fn load_ai_history(&mut self) {
@@ -2184,40 +2354,57 @@ impl App {
     /// whose results were never recorded; providers reject that history, so the
     /// missing calls are closed out on load.
     pub(crate) fn repair_dangling_tool_calls(conversation: &mut Vec<Value>) {
-        let Some(index) = conversation.iter().rposition(|message| {
-            message
+        let mut index = 0;
+        while index < conversation.len() {
+            let ids: Vec<String> = conversation[index]
                 .get("tool_calls")
                 .and_then(Value::as_array)
-                .is_some_and(|calls| !calls.is_empty())
-        }) else {
-            return;
-        };
-        let ids: Vec<String> = conversation[index]
-            .get("tool_calls")
-            .and_then(Value::as_array)
-            .map(|calls| {
-                calls
-                    .iter()
-                    .filter_map(|call| call.get("id").and_then(Value::as_str))
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default();
-        let answered: Vec<String> = conversation[index + 1..]
-            .iter()
-            .filter(|message| message.get("role").and_then(Value::as_str) == Some("tool"))
-            .filter_map(|message| message.get("tool_call_id").and_then(Value::as_str))
-            .map(str::to_string)
-            .collect();
-        for id in ids {
-            if answered.contains(&id) {
+                .map(|calls| {
+                    calls
+                        .iter()
+                        .filter_map(|call| call.get("id").and_then(Value::as_str))
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if ids.is_empty() {
+                index += 1;
                 continue;
             }
-            conversation.push(json!({
-                "role": "tool",
-                "tool_call_id": id,
-                "content": "Tool call was interrupted before a result was recorded."
-            }));
+            // Results for this assistant message end at the next assistant
+            // message. Insert missing results immediately after the contiguous
+            // tool block so the provider sees call/result pairs in order.
+            let mut end = index + 1;
+            while end < conversation.len()
+                && conversation[end].get("role").and_then(Value::as_str) == Some("tool")
+            {
+                end += 1;
+            }
+            let answered: Vec<String> = conversation[index + 1..]
+                .iter()
+                .take_while(|message| {
+                    message.get("role").and_then(Value::as_str) != Some("assistant")
+                })
+                .filter(|message| message.get("role").and_then(Value::as_str) == Some("tool"))
+                .filter_map(|message| message.get("tool_call_id").and_then(Value::as_str))
+                .map(str::to_string)
+                .collect();
+            let missing: Vec<String> = ids
+                .into_iter()
+                .filter(|id| !answered.contains(id))
+                .collect();
+            let inserted = missing.len();
+            for (offset, id) in missing.into_iter().enumerate() {
+                conversation.insert(
+                    end + offset,
+                    json!({
+                        "role": "tool",
+                        "tool_call_id": id,
+                        "content": "Tool call was interrupted before a result was recorded."
+                    }),
+                );
+            }
+            index = end + inserted;
         }
     }
 
@@ -2245,6 +2432,47 @@ impl App {
     fn remove_ai_history(&self) {
         crate::ai_history::remove();
     }
+}
+
+fn expand_home(value: &str) -> std::path::PathBuf {
+    if value == "~" {
+        return std::env::var_os("HOME")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(value));
+    }
+    if let Some(rest) = value.strip_prefix("~/")
+        && let Some(home) = std::env::var_os("HOME")
+    {
+        return std::path::PathBuf::from(home).join(rest);
+    }
+    std::path::PathBuf::from(value)
+}
+
+fn normalize_lexical(path: &std::path::Path) -> std::path::PathBuf {
+    use std::path::Component;
+    let mut out = std::path::PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+fn canonicalish(path: &std::path::Path) -> std::path::PathBuf {
+    if let Ok(path) = std::fs::canonicalize(path) {
+        return path;
+    }
+    if let (Some(parent), Some(name)) = (path.parent(), path.file_name())
+        && let Ok(parent) = std::fs::canonicalize(parent)
+    {
+        return parent.join(name);
+    }
+    normalize_lexical(path)
 }
 
 fn format_diagnostics(diagnostics: &[crate::lsp::Diagnostic]) -> String {

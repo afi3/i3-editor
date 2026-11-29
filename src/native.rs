@@ -23,13 +23,14 @@ use crate::config::VerifyConfig;
 
 pub const SERVER: &str = "native";
 pub const MAX_FILE_BYTES: u64 = 16 << 20;
+pub const MAX_OUTPUT_BYTES: u64 = 64 << 20;
 pub const READ_LINES: usize = 400;
 const SEARCH_RESULTS: usize = 200;
 pub const CHECK_TIMEOUT: Duration = Duration::from_secs(20);
 
 pub fn capability(tool: &str) -> &'static str {
     match tool {
-        "read_file" | "search" => "read-only",
+        "read_file" | "search" | "read_output" => "read-only",
         "edit_file" | "write_file" | "verify" => "destructive",
         _ => "unknown",
     }
@@ -41,6 +42,7 @@ pub fn description(tool: &str) -> &'static str {
         "edit_file" => "Replace lines validated by snapshot and line hashes",
         "write_file" => "Create or replace a file with explicit content",
         "search" => "Search project files with ignore and regex",
+        "read_output" => "Read a spilled tool output by its id",
         "verify" => "Run a configured verification command by name",
         _ => "Native tool",
     }
@@ -52,6 +54,7 @@ pub fn tools() -> Vec<(&'static str, Value)> {
         ("edit_file", edit_file_schema()),
         ("write_file", write_file_schema()),
         ("search", search_schema()),
+        ("read_output", read_output_schema()),
     ]
 }
 
@@ -129,6 +132,18 @@ fn search_schema() -> Value {
             "max_results": {"type": "integer", "description": "1..=1000, default 200"}
         },
         "required": ["query"]
+    })
+}
+
+fn read_output_schema() -> Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": {
+            "id": {"type": "string", "description": "Output id from a truncated tool result"},
+            "start_line": {"type": "integer", "description": "First 1-based line, default 1"},
+            "end_line": {"type": "integer", "description": "Last 1-based line, inclusive"}
+        },
+        "required": ["id"]
     })
 }
 
@@ -668,6 +683,83 @@ pub fn read_file(root: &Path, arguments: &Value) -> Result<String, String> {
         .take(end - start + 1)
     {
         output.push_str(&format!("{}:{}|{}\n", index + 1, line_hash(line), line));
+    }
+    Ok(output)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Spill {
+    pub id: String,
+    pub chars: usize,
+}
+
+fn output_dir() -> Option<PathBuf> {
+    crate::config::config_dir().map(|dir| dir.join("ai_output"))
+}
+
+/// Store the full text under a content-addressed id so a truncated tool result
+/// can point at it without keeping the payload in the conversation.
+pub fn spill(text: &str) -> Result<Spill, String> {
+    let dir = output_dir().ok_or_else(|| "config directory is unavailable".to_string())?;
+    spill_to(&dir, text)
+}
+
+pub(crate) fn spill_to(dir: &Path, text: &str) -> Result<Spill, String> {
+    let bytes = text.as_bytes();
+    if bytes.len() as u64 > MAX_OUTPUT_BYTES {
+        return Err(format!("output is larger than {MAX_OUTPUT_BYTES} bytes"));
+    }
+    fs::create_dir_all(dir).map_err(|error| format!("output dir: {error}"))?;
+    let id = short_hash(bytes, 16);
+    let path = dir.join(format!("{id}.log"));
+    if !path.is_file() {
+        crate::editor::document::write_atomic(&path, bytes)
+            .map_err(|error| format!("save output: {error}"))?;
+    }
+    Ok(Spill {
+        id,
+        chars: text.chars().count(),
+    })
+}
+
+fn valid_output_id(id: &str) -> bool {
+    (8..=64).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+pub fn read_output(arguments: &Value) -> Result<String, String> {
+    let dir = output_dir().ok_or_else(|| "config directory is unavailable".to_string())?;
+    read_output_from(&dir, arguments)
+}
+
+pub(crate) fn read_output_from(dir: &Path, arguments: &Value) -> Result<String, String> {
+    let id = string_arg(arguments, "id")?;
+    if !valid_output_id(id) {
+        return Err("id must be a hexadecimal output id".to_string());
+    }
+    let path = dir.join(format!("{id}.log"));
+    let text = read_text(&path)?;
+    let lines = line_contents(&text);
+    let total = lines.len();
+    let start = integer_arg(arguments, "start_line").unwrap_or(1).max(1);
+    let end = integer_arg(arguments, "end_line")
+        .unwrap_or_else(|| start.saturating_add(READ_LINES - 1))
+        .min(total.max(1))
+        .max(start);
+    if total == 0 {
+        return Ok(format!("id: {id}\ntotal_lines: 0\n(empty output)\n"));
+    }
+    if start > total {
+        return Err(format!("start_line {start} exceeds {total} lines"));
+    }
+    let end = end.min(total);
+    let mut output = format!("id: {id}\ntotal_lines: {total}\nlines: {start}-{end}\n");
+    for (index, line) in lines
+        .iter()
+        .enumerate()
+        .skip(start - 1)
+        .take(end - start + 1)
+    {
+        output.push_str(&format!("{}|{}\n", index + 1, line));
     }
     Ok(output)
 }
@@ -1235,6 +1327,35 @@ mod tests {
         let result = wait_verify(&truncated);
         assert!(result.output.ends_with("[truncated]"), "{}", result.output);
         std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn spilled_output_round_trips_by_id_and_rejects_traversal() {
+        let dir = std::env::temp_dir().join(format!("i3-spill-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let text = "one\ntwo\nthree\nfour\n".repeat(200);
+        let spill = spill_to(&dir, &text).expect("spill");
+        assert_eq!(spill.chars, text.chars().count());
+        assert_eq!(capability("read_output"), "read-only");
+        assert!(
+            tools().iter().any(|(name, _)| *name == "read_output"),
+            "read_output must be offered"
+        );
+
+        let output = read_output_from(
+            &dir,
+            &serde_json::json!({"id": spill.id, "start_line": 2, "end_line": 3}),
+        )
+        .expect("read");
+        assert!(output.contains("2|two"), "{output}");
+        assert!(output.contains("3|three"), "{output}");
+        assert!(!output.contains("4|four"), "{output}");
+
+        assert!(
+            read_output_from(&dir, &serde_json::json!({"id": "../secret"})).is_err(),
+            "path-like ids must be rejected"
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[cfg(target_os = "macos")]

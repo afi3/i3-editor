@@ -437,16 +437,27 @@ acknowledgement; the next question reloads its tools. The panel holds a question
 until every trusted server reports a loaded tool list or is marked failed, so
 the first request sees the tools it will offer. `ai::trim_plan` returns the
 leading system messages, kept turns, and dropped turns; `ai::trim_messages` sends
-system+kept and trims oversized non-user content. With `compact_history`
-(default), a request that would drop turns first runs one summary request over
-exactly those turns, replaces them with a leading system summary, and retries
-once; the summary usage counts toward the session budget. Each request starts
-with one system message: a fixed harness prompt plus the first existing
-`AGENTS.md`/`CLAUDE.md` (16 KiB cap, opt-out `[ai] workspace_rules`) and
-`MEMORY.md` (opt-out `[ai] workspace_memory`). Both files are re-read per
-request, so an edited file applies to the next turn.
+system+kept and trims oversized non-user content. Turns are the drop unit, so a
+tool call never leaves its result behind. With `compact_history` (default), a
+request that would drop turns first runs one summary request over exactly those
+turns, replaces them with a leading **user** `<conversation_summary>` context
+message, and retries once; the summary usage counts toward the session budget.
+Each request starts with two system blocks: the fixed harness prompt first,
+then the first existing `AGENTS.md`/`CLAUDE.md` (16 KiB cap, opt-out
+`[ai] workspace_rules`) and `MEMORY.md` (opt-out `[ai] workspace_memory`). The
+static block never moves when project text changes, preserving the provider's
+prefix cache; both files are re-read per request, so an edit applies to the next
+turn.
 Tool definitions are filtered by the `[ai]` allow/deny policy, and tool
 annotations drive the read-only/write/destructive label in the confirmation.
+`ai::approval` maps capabilities to read/write/exec tiers; `[ai] approval_mode`
+decides which tiers run automatically, `a` records a session `server/tool`
+grant, and `[ai] restricted_folders` forces a prompt for calls touching those
+paths even under a grant or `yolo`. Unknown or unannotated tools default to
+exec. Every call closes with exactly one tool result, and MCP results carry the
+AI call id so a late result cannot satisfy a newer call. Results above
+`max_tool_output_chars` are written under the config `ai_output/` directory and
+replaced with a preview plus an id; `native/read_output` reads them by id.
 Each decision and result is appended to `<config>/i3-editor/audit.jsonl` with
 redacted arguments. Every model request also appends one `model_request` record
 (round, model, sent/original message counts, estimated tokens, latency, stop

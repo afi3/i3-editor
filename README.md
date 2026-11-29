@@ -539,6 +539,8 @@ persist_history = false          # opt in to ai_history.json
 background_agents = false        # opt in to background tasks
 agent_auto_queue = false         # queue pending objectives after ai_queue_objectives
 background_auto_tools = []       # empty keeps write confirmation; e.g. ["native/edit_file"]
+approval_mode = "always-ask"     # always-ask | write | yolo
+restricted_folders = []          # tools touching these paths always prompt
 keyring_service = ""             # optional OS keyring service
 keyring_account = ""
 
@@ -645,16 +647,28 @@ is unavailable; MCP servers are not sandboxed by this option.
   backoff; `Esc` also interrupts the backoff.
 - Configured MCP tools are sent with the request. When the model asks for one,
   the panel shows the server, tool, and JSON arguments and asks for
-  confirmation: `y`/`Enter` runs it, `n`/`Esc` denies it. Trust must already be
-  granted in the `mcp` menu; the harness cannot bypass the trust gate.
+  confirmation: `y`/`Enter` runs it, `a` grants that `server/tool` for the
+  session, and `n`/`Esc` denies it. Trust must already be granted in the `mcp`
+  menu; the harness cannot bypass the trust gate.
+- `approval_mode` decides which capability tiers may run without a prompt:
+  `always-ask` (default) prompts every call, `write` auto-approves
+  `read-only`/`write`, and `yolo` auto-approves everything. `restricted_folders`
+  always prompts for a call whose `path`/`cwd` falls inside one, even under a
+  session grant or `yolo`; `a` then applies to that call only. Unannotated MCP
+  tools count as `exec`.
+- Every assistant tool call gets exactly one tool result, including unknown,
+  denied, blocked, failed, cancelled, and budget-stopped calls. A late result
+  is matched by its call id, so it cannot answer a newer call to the same tool.
 - Tool results are appended to the transcript as untrusted text and returned to
   the model. A turn stops after 8 model round trips, on cancellation, or on an
   API/MCP error. Native edits and background agents are opt-in features; every
   write still needs confirmation or an explicit allowlist.
 - Before each request the conversation is capped by `max_context_tokens` and
-  `max_history_turns`; old turns are dropped and oversized tool text is
-  truncated. One MCP result is capped by `max_tool_output_chars` before it
-  enters the conversation.
+  `max_history_turns`; whole turns are dropped, and a compaction summary is
+  inserted as user context rather than a new system prompt. One result larger
+  than `max_tool_output_chars` is written to the config `ai_output/` directory
+  and replaced by a preview plus an output id; `native/read_output` reads the
+  full text by id.
 - `max_session_tokens` and `max_session_cost_usd` stop the harness before the
   next provider request when actual reported usage reaches the cap; `0` means
   unlimited. Cost requires `input_cost_per_million` and
@@ -689,7 +703,7 @@ is unavailable; MCP servers are not sandboxed by this option.
 
 ### Native hashline tools
 
-The harness also exposes two built-in tools, independent of MCP:
+The harness also exposes built-in tools, independent of MCP:
 
 - `native/read_file {"path": "...", "start_line": 1, "end_line": 400}` returns
   `path`, `total_lines`, a file `snapshot`, and lines shaped like
@@ -698,6 +712,9 @@ The harness also exposes two built-in tools, independent of MCP:
   with `ignore` (honoring `.gitignore`) and returns matching files with their
   snapshot and hashed lines. It supports `show_hidden`, `case_sensitive`, and
   `max_results`; no external `grep` process is started.
+- `native/read_output {"id": "...", "start_line": 1, "end_line": 400}` reads a
+  spilled tool result by the id in its truncation marker. Ids are hex-only;
+  path-like values are rejected, and the file lives under the config directory.
 - `native/edit_file` takes `path`, the `snapshot`, and an `edits` array of
   `{line, hash, text}`. Every line hash and the snapshot are validated before
   one atomic write; edits apply from bottom to top. Empty `text` deletes the

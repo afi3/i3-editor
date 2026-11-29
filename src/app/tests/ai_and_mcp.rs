@@ -2397,12 +2397,17 @@ fn overflowing_history_is_summarized_before_the_request() {
         .ai
         .conversation
         .iter()
-        .find(|message| message["role"] == "system")
+        .find(|message| {
+            message["content"]
+                .as_str()
+                .is_some_and(|text| text.contains("earlier summary"))
+        })
         .expect("summary");
+    assert_eq!(summary["role"], "user", "summary is context, not a prefix");
     assert!(
         summary["content"]
             .as_str()
-            .is_some_and(|text| text.contains("earlier summary")),
+            .is_some_and(|text| text.contains("<conversation_summary>")),
         "{summary}"
     );
     assert!(
@@ -2484,34 +2489,154 @@ fn model_trace_records_latency_usage_and_lists_in_overlay() {
 }
 
 #[test]
-fn ai_tool_output_is_capped_before_history() {
+fn approval_mode_grants_and_restricted_folders_resolve_in_order() {
+    use crate::ai::approval::Decision;
+    use crate::state::AiToolCall;
+
+    let (mut app, dir) = fixture("x\n");
+    app.state.config.ai.approval_mode = "write".to_string();
+    let read = AiToolCall {
+        id: "read".to_string(),
+        server: "mock".to_string(),
+        tool: "read".to_string(),
+        capability: "read-only".to_string(),
+        arguments: serde_json::json!({}),
+    };
+    let exec = AiToolCall {
+        capability: "destructive".to_string(),
+        ..read.clone()
+    };
+    assert_eq!(app.ai_approval_decision(&read), Decision::Auto);
+    assert_eq!(app.ai_approval_decision(&exec), Decision::Prompt);
+
+    app.state.ai.session_grants.insert("mock/read".to_string());
+    assert_eq!(app.ai_approval_decision(&read), Decision::Auto);
+
+    let restricted = dir.join("secret");
+    std::fs::create_dir_all(&restricted).expect("restricted");
+    app.state.config.ai.approval_mode = "yolo".to_string();
+    app.state.config.ai.restricted_folders = vec![restricted.display().to_string()];
+    let inside = AiToolCall {
+        capability: "read-only".to_string(),
+        arguments: serde_json::json!({"path": "secret/note.txt"}),
+        ..read
+    };
+    assert_eq!(app.ai_approval_decision(&inside), Decision::Prompt);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn compaction_summary_is_user_context_not_a_new_system_prompt() {
+    let (mut app, dir) = fixture("x\n");
+    app.state.ai.conversation = vec![
+        serde_json::json!({"role": "user", "content": "old"}),
+        serde_json::json!({"role": "assistant", "content": "old answer"}),
+        serde_json::json!({"role": "user", "content": "new"}),
+    ];
+    app.replace_compacted(2, "The user fixed the parser.");
+    assert_eq!(app.state.ai.conversation[0]["role"], "user");
+    let summary = app.state.ai.conversation[0]["content"]
+        .as_str()
+        .expect("summary");
+    assert!(summary.contains("<conversation_summary>"), "{summary}");
+    assert_eq!(app.state.ai.conversation[1]["content"], "new");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn ai_tool_output_spills_and_reads_back_by_id() {
+    let (mut app, dir) = fixture("x\n");
+    app.state.config.ai.max_tool_output_chars = 500;
+    let spill_dir = dir.join("spill");
+    let text = app.limit_tool_text_in("x".repeat(5_000), Some(&spill_dir));
+    assert!(text.contains("output truncated"), "{text}");
+    assert!(text.chars().count() < 1_000);
+    let id = text
+        .split("output id \"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .expect("spill id");
+    let read =
+        crate::native::read_output_from(&spill_dir, &serde_json::json!({"id": id})).expect("read");
+    assert!(read.contains(&"x".repeat(100)), "{read}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn repairing_dangling_calls_inserts_results_after_each_assistant_message() {
+    let mut conversation = vec![
+        serde_json::json!({"role": "assistant", "content": null, "tool_calls": [
+            {"id": "a", "type": "function", "function": {"name": "read", "arguments": "{}"}},
+            {"id": "b", "type": "function", "function": {"name": "read", "arguments": "{}"}}
+        ]}),
+        serde_json::json!({"role": "tool", "tool_call_id": "a", "content": "a"}),
+        serde_json::json!({"role": "user", "content": "next"}),
+        serde_json::json!({"role": "assistant", "content": null, "tool_calls": [
+            {"id": "c", "type": "function", "function": {"name": "read", "arguments": "{}"}}
+        ]}),
+        serde_json::json!({"role": "tool", "tool_call_id": "c", "content": "c"}),
+    ];
+    App::repair_dangling_tool_calls(&mut conversation);
+    assert_eq!(conversation[0]["role"], "assistant");
+    assert_eq!(conversation[1]["tool_call_id"], "a");
+    assert_eq!(conversation[2]["tool_call_id"], "b");
+    assert_eq!(conversation[3]["role"], "user");
+    assert_eq!(
+        conversation
+            .iter()
+            .filter(|message| message["tool_call_id"] == "c")
+            .count(),
+        1,
+        "an answered call must not get a duplicate result"
+    );
+}
+
+#[test]
+fn a_stale_tool_result_cannot_answer_a_new_call() {
     use crate::mcp::ToolContent;
     use crate::state::AiWaiting;
 
     let (mut app, dir) = fixture("x\n");
-    app.state.config.ai.max_tool_output_chars = 500;
-    app.dispatch(Command::AiChat).expect("ai panel");
     app.state.ai.waiting = Some(AiWaiting {
-        id: "call-cap".to_string(),
+        id: "call-new".to_string(),
         server: "mock".to_string(),
         tool: "echo".to_string(),
         capability: "destructive".to_string(),
     });
     app.finish_ai_tool(
+        "call-old",
         "mock",
         "echo",
-        &[ToolContent::Text("x".repeat(5_000))],
+        &[ToolContent::Text("stale".to_string())],
         false,
     );
-    let text = app
-        .state
-        .ai
-        .conversation
-        .last()
-        .and_then(|message| message["content"].as_str())
-        .expect("tool message");
-    assert!(text.ends_with("[truncated]"), "{text}");
-    assert!(text.chars().count() < 1_000);
+    assert!(app.state.ai.conversation.is_empty());
+    assert_eq!(
+        app.state
+            .ai
+            .waiting
+            .as_ref()
+            .map(|waiting| waiting.id.as_str()),
+        Some("call-new")
+    );
+    app.state.ai.pending.push_back(crate::state::AiToolCall {
+        id: "call-next".to_string(),
+        server: "mock".to_string(),
+        tool: "echo".to_string(),
+        capability: "read-only".to_string(),
+        arguments: serde_json::json!({}),
+    });
+
+    app.finish_ai_tool(
+        "call-new",
+        "mock",
+        "echo",
+        &[ToolContent::Text("fresh".to_string())],
+        false,
+    );
+    assert_eq!(app.state.ai.conversation.len(), 1);
+    assert_eq!(app.state.ai.conversation[0]["tool_call_id"], "call-new");
+    assert_eq!(app.state.ai.conversation[0]["content"], "fresh");
     if let Some(task) = app.ai_task.as_ref() {
         task.cancel();
     }
@@ -3086,10 +3211,25 @@ fn workspace_rules_are_injected_into_the_system_prompt_and_overlay() {
     let messages = app.ai_request_messages();
     assert_eq!(messages[0]["role"], "system");
     assert!(
-        messages[0]["content"]
+        !messages[0]["content"]
+            .as_str()
+            .is_some_and(|text| text.contains("Use tabs.")),
+        "project text must stay out of the static block"
+    );
+    assert_eq!(messages[1]["role"], "system");
+    assert!(
+        messages[1]["content"]
             .as_str()
             .is_some_and(|text| text.contains("Use tabs."))
     );
+    let static_prefix = messages[0]["content"].clone();
+    std::fs::write(dir.join("AGENTS.md"), "Different rules.\n").expect("rules");
+    let changed = app.ai_request_messages();
+    assert_eq!(
+        changed[0]["content"], static_prefix,
+        "editing project rules must not move the static prefix"
+    );
+    std::fs::write(dir.join("AGENTS.md"), "Use tabs.\nPrefer small diffs.\n").expect("rules");
 
     app.dispatch(Command::AiRules).expect("rules overlay");
     let view = app.state.rules_view.as_ref().expect("rules view");

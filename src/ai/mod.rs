@@ -18,6 +18,7 @@ use crate::config::AiConfig;
 
 mod stream;
 pub use stream::{StreamEvent, StreamTask, spawn_stream};
+pub mod approval;
 pub mod rules;
 
 #[derive(Clone, Debug)]
@@ -1164,6 +1165,45 @@ mod tests {
         assert_eq!(plan.dropped.len(), 2);
         assert_eq!(plan.dropped[0]["content"], "old");
         assert!(plan.estimated_tokens > 0);
+    }
+
+    #[test]
+    fn trim_plan_drops_whole_turns_with_their_tool_results() {
+        let config = AiConfig {
+            max_history_turns: 1,
+            ..AiConfig::default()
+        };
+        let messages = vec![
+            json!({"role": "system", "content": "rules"}),
+            json!({"role": "user", "content": "old"}),
+            json!({"role": "assistant", "content": null, "tool_calls": [{"id": "1", "type": "function", "function": {"name": "read", "arguments": "{}"}}]}),
+            json!({"role": "tool", "tool_call_id": "1", "content": "old result"}),
+            json!({"role": "assistant", "content": "old answer"}),
+            json!({"role": "user", "content": "new"}),
+            json!({"role": "assistant", "content": "new answer"}),
+        ];
+        let plan = trim_plan(&messages, &[], &config);
+        assert_eq!(plan.kept[0]["content"], "new");
+        assert_eq!(plan.kept.len(), 2);
+        assert!(
+            plan.dropped
+                .iter()
+                .any(|message| message["tool_call_id"] == "1"),
+            "the tool result must be dropped with its call"
+        );
+        assert!(
+            plan.dropped
+                .iter()
+                .any(|message| message["tool_calls"].is_array()),
+            "the assistant tool call must be dropped with its result"
+        );
+        assert!(
+            !plan
+                .kept
+                .iter()
+                .any(|message| message["tool_call_id"] == "1"),
+            "a kept turn must not reference a dropped tool call"
+        );
     }
 
     #[test]

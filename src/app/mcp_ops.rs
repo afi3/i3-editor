@@ -212,9 +212,12 @@ impl App {
             crate::mcp::Event::ToolResult {
                 server,
                 tool,
+                call_id,
                 content,
                 is_error,
-            } => self.handle_mcp_tool_result(&server, &tool, &content, is_error),
+            } => {
+                self.handle_mcp_tool_result(&server, &tool, call_id.as_deref(), &content, is_error)
+            }
             event @ (crate::mcp::Event::Resources { .. }
             | crate::mcp::Event::ResourceSubscribed { .. }
             | crate::mcp::Event::ResourceUnsubscribed { .. }
@@ -486,11 +489,19 @@ impl App {
         &mut self,
         server: &str,
         tool: &str,
+        call_id: Option<&str>,
         content: &[ToolContent],
         is_error: bool,
     ) {
-        if self.state.ai.waiting.is_some() {
-            self.finish_ai_tool(server, tool, content, is_error);
+        let matches_waiting = call_id.is_some_and(|call_id| {
+            self.state
+                .ai
+                .waiting
+                .as_ref()
+                .is_some_and(|waiting| waiting.id == call_id)
+        });
+        if let Some(call_id) = call_id.filter(|_| matches_waiting) {
+            self.finish_ai_tool(call_id, server, tool, content, is_error);
         } else {
             self.show_mcp_result(server, tool, content, is_error);
         }

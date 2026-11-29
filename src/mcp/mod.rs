@@ -230,6 +230,9 @@ pub enum Event {
     ToolResult {
         server: String,
         tool: String,
+        /// AI tool-call id for calls launched by the harness; `None` for UI
+        /// calls, so an untagged result never answers a waiting AI call.
+        call_id: Option<String>,
         content: Vec<ToolContent>,
         is_error: bool,
     },
@@ -307,6 +310,7 @@ enum ReplyKind {
 struct Pending {
     kind: ReplyKind,
     tool: Option<String>,
+    call_id: Option<String>,
     sent: Instant,
 }
 
@@ -315,6 +319,7 @@ struct Queued {
     params: Value,
     kind: ReplyKind,
     tool: Option<String>,
+    call_id: Option<String>,
 }
 
 enum Incoming {
@@ -641,6 +646,25 @@ impl McpManager {
         )
     }
 
+    /// Tag the request with the AI tool-call id so a late result cannot answer
+    /// a newer call to the same server and tool.
+    pub fn call_tool_tagged(
+        &mut self,
+        server: &str,
+        tool: &str,
+        arguments: Value,
+        call_id: &str,
+    ) -> Result<(), String> {
+        self.request_tagged(
+            server,
+            "tools/call",
+            json!({"name": tool, "arguments": arguments}),
+            ReplyKind::CallTool,
+            Some(tool.to_string()),
+            Some(call_id.to_string()),
+        )
+    }
+
     #[cfg(test)]
     fn set_timeouts(&mut self, request: Duration, initialize: Duration) {
         self.request_timeout = request;
@@ -672,6 +696,18 @@ impl McpManager {
         kind: ReplyKind,
         tool: Option<String>,
     ) -> Result<(), String> {
+        self.request_tagged(name, method, params, kind, tool, None)
+    }
+
+    fn request_tagged(
+        &mut self,
+        name: &str,
+        method: &'static str,
+        params: Value,
+        kind: ReplyKind,
+        tool: Option<String>,
+        call_id: Option<String>,
+    ) -> Result<(), String> {
         if !self.servers.contains_key(name) {
             self.start(name)?;
         }
@@ -686,6 +722,7 @@ impl McpManager {
                     params,
                     kind,
                     tool,
+                    call_id,
                 });
             }
             return Ok(());
@@ -702,6 +739,7 @@ impl McpManager {
                     Pending {
                         kind,
                         tool,
+                        call_id,
                         sent: Instant::now(),
                     },
                 );
@@ -750,6 +788,7 @@ impl McpManager {
             Pending {
                 kind: ReplyKind::Initialize,
                 tool: None,
+                call_id: None,
                 sent: Instant::now(),
             },
         );
@@ -865,6 +904,7 @@ impl McpManager {
                 events.push(Event::ToolResult {
                     server: name.to_string(),
                     tool: pending.tool.unwrap_or_default(),
+                    call_id: pending.call_id,
                     content,
                     is_error,
                 });
@@ -1144,12 +1184,13 @@ impl McpManager {
             std::mem::take(&mut server.queued)
         };
         for request in queued {
-            if let Err(error) = self.request(
+            if let Err(error) = self.request_tagged(
                 name,
                 request.method,
                 request.params,
                 request.kind,
                 request.tool,
+                request.call_id,
             ) {
                 events.push(Event::Failure {
                     server: name.to_string(),
@@ -2225,12 +2266,12 @@ mod tests {
             .expect("tools");
         assert_eq!(tools[0].name, "echo");
         manager
-            .call_tool("http", "echo", json!({"text":"ping"}))
+            .call_tool_tagged("http", "echo", json!({"text":"ping"}), "call-1")
             .expect("call");
         let events = wait_for(&mut manager, |event| {
             matches!(event, Event::ToolResult { .. })
         });
-        assert!(events.iter().any(|event| matches!(event, Event::ToolResult { content, .. } if content.iter().any(|item| matches!(item, ToolContent::Text(text) if text == "pong")))));
+        assert!(events.iter().any(|event| matches!(event, Event::ToolResult { call_id: Some(id), content, .. } if id == "call-1" && content.iter().any(|item| matches!(item, ToolContent::Text(text) if text == "pong")))));
         server.join().expect("server");
     }
 

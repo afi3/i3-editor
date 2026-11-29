@@ -320,6 +320,8 @@ pub struct AiPanel {
     pub conversation: Vec<serde_json::Value>,
     pub pending: std::collections::VecDeque<AiToolCall>,
     pub waiting: Option<AiWaiting>,
+    /// Session-only `server/tool` grants made with the approval prompt.
+    pub session_grants: std::collections::BTreeSet<String>,
     pub rounds: usize,
     pub queued_question: Option<String>,
     pub attachments: Vec<AiAttachment>,
@@ -345,6 +347,7 @@ impl Default for AiPanel {
             conversation: Vec::new(),
             pending: std::collections::VecDeque::new(),
             waiting: None,
+            session_grants: std::collections::BTreeSet::new(),
             rounds: 0,
             queued_question: None,
             attachments: Vec::new(),
