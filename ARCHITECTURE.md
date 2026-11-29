@@ -517,10 +517,11 @@ prompts and can be cancelled like verify. Commit never stages implicitly, and
 unstage falls back to `git reset -- <path>` when HEAD is unborn.
 `native/lsp_diagnostics` reads the diagnostics already published for open
 documents; it does not send an LSP request, so it cannot block the UI.
-`native/lsp_hover` and `native/lsp_definition` resolve an open document position
-and queue one server request; `pump_lsp` intercepts the matching hover or
-definition event before the UI handlers, finishes the waiting AI tool, and a
-five-second expiry closes the call as an error.
+`native/lsp_hover`, `native/lsp_definition`, and `native/lsp_references` resolve
+an open document position and queue one server request; `pump_lsp` intercepts
+the matching hover, definition, or references event before the UI handlers,
+finishes the waiting AI tool, and a five-second expiry closes the call as an
+error.
 `native/memory_read` reads the workspace `MEMORY.md`; `native/memory_write`
 appends or replaces it atomically under the 16 KiB instruction cap and the
 write approval tier. `native/task` spawns `ai::subagent::SubagentTask` on a worker thread with

@@ -153,6 +153,7 @@ pub(crate) struct DiagnosticWait {
 pub(crate) enum LspToolKind {
     Hover,
     Definition,
+    References,
 }
 
 pub(crate) struct LspToolWait {

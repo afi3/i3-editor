@@ -2789,6 +2789,22 @@ fn lsp_ai_tools_return_hover_and_definition_text() {
                         "end": {"line": 0, "character": 4}
                     }
                 }])),
+                Some("textDocument/references") => Some(json!([
+                    {
+                        "uri": uri,
+                        "range": {
+                            "start": {"line": 0, "character": 0},
+                            "end": {"line": 0, "character": 4}
+                        }
+                    },
+                    {
+                        "uri": uri,
+                        "range": {
+                            "start": {"line": 1, "character": 2},
+                            "end": {"line": 1, "character": 6}
+                        }
+                    }
+                ])),
                 _ => None,
             };
             if let Some(result) = result {

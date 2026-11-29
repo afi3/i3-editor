@@ -102,6 +102,11 @@ pub enum Event {
         revision: u64,
         location: Option<Location>,
     },
+    References {
+        document: crate::state::DocumentId,
+        revision: u64,
+        locations: Vec<Location>,
+    },
     Warning(String),
 }
 
@@ -111,6 +116,7 @@ enum ReplyKind {
     Completion,
     Hover,
     Definition,
+    References,
 }
 
 fn timeout_for(kind: ReplyKind) -> Duration {
@@ -609,6 +615,16 @@ impl LspManager {
                             location: parse_definition(message.get("result")),
                         });
                     }
+                    ReplyKind::References => {
+                        let Some(target) = pending.target else {
+                            continue;
+                        };
+                        events.push(Event::References {
+                            document: target.document,
+                            revision: target.revision,
+                            locations: parse_references(message.get("result")),
+                        });
+                    }
                 }
             }
             dead |= server.dead;
@@ -692,12 +708,33 @@ impl LspManager {
         )
     }
 
+    pub fn references(&mut self, document: &Document, cursor: usize) -> Result<(), String> {
+        self.request_extra(
+            document,
+            cursor,
+            "textDocument/references",
+            ReplyKind::References,
+            Some(json!({"context": {"includeDeclaration": true}})),
+        )
+    }
+
     fn request(
         &mut self,
         document: &Document,
         cursor: usize,
         method: &'static str,
         kind: ReplyKind,
+    ) -> Result<(), String> {
+        self.request_extra(document, cursor, method, kind, None)
+    }
+
+    fn request_extra(
+        &mut self,
+        document: &Document,
+        cursor: usize,
+        method: &'static str,
+        kind: ReplyKind,
+        extra: Option<Value>,
     ) -> Result<(), String> {
         let Some(path) = document.path.as_deref() else {
             return Err("language server: document has no path".to_string());
@@ -709,7 +746,14 @@ impl LspManager {
             ));
         };
         let path = canonical(path);
-        let params = position_params(document, &path, cursor);
+        let mut params = position_params(document, &path, cursor);
+        if let (Some(extra), Some(object)) = (extra, params.as_object_mut())
+            && let Some(extra) = extra.as_object()
+        {
+            for (key, value) in extra {
+                object.insert(key.clone(), value.clone());
+            }
+        }
         match self.servers.get_mut(&key) {
             Some(server) if server.initialized => {
                 server
@@ -1004,22 +1048,17 @@ fn parse_hover(result: Option<&Value>) -> String {
         .unwrap_or_default()
 }
 
-fn parse_definition(result: Option<&Value>) -> Option<Location> {
-    let result = result?;
-    let first = match result.as_array() {
-        Some(items) => items.first()?,
-        None => result,
-    };
-    let uri = first
+fn parse_location(value: &Value) -> Option<Location> {
+    let uri = value
         .get("uri")
-        .or_else(|| first.get("targetUri"))
+        .or_else(|| value.get("targetUri"))
         .and_then(Value::as_str)?;
     let path = path_from_uri(uri)?;
-    let start = first
+    let start = value
         .get("range")
         .and_then(|range| range.get("start"))
         .or_else(|| {
-            first
+            value
                 .get("targetSelectionRange")
                 .and_then(|range| range.get("start"))
         })?;
@@ -1028,6 +1067,24 @@ fn parse_definition(result: Option<&Value>) -> Option<Location> {
         line: start.get("line").and_then(Value::as_u64).unwrap_or(0) as usize,
         character: start.get("character").and_then(Value::as_u64).unwrap_or(0) as usize,
     })
+}
+
+fn parse_definition(result: Option<&Value>) -> Option<Location> {
+    let result = result?;
+    match result.as_array() {
+        Some(items) => items.first().and_then(parse_location),
+        None => parse_location(result),
+    }
+}
+
+fn parse_references(result: Option<&Value>) -> Vec<Location> {
+    let Some(result) = result else {
+        return Vec::new();
+    };
+    result
+        .as_array()
+        .map(|items| items.iter().filter_map(parse_location).collect())
+        .unwrap_or_default()
 }
 
 fn default_extensions(key: &str) -> &'static [&'static str] {

@@ -3183,7 +3183,10 @@ impl App {
 
     fn allow_native_tool(&mut self, call: AiToolCall) {
         super::audit::decision(&self.state, &call, "allowed");
-        if call.tool == "lsp_hover" || call.tool == "lsp_definition" {
+        if call.tool == "lsp_hover"
+            || call.tool == "lsp_definition"
+            || call.tool == "lsp_references"
+        {
             self.start_native_lsp(&call);
             return;
         }
@@ -3391,10 +3394,10 @@ impl App {
     }
 
     pub(crate) fn start_native_lsp(&mut self, call: &AiToolCall) {
-        let kind = if call.tool == "lsp_hover" {
-            super::LspToolKind::Hover
-        } else {
-            super::LspToolKind::Definition
+        let kind = match call.tool.as_str() {
+            "lsp_hover" => super::LspToolKind::Hover,
+            "lsp_definition" => super::LspToolKind::Definition,
+            _ => super::LspToolKind::References,
         };
         self.state.ai.waiting = Some(AiWaiting {
             id: call.id.clone(),
@@ -3483,6 +3486,7 @@ impl App {
         let sent = match kind {
             super::LspToolKind::Hover => manager.hover(document, cursor),
             super::LspToolKind::Definition => manager.definition(document, cursor),
+            super::LspToolKind::References => manager.references(document, cursor),
         };
         if let Err(error) = sent {
             self.native_lsp = None;
@@ -3492,10 +3496,10 @@ impl App {
         self.state.ai.busy = true;
         self.state.ai.entries.push(format!(
             "[lsp] {} {}:{}:{}",
-            if kind == super::LspToolKind::Hover {
-                "hover"
-            } else {
-                "definition"
+            match kind {
+                super::LspToolKind::Hover => "hover",
+                super::LspToolKind::Definition => "definition",
+                super::LspToolKind::References => "references",
             },
             raw_path,
             line,

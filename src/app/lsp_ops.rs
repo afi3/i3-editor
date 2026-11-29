@@ -102,6 +102,13 @@ impl App {
                     }
                     pending_definition = Some(location);
                 }
+                Event::References {
+                    document,
+                    revision,
+                    locations,
+                } => {
+                    self.finish_native_lsp_references(document, revision, &locations);
+                }
                 Event::Warning(message) => self.notify(message),
             }
         }
@@ -167,6 +174,45 @@ impl App {
         };
         self.finish_native_lsp(output, false);
         true
+    }
+
+    fn finish_native_lsp_references(
+        &mut self,
+        document: DocumentId,
+        revision: u64,
+        locations: &[Location],
+    ) {
+        let Some(wait) = self.native_lsp.as_ref() else {
+            return;
+        };
+        if wait.kind != super::LspToolKind::References
+            || wait.document != document
+            || wait.revision != revision
+        {
+            return;
+        }
+        let output = if locations.is_empty() {
+            "no references found".to_string()
+        } else {
+            let mut text = locations
+                .iter()
+                .take(100)
+                .map(|location| {
+                    format!(
+                        "{}:{}:{}",
+                        location.path.display(),
+                        location.line + 1,
+                        location.character + 1
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            if locations.len() > 100 {
+                text.push_str("\n[truncated]");
+            }
+            text
+        };
+        self.finish_native_lsp(output, false);
     }
 
     fn finish_native_lsp(&mut self, output: String, is_error: bool) {
