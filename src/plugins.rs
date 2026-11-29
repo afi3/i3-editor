@@ -253,6 +253,45 @@ impl Plugins {
         self.run_hooks(hooks, snapshot);
     }
 
+    /// Fire `tool_call` hooks. A non-empty string return vetoes the call; nil
+    /// or an empty string allows it. The first veto wins.
+    pub fn fire_tool_call(&mut self, snapshot: &Snapshot) -> Option<String> {
+        self.last_status = None;
+        let hooks: Vec<(String, usize)> = {
+            let registry = self.registry.borrow();
+            registry
+                .events
+                .get("tool_call")
+                .map(|hooks| {
+                    hooks
+                        .iter()
+                        .filter(|hook| !registry.disabled.contains(&hook.plugin))
+                        .map(|hook| (hook.plugin.clone(), hook.id))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        if hooks.is_empty() {
+            return None;
+        }
+        if self.depth >= MAX_DEPTH {
+            self.warning("callback depth limit reached".to_string());
+            return None;
+        }
+        self.depth += 1;
+        let mut veto = None;
+        for (plugin, id) in hooks {
+            if let Some(text) = self.call(&plugin, id, snapshot)
+                && !text.trim().is_empty()
+            {
+                veto = Some(text);
+                break;
+            }
+        }
+        self.depth -= 1;
+        veto
+    }
+
     pub fn status_segments(&mut self, snapshot: &Snapshot) -> Vec<String> {
         let revision = self.registry.borrow().revision;
         if let Some((cached_revision, cached, segments)) = &self.last_status
@@ -953,6 +992,23 @@ end)
         assert_eq!(
             std::fs::read_to_string(&marker).expect("marker"),
             "read|a.rs"
+        );
+        assert!(plugins.take_warnings().is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn tool_call_hook_can_veto_with_a_reason() {
+        let dir = dir("veto");
+        std::fs::write(
+            dir.join("veto.lua"),
+            "events.on('tool_call', function() return 'no writes' end)\n",
+        )
+        .expect("write");
+        let mut plugins = Plugins::new(dir.clone(), &config(false)).expect("plugins");
+        assert_eq!(
+            plugins.fire_tool_call(&snapshot()).as_deref(),
+            Some("no writes")
         );
         assert!(plugins.take_warnings().is_empty());
         std::fs::remove_dir_all(&dir).ok();

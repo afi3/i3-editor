@@ -445,6 +445,81 @@ impl App {
         self.dirty = true;
     }
 
+    pub(crate) fn open_ai_branches(&mut self) {
+        if !self.state.config.ai.persist_history {
+            self.notify("enable persist_history to fork a conversation");
+            return;
+        }
+        if self.ai_task.is_some()
+            || self.ai_stream.is_some()
+            || self.state.ai.busy
+            || self.state.ai.waiting.is_some()
+            || !self.state.ai.pending.is_empty()
+        {
+            self.notify("finish or cancel the active AI turn first");
+            return;
+        }
+        self.ensure_ai_session();
+        let branches = match self.ai_session.as_ref() {
+            Some(session) => session.branches(),
+            None => Err("AI session is unavailable".to_string()),
+        };
+        match branches {
+            Ok(branches) if branches.is_empty() => {
+                self.notify("no persisted conversation entries to fork");
+            }
+            Ok(branches) => {
+                let mut prompt = PromptState::new(PromptKind::AiBranches);
+                prompt.set_candidates(
+                    branches
+                        .iter()
+                        .map(|entry| format!("{} {}: {}", entry.id, entry.role, entry.preview))
+                        .collect(),
+                );
+                self.state.mode = InputMode::Prompt(prompt);
+                self.dirty = true;
+            }
+            Err(error) => self.notify(format!("AI branches unavailable: {error}")),
+        }
+    }
+
+    pub(crate) fn submit_ai_branch(&mut self, prompt: PromptState) {
+        let Some(selected) = prompt.selected_candidate().map(str::to_string) else {
+            return;
+        };
+        let Some(id) = selected.split_whitespace().next().map(str::to_string) else {
+            return;
+        };
+        self.ensure_ai_session();
+        let result = match self.ai_session.as_mut() {
+            Some(session) => session.fork(&id),
+            None => Err("AI session is unavailable".to_string()),
+        };
+        match result {
+            Ok(mut messages) => {
+                let original_len = messages.len();
+                Self::repair_dangling_tool_calls(&mut messages);
+                self.clear_ai_tool_previews();
+                self.state.ai.conversation = messages;
+                self.state.ai.pending.clear();
+                self.state.ai.waiting = None;
+                self.state.ai.rounds = 0;
+                self.ai_compacted = false;
+                self.ai_compact_dropped = None;
+                self.ai_session_appended = original_len;
+                self.state.ai.busy = false;
+                self.state
+                    .ai
+                    .entries
+                    .push(format!("[branch] forked at {selected}"));
+                self.save_ai_history();
+                self.notify(format!("AI conversation forked at {id}"));
+                self.dirty = true;
+            }
+            Err(error) => self.notify(format!("AI branch not changed: {error}")),
+        }
+    }
+
     pub(crate) fn ai_request_messages(&self) -> Vec<Value> {
         let mut messages = Vec::with_capacity(self.state.ai.conversation.len() + 2);
         // Keep the instruction block first and stable; project text follows in
@@ -1918,14 +1993,31 @@ impl App {
             self.save_ai_history();
             return;
         }
-        let call_data = json!({
-            "id": call.id.clone(),
-            "server": call.server.clone(),
-            "tool": call.tool.clone(),
-            "capability": call.capability.clone(),
-            "arguments": call.arguments.clone(),
-        });
-        self.plugin_event_data("tool_call", call_data);
+        if let Some(reason) = self.plugin_tool_call(&call) {
+            super::audit::blocked(
+                &self.state,
+                &call.id,
+                &call.server,
+                &call.tool,
+                &call.arguments,
+                &format!("plugin: {reason}"),
+            );
+            let content = format!("Tool call blocked by plugin: {reason}");
+            self.close_pending_ai_tools(&content, "plugin policy");
+            self.state.ai.entries.push(format!(
+                "[blocked] {}/{} by plugin: {reason}",
+                call.server, call.tool
+            ));
+            if self.background_agent {
+                self.stop_background_with_error(
+                    "background agent tool call was blocked by a plugin",
+                );
+            } else {
+                self.state.ai.busy = false;
+            }
+            self.save_ai_history();
+            return;
+        }
         if call.server == crate::native::SERVER {
             self.state.ai.pending.pop_front();
             self.allow_native_tool(call);

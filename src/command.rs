@@ -99,6 +99,7 @@ pub enum Command {
     AiObjectiveLink,
     AiIndexProject,
     AiContextFiles,
+    AiBranches,
     AiRules,
     AiTrace,
     AiAddProvider,
@@ -328,6 +329,7 @@ impl Command {
             Command::AiContextFiles => {
                 ("ai_context_files", "Choose an indexed file for AI context")
             }
+            Command::AiBranches => ("ai_branches", "Fork the AI conversation from an entry"),
             Command::AiRules => ("ai_rules", "Show the workspace AI rules file"),
             Command::AiTrace => ("ai_trace", "Show recent model request traces"),
             Command::AiAddProvider => (
@@ -380,6 +382,7 @@ impl Command {
             | Command::AiObjectiveLink
             | Command::AiIndexProject
             | Command::AiContextFiles
+            | Command::AiBranches
             | Command::AiRules
             | Command::AiTrace
             | Command::AiAddProvider
@@ -642,6 +645,7 @@ impl Command {
             Command::AiObjectiveLink,
             Command::AiIndexProject,
             Command::AiContextFiles,
+            Command::AiBranches,
             Command::AiRules,
             Command::AiTrace,
             Command::AiAddProvider,
@@ -820,6 +824,7 @@ mod tests {
             Command::AiObjectiveLink,
             Command::AiIndexProject,
             Command::AiContextFiles,
+            Command::AiBranches,
             Command::AiRules,
             Command::AiTrace,
             Command::AiAddProvider,

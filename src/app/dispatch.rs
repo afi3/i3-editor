@@ -85,6 +85,7 @@ impl App {
             | Command::AiObjectiveLink
             | Command::AiIndexProject
             | Command::AiContextFiles
+            | Command::AiBranches
             | Command::AiRules
             | Command::AiTrace
             | Command::AiAddProvider
@@ -133,6 +134,7 @@ impl App {
             Command::AiObjectiveLink => self.open_ai_objective_link(),
             Command::AiIndexProject => self.index_ai_context(),
             Command::AiContextFiles => self.open_ai_context_files(),
+            Command::AiBranches => self.open_ai_branches(),
             Command::AiRules => self.open_ai_rules(),
             Command::AiAddProvider => self.open_ai_provider_add(),
             Command::AiSetModel => self.open_ai_model_prompt(),

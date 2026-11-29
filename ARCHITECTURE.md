@@ -328,7 +328,10 @@ command ids, key combos, event hooks, and statusline hooks in a shared
 sets a per-call `__i3_ctx` snapshot (`path`, language, cursor, selections, and
 an optional JSON `event` payload) that the read-only `editor` table reads.
 `editor.event()` exposes the payload for the harness events `session_start`,
-`turn_start`, `turn_end`, `tool_call`, and `tool_result`. A per-call instruction hook aborts past the
+`turn_start`, `turn_end`, `tool_call`, and `tool_result`. A `tool_call` hook
+that returns a non-empty string vetoes the call before execution, after any
+user approval;
+other returns are observational. A per-call instruction hook aborts past the
 time budget, a depth counter stops re-entrancy, and repeated errors disable a
 plugin. Reloading replaces both the Lua state and the registry, which unregisters
 everything atomically. The watcher watches the plugin directory next to
@@ -475,8 +478,12 @@ With `persist_history`, the conversation is an append-only
 `<config>/i3-editor/ai_session.jsonl`: each entry has an id and parent id, load
 walks back from the last entry to rebuild the active branch, a compaction entry
 clears earlier messages and replays its summary as user context, and a
-malformed tail is skipped. `ai_history.json` keeps the transcript and remains
-the fallback when the session log is absent. Workspace skills are discovered
+malformed tail is skipped. `Session::fork` moves the active leaf to an older
+entry and returns its path; the next message appends after that entry, so the
+old continuation remains in the file but stops being active. `ai_branches`
+lists message entries and routes the selected id through that fork.
+`ai_history.json` keeps the transcript and remains the fallback when the
+session log is absent. Workspace skills are discovered
 from `skills/<name>/SKILL.md`; only name, description, and path enter the
 dynamic system block, and the body is read on demand. Streaming tool-call
 fragments update one preview line per call, removed when the final reply

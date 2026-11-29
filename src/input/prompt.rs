@@ -61,6 +61,7 @@ pub enum PromptKind {
     AiObjectives,
     AiObjectiveLink,
     AiContextFiles,
+    AiBranches,
     AiProviderAdd,
     AiModel,
     AiKey,
@@ -131,6 +132,7 @@ impl PromptKind {
                 | PromptKind::AiObjectives
                 | PromptKind::AiObjectiveLink
                 | PromptKind::AiContextFiles
+                | PromptKind::AiBranches
                 | PromptKind::AiProviderAdd
                 | PromptKind::AiModel
                 | PromptKind::AiKey
@@ -219,6 +221,7 @@ impl PromptKind {
             PromptKind::AiObjectives => "Agent Objectives",
             PromptKind::AiObjectiveLink => "Link Objective Dependencies",
             PromptKind::AiContextFiles => "Indexed Context Files",
+            PromptKind::AiBranches => "Conversation Branches",
             _ => return None,
         })
     }

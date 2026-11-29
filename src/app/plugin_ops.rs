@@ -84,6 +84,27 @@ impl App {
         self.refresh_plugin_status();
     }
 
+    /// Fire tool-call hooks and return a veto reason. The payload is the same
+    /// table exposed to `tool_result`.
+    pub(crate) fn plugin_tool_call(&mut self, call: &crate::state::AiToolCall) -> Option<String> {
+        self.plugins.as_ref()?;
+        let mut snapshot = self.plugin_snapshot();
+        snapshot.event = Some(serde_json::json!({
+            "id": call.id,
+            "server": call.server,
+            "tool": call.tool,
+            "capability": call.capability,
+            "arguments": call.arguments,
+        }));
+        let veto = self
+            .plugins
+            .as_mut()
+            .and_then(|plugins| plugins.fire_tool_call(&snapshot));
+        self.drain_plugin_warnings();
+        self.refresh_plugin_status();
+        veto
+    }
+
     pub(crate) fn run_plugin_command(&mut self, name: &str) -> bool {
         let snapshot = self.plugin_snapshot();
         let handled = self

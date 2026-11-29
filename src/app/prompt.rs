@@ -318,6 +318,10 @@ impl App {
             self.submit_ai_context_file(prompt);
             return Ok(());
         }
+        if prompt.kind == PromptKind::AiBranches {
+            self.submit_ai_branch(prompt);
+            return Ok(());
+        }
         if prompt.kind == PromptKind::AiProviderAdd {
             return self.submit_ai_provider_add(prompt);
         }

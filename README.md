@@ -831,6 +831,11 @@ unavailable server or timeout does not block the turn.
   truncated tail is ignored. The old JSON conversation remains the fallback
   when no session log exists. `ai_clear` removes both files. Tool output and
   arguments can contain sensitive data; enable this only for trusted projects.
+- `ai_branches` lists persisted message entries as `<id> <role>: <preview>`.
+  Selecting one moves the active leaf to that entry and restores the
+  conversation up to it; the next message appends after it, so the old
+  continuation stays in the file but is no longer active. Dangling tool calls
+  on the selected path are closed before the first request.
 
 ### Git
 
@@ -915,6 +920,9 @@ end)
 
 events.on("tool_call", function()        -- harness events expose editor.event()
   local event = editor.event()
+  if event.tool == "native__edit_file" then
+    return "edits are disabled by this plugin"
+  end
   marker = event.tool .. ":" .. event.arguments.path
 end)
 
@@ -931,8 +939,10 @@ end)
   events. Harness events are `session_start` (`cwd`, `model`), `turn_start`
   (`round`, `model`), `turn_end` (`round`, `stop`, `tool_calls`), `tool_call`
   (`id`, `server`, `tool`, `capability`, `arguments`), and `tool_result`
-  (`id`, `server`, `tool`, `error`, `chars`). Hooks are observational: denying
-  or blocking a tool is still handled by the panel.
+  (`id`, `server`, `tool`, `error`, `chars`). Returning a non-empty string from
+  `tool_call` vetoes that call before execution (after any user approval); `nil` or an empty
+  string allows it. Other hooks are observational, and the panel still owns
+  user denial and policy blocks.
 - Plugin commands appear in the command palette; `keymap.set` adds a binding
   without touching `config.toml`.
 - Callbacks run on the UI thread with an instruction budget (`[lua]

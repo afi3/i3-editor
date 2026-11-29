@@ -27,6 +27,13 @@ pub struct Loaded {
     pub messages: Vec<Value>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BranchEntry {
+    pub id: String,
+    pub role: String,
+    pub preview: String,
+}
+
 struct RawEntry {
     id: String,
     parent: Option<String>,
@@ -114,7 +121,7 @@ fn create_header(path: &Path, root: &Path) -> Result<(), String> {
         .map_err(|error| format!("session header: {error}"))
 }
 
-fn load_at(path: &Path, _root: &Path) -> Result<Option<Loaded>, String> {
+fn read_entries(path: &Path) -> Result<Vec<RawEntry>, String> {
     let file = fs::File::open(path).map_err(|error| format!("session read: {error}"))?;
     let mut header = false;
     let mut entries: Vec<RawEntry> = Vec::new();
@@ -163,35 +170,30 @@ fn load_at(path: &Path, _root: &Path) -> Result<Option<Loaded>, String> {
     if !header {
         return Err("session file has no header".to_string());
     }
-    let Some(leaf) = entries.last().map(|entry| entry.id.clone()) else {
-        return Ok(Some(Loaded {
-            session: Session {
-                path: path.to_path_buf(),
-                last_id: None,
-                next_id: 1,
-            },
-            messages: Vec::new(),
-        }));
-    };
+    Ok(entries)
+}
+
+fn path_entries<'a>(entries: &'a [RawEntry], leaf: &str) -> Vec<&'a RawEntry> {
     let by_id: HashMap<&str, &RawEntry> = entries
         .iter()
         .map(|entry| (entry.id.as_str(), entry))
         .collect();
-    let mut path_ids = Vec::new();
-    let mut cursor = Some(leaf.as_str());
+    let mut path = Vec::new();
+    let mut cursor = Some(leaf);
     while let Some(id) = cursor {
         let Some(entry) = by_id.get(id) else {
             break;
         };
-        path_ids.push(id);
+        path.push(*entry);
         cursor = entry.parent.as_deref();
     }
-    path_ids.reverse();
+    path.reverse();
+    path
+}
+
+fn replay(path: &[&RawEntry]) -> Vec<Value> {
     let mut messages = Vec::new();
-    for id in path_ids {
-        let Some(entry) = by_id.get(id) else {
-            continue;
-        };
+    for entry in path {
         match entry.kind.as_str() {
             "message" => {
                 if let Some(message) = &entry.message {
@@ -215,6 +217,22 @@ fn load_at(path: &Path, _root: &Path) -> Result<Option<Loaded>, String> {
             _ => {}
         }
     }
+    messages
+}
+
+fn load_at(path: &Path, _root: &Path) -> Result<Option<Loaded>, String> {
+    let entries = read_entries(path)?;
+    let Some(leaf) = entries.last().map(|entry| entry.id.clone()) else {
+        return Ok(Some(Loaded {
+            session: Session {
+                path: path.to_path_buf(),
+                last_id: None,
+                next_id: 1,
+            },
+            messages: Vec::new(),
+        }));
+    };
+    let messages = replay(&path_entries(&entries, &leaf));
     let next_id = entries.len() as u64 + 1;
     Ok(Some(Loaded {
         session: Session {
@@ -226,9 +244,68 @@ fn load_at(path: &Path, _root: &Path) -> Result<Option<Loaded>, String> {
     }))
 }
 
+fn preview(message: &Value) -> String {
+    let mut text = match message.get("content") {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Array(blocks)) => blocks
+            .iter()
+            .filter_map(|block| block.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join(" "),
+        _ => String::new(),
+    };
+    if text.trim().is_empty()
+        && let Some(calls) = message.get("tool_calls").and_then(Value::as_array)
+    {
+        text = calls
+            .iter()
+            .filter_map(|call| call.pointer("/function/name").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join(", ");
+    }
+    let text = text.replace(['\n', '\r'], " ");
+    text.chars().take(80).collect()
+}
+
 impl Session {
     pub fn append_message(&mut self, message: &Value) -> Result<(), String> {
         self.append("message", json!({"message": message}))
+    }
+
+    pub fn branches(&self) -> Result<Vec<BranchEntry>, String> {
+        let entries = read_entries(&self.path)?;
+        Ok(entries
+            .iter()
+            .filter_map(|entry| {
+                if entry.kind != "message" {
+                    return None;
+                }
+                let message = entry.message.as_ref()?;
+                Some(BranchEntry {
+                    id: entry.id.clone(),
+                    role: message
+                        .get("role")
+                        .and_then(Value::as_str)
+                        .unwrap_or("message")
+                        .to_string(),
+                    preview: preview(message),
+                })
+            })
+            .take(200)
+            .collect())
+    }
+
+    /// Move the active leaf to an existing entry and return the path up to it.
+    /// New messages append after that entry, so the old continuation remains in
+    /// the file but stops being the active branch.
+    pub fn fork(&mut self, entry_id: &str) -> Result<Vec<Value>, String> {
+        let entries = read_entries(&self.path)?;
+        if !entries.iter().any(|entry| entry.id == entry_id) {
+            return Err(format!("session entry {entry_id} not found"));
+        }
+        let messages = replay(&path_entries(&entries, entry_id));
+        self.last_id = Some(entry_id.to_string());
+        Ok(messages)
     }
 
     /// Append a message whose parent is an older entry; used to branch without
@@ -419,6 +496,46 @@ mod tests {
         let loaded = load_at(&path, &dir).expect("load").expect("session");
         assert_eq!(loaded.messages.len(), 1);
         assert_eq!(loaded.messages[0]["content"], "replacement");
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn fork_moves_the_leaf_and_new_messages_continue_from_it() {
+        let dir = temp_dir("fork");
+        let path = dir.join(FILE);
+        let mut session = open_at(&path, &dir).expect("open");
+        session
+            .append_message(&json!({"role":"user","content":"root"}))
+            .expect("root");
+        let root = session.last_id.clone().expect("root id");
+        session
+            .append_message(&json!({"role":"assistant","content":"main"}))
+            .expect("main");
+
+        let messages = session.fork(&root).expect("fork");
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["content"], "root");
+        session
+            .append_message(&json!({"role":"assistant","content":"new branch"}))
+            .expect("branch");
+
+        let loaded = load_at(&path, &dir).expect("load").expect("session");
+        assert_eq!(loaded.messages.len(), 2);
+        assert_eq!(loaded.messages[0]["content"], "root");
+        assert_eq!(loaded.messages[1]["content"], "new branch");
+        let branches = session.branches().expect("branches");
+        assert!(
+            branches.iter().any(|entry| entry.id == root),
+            "{branches:?}"
+        );
+        assert!(
+            branches.iter().any(|entry| entry.preview == "main"),
+            "{branches:?}"
+        );
+        assert!(
+            branches.iter().any(|entry| entry.preview == "new branch"),
+            "{branches:?}"
+        );
         fs::remove_dir_all(dir).ok();
     }
 
