@@ -61,6 +61,7 @@ impl App {
             ai_session: None,
             ai_session_appended: 0,
             approval_grants: std::collections::BTreeSet::new(),
+            user_context: false,
             project_task: None,
             selecting: None,
             enhanced: false,
@@ -194,6 +195,8 @@ pub struct App {
     pub(crate) ai_session_appended: usize,
     /// Persistent server/tool/target grants loaded from the config directory.
     pub(crate) approval_grants: std::collections::BTreeSet<String>,
+    /// Whether instruction discovery may fall back to the user config directory.
+    pub(crate) user_context: bool,
     /// Running Find in Files scan, if any.
     pub(crate) project_task: Option<crate::project_search::Task>,
     /// Pane whose text is being selected by a mouse drag.
@@ -386,6 +389,7 @@ impl App {
             ai_session: None,
             ai_session_appended: 0,
             approval_grants: std::collections::BTreeSet::new(),
+            user_context: true,
             project_task: None,
             selecting: None,
             enhanced,

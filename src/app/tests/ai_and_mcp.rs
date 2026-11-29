@@ -2541,6 +2541,43 @@ fn switching_workspaces_resets_the_ai_state() {
 }
 
 #[test]
+fn custom_system_and_append_prompts_replace_the_static_block() {
+    let (mut app, dir) = fixture("x\n");
+    std::fs::write(dir.join("SYSTEM.md"), "Custom base instructions.\n").expect("system");
+    std::fs::write(dir.join("APPEND_SYSTEM.md"), "Extra rule.\n").expect("append");
+    let messages = app.ai_request_messages();
+    let prompt = messages[0]["content"].as_str().expect("prompt");
+    assert!(prompt.starts_with("Custom base instructions."), "{prompt}");
+    assert!(prompt.contains("Extra rule."), "{prompt}");
+    assert!(
+        !prompt.contains("You are a coding assistant inside i3-editor"),
+        "{prompt}"
+    );
+
+    app.dispatch(Command::AiRules).expect("rules overlay");
+    let view = app.state.rules_view.as_ref().expect("rules view");
+    assert!(
+        view.lines.iter().any(|line| line.contains("SYSTEM.md")),
+        "{:?}",
+        view.lines
+    );
+    assert!(
+        view.lines
+            .iter()
+            .any(|line| line.contains("APPEND_SYSTEM.md")),
+        "{:?}",
+        view.lines
+    );
+    assert!(
+        view.lines
+            .iter()
+            .any(|line| line == "Custom base instructions.")
+    );
+    assert!(view.lines.iter().any(|line| line == "Extra rule."));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn checkpoint_rewind_replaces_exploration_with_a_report() {
     let (mut app, dir) = fixture("x\n");
     app.state.ai.conversation = vec![

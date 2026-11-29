@@ -447,11 +447,14 @@ tool call never leaves its result behind. With `compact_history` (default), a
 request that would drop turns first runs one summary request over exactly those
 turns, replaces them with a leading **user** `<conversation_summary>` context
 message, and retries once; the summary usage counts toward the session budget.
-Each request starts with two system blocks: the fixed harness prompt first,
-then the first existing `AGENTS.md`/`CLAUDE.md` (16 KiB cap, opt-out
-`[ai] workspace_rules`) and `MEMORY.md` (opt-out `[ai] workspace_memory`). The
+Each request starts with two system blocks. The first is the static prompt:
+workspace `SYSTEM.md`, else user `SYSTEM.md`, else the built-in harness prompt,
+with workspace/user `APPEND_SYSTEM.md` appended. The second is project context:
+the first existing `AGENTS.md`/`CLAUDE.md` (16 KiB cap, opt-out
+`[ai] workspace_rules`) and `MEMORY.md` (opt-out `[ai] workspace_memory`), each
+falling back to the user config directory when the workspace has none. The
 static block never moves when project text changes, preserving the provider's
-prefix cache; both files are re-read per request, so an edit applies to the next
+prefix cache; files are re-read per request, so an edit applies to the next
 turn.
 Tool definitions are filtered by the `[ai]` allow/deny policy, and tool
 annotations drive the read-only/write/destructive label in the confirmation.

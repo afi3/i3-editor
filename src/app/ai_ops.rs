@@ -702,7 +702,7 @@ impl App {
         let mut messages = Vec::with_capacity(self.state.ai.conversation.len() + 2);
         // Keep the instruction block first and stable; project text follows in
         // its own block so an edited AGENTS.md only invalidates the tail.
-        messages.push(json!({"role": "system", "content": BASE_SYSTEM_PROMPT}));
+        messages.push(json!({"role": "system", "content": self.ai_static_system_prompt()}));
         let context = self.ai_workspace_context();
         if !context.is_empty() {
             messages.push(json!({"role": "system", "content": context}));
@@ -714,11 +714,15 @@ impl App {
     pub(crate) fn ai_workspace_context(&self) -> String {
         let mut prompt = String::new();
         if self.state.config.ai.workspace_rules {
-            let rules = crate::ai::rules::load(&self.state.explorer.root);
+            let rules =
+                crate::ai::rules::load_with_user(&self.state.explorer.root, self.user_context);
             append_instruction_block(&mut prompt, "workspace_rules", &rules);
         }
         if self.state.config.ai.workspace_memory {
-            let memory = crate::ai::rules::load_memory(&self.state.explorer.root);
+            let memory = crate::ai::rules::load_memory_with_user(
+                &self.state.explorer.root,
+                self.user_context,
+            );
             append_instruction_block(&mut prompt, "workspace_memory", &memory);
         }
         let skills = crate::ai::skills::discover_block(&self.state.explorer.root);
@@ -731,10 +735,26 @@ impl App {
         prompt
     }
 
+    pub(crate) fn ai_static_system_prompt(&self) -> String {
+        let root = &self.state.explorer.root;
+        let system = crate::ai::rules::load_system_prompt_with_user(root, self.user_context);
+        let append = crate::ai::rules::load_append_with_user(root, self.user_context);
+        let mut prompt = if system.text.trim().is_empty() {
+            BASE_SYSTEM_PROMPT.to_string()
+        } else {
+            system.text
+        };
+        if !append.text.trim().is_empty() {
+            prompt.push_str("\n\n");
+            prompt.push_str(&append.text);
+        }
+        prompt
+    }
+
     /// Combined prompt for the read-only rules overlay and prompt tests.
     #[cfg(test)]
     pub(crate) fn ai_system_prompt(&self) -> String {
-        let mut prompt = BASE_SYSTEM_PROMPT.to_string();
+        let mut prompt = self.ai_static_system_prompt();
         let context = self.ai_workspace_context();
         if !context.is_empty() {
             prompt.push_str("\n\n");
@@ -744,9 +764,25 @@ impl App {
     }
 
     pub(crate) fn open_ai_rules(&mut self) {
-        let rules = crate::ai::rules::load(&self.state.explorer.root);
-        let memory = crate::ai::rules::load_memory(&self.state.explorer.root);
+        let root = &self.state.explorer.root;
+        let system = crate::ai::rules::load_system_prompt_with_user(root, self.user_context);
+        let append = crate::ai::rules::load_append_with_user(root, self.user_context);
+        let rules = crate::ai::rules::load_with_user(root, self.user_context);
+        let memory = crate::ai::rules::load_memory_with_user(root, self.user_context);
         let mut lines = Vec::new();
+        append_prompt_view(
+            &mut lines,
+            "system prompt",
+            &system,
+            "system prompt: built-in",
+        );
+        append_prompt_view(
+            &mut lines,
+            "append prompt",
+            &append,
+            "no APPEND_SYSTEM.md in the workspace or config directory",
+        );
+        lines.push(String::new());
         match &rules.source {
             Some(path) => {
                 lines.push(format!("rules: {}", path.display()));
@@ -3059,6 +3095,36 @@ impl App {
         crate::ai::session::remove(&root);
         self.ai_session = None;
         self.ai_session_appended = 0;
+    }
+}
+
+fn append_prompt_view(
+    lines: &mut Vec<String>,
+    label: &str,
+    rules: &crate::ai::rules::WorkspaceRules,
+    missing: &str,
+) {
+    match &rules.source {
+        Some(path) => {
+            lines.push(format!("{label}: {}", path.display()));
+            lines.push(format!(
+                "{label} size: {} bytes{}",
+                rules.text.len(),
+                if rules.truncated {
+                    " (truncated at 16 KiB)"
+                } else {
+                    ""
+                }
+            ));
+        }
+        None => lines.push(missing.to_string()),
+    }
+    if let Some(warning) = &rules.warning {
+        lines.push(format!("{label} warning: {warning}"));
+    }
+    if !rules.text.is_empty() {
+        lines.push(String::new());
+        lines.extend(rules.text.lines().map(str::to_string));
     }
 }
 

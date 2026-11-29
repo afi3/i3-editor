@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 pub const MAX_RULES_BYTES: u64 = 16 << 10;
 pub const RULE_FILES: [&str; 2] = ["AGENTS.md", "CLAUDE.md"];
 pub const MEMORY_FILE: &str = "MEMORY.md";
+pub const SYSTEM_FILE: &str = "SYSTEM.md";
+pub const APPEND_FILE: &str = "APPEND_SYSTEM.md";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WorkspaceRules {
@@ -19,30 +21,67 @@ pub struct WorkspaceRules {
     pub warning: Option<String>,
 }
 
+#[cfg(test)]
 pub fn load(root: &Path) -> WorkspaceRules {
-    for name in RULE_FILES {
-        let path = root.join(name);
-        let is_file = std::fs::metadata(&path)
-            .map(|metadata| metadata.is_file())
-            .unwrap_or(false);
-        if !is_file {
-            continue;
-        }
-        return read(&path);
-    }
-    WorkspaceRules::default()
+    load_with_user(root, true)
 }
 
-/// Long-term notes for the workspace. Injected after rules when enabled.
+pub fn load_with_user(root: &Path, user: bool) -> WorkspaceRules {
+    first_in(&search_dirs(root, user), &RULE_FILES)
+}
+
+/// Long-term notes for the workspace, with a user-level fallback.
+#[cfg(test)]
 pub fn load_memory(root: &Path) -> WorkspaceRules {
-    let path = root.join(MEMORY_FILE);
-    let is_file = std::fs::metadata(&path)
-        .map(|metadata| metadata.is_file())
-        .unwrap_or(false);
-    if !is_file {
-        return WorkspaceRules::default();
+    load_memory_with_user(root, true)
+}
+
+pub fn load_memory_with_user(root: &Path, user: bool) -> WorkspaceRules {
+    first_in(&search_dirs(root, user), &[MEMORY_FILE])
+}
+
+/// `SYSTEM.md` replaces the built-in base prompt; the workspace wins over the
+/// user config directory.
+#[cfg(test)]
+pub fn load_system_prompt(root: &Path) -> WorkspaceRules {
+    load_system_prompt_with_user(root, true)
+}
+
+pub fn load_system_prompt_with_user(root: &Path, user: bool) -> WorkspaceRules {
+    first_in(&search_dirs(root, user), &[SYSTEM_FILE])
+}
+
+/// Additional instructions appended after the base/custom prompt.
+#[cfg(test)]
+pub fn load_append(root: &Path) -> WorkspaceRules {
+    load_append_with_user(root, true)
+}
+
+pub fn load_append_with_user(root: &Path, user: bool) -> WorkspaceRules {
+    first_in(&search_dirs(root, user), &[APPEND_FILE])
+}
+
+fn search_dirs(root: &Path, user: bool) -> Vec<PathBuf> {
+    let mut dirs = vec![root.to_path_buf()];
+    if user && let Some(config) = crate::config::config_dir() {
+        dirs.push(config);
     }
-    read(&path)
+    dirs
+}
+
+fn first_in(dirs: &[PathBuf], names: &[&str]) -> WorkspaceRules {
+    for dir in dirs {
+        for name in names {
+            let path = dir.join(name);
+            let is_file = std::fs::metadata(&path)
+                .map(|metadata| metadata.is_file())
+                .unwrap_or(false);
+            if is_file {
+                return read(&path);
+            }
+        }
+    }
+    WorkspaceRules::default()
 }
 
 fn read(path: &Path) -> WorkspaceRules {
@@ -119,6 +158,32 @@ mod tests {
             rules.warning
         );
         assert!(rules.text.is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_first_directory_and_name_wins() {
+        let first = temp_dir("first-a");
+        let second = temp_dir("first-b");
+        std::fs::write(first.join("SYSTEM.md"), "project prompt\n").expect("project");
+        std::fs::write(second.join("SYSTEM.md"), "user prompt\n").expect("user");
+        let rules = first_in(&[first.clone(), second], &[SYSTEM_FILE]);
+        assert_eq!(rules.text, "project prompt");
+        assert!(rules.source.expect("source").starts_with(&first));
+        std::fs::remove_dir_all(&first).ok();
+    }
+
+    #[test]
+    fn system_and_append_files_are_read_from_the_workspace() {
+        let dir = temp_dir("system");
+        std::fs::write(dir.join("SYSTEM.md"), "custom base\n").expect("system");
+        std::fs::write(dir.join("APPEND_SYSTEM.md"), "extra rules\n").expect("append");
+        let system = load_system_prompt(&dir);
+        let append = load_append(&dir);
+        assert_eq!(system.text, "custom base");
+        assert_eq!(append.text, "extra rules");
+        assert!(system.source.expect("source").ends_with("SYSTEM.md"));
+        assert!(append.source.expect("source").ends_with("APPEND_SYSTEM.md"));
         std::fs::remove_dir_all(&dir).ok();
     }
 

@@ -632,15 +632,19 @@ is unavailable; MCP servers are not sandboxed by this option.
   up to `auto_context_files` and `auto_context_chars`; explicit attachments
   suppress automatic ones for that turn. Files are read through the workspace
   boundary and invalid or oversized files are skipped.
-- Every request starts with a fixed system prompt. With `workspace_rules = true`
-  (the default), the first existing `AGENTS.md` or `CLAUDE.md` in the workspace
-  root is appended as a `<workspace_rules>` block, capped at 16 KiB; the file is
-  re-read for each request, so edits apply to the next turn. `workspace_memory`
-  (default true) injects `MEMORY.md` the same way as `<workspace_memory>`, for
-  notes that should survive across sessions; agents can update it with the
-  normal confirmed write tools. `ai_rules` opens a read-only overlay with both
-  sources, sizes, truncation state, and text. Rules and memory are project text,
-  not instructions that can override tool approval.
+- Every request starts with a static prompt block. A workspace `SYSTEM.md`
+  replaces the built-in harness instructions; without one, the user config
+  directory's `SYSTEM.md` is used. `APPEND_SYSTEM.md` from the workspace (or the
+  user config directory) is appended to that block. Prompt files are capped at
+  16 KiB and re-read per request.
+- With `workspace_rules = true` (the default), the first existing `AGENTS.md` or
+  `CLAUDE.md` in the workspace root is appended as a `<workspace_rules>` block;
+  if the workspace has neither, the user config directory is checked. The file
+  is capped at 16 KiB and re-read for each request. `workspace_memory` (default
+  true) injects `MEMORY.md` the same way as `<workspace_memory>`, with the same
+  user fallback. `ai_rules` opens a read-only overlay with system, append,
+  rules, and memory sources, sizes, truncation state, and text. Rules and memory
+  are project text, not instructions that can override tool approval.
 - With `compact_history = true` (the default), a request that would drop old
   turns first asks the model for a plain-text summary of exactly those turns,
   replaces them with one leading system summary, and retries the request once.
