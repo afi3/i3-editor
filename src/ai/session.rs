@@ -27,6 +27,12 @@ pub struct Loaded {
     pub messages: Vec<Value>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct ForkPlan {
+    pub messages: Vec<Value>,
+    pub abandoned: Vec<Value>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BranchEntry {
     pub id: String,
@@ -324,17 +330,39 @@ impl Session {
             .collect())
     }
 
-    /// Move the active leaf to an existing entry and return the path up to it.
-    /// New messages append after that entry, so the old continuation remains in
-    /// the file but stops being the active branch.
-    pub fn fork(&mut self, entry_id: &str) -> Result<Vec<Value>, String> {
+    /// Messages before the fork plus the current branch's messages after it.
+    /// This does not mutate the active leaf.
+    pub fn fork_plan(&self, entry_id: &str) -> Result<ForkPlan, String> {
         let entries = read_entries(&self.path)?;
         if !entries.iter().any(|entry| entry.id == entry_id) {
             return Err(format!("session entry {entry_id} not found"));
         }
         let messages = replay(&path_entries(&entries, entry_id));
+        let abandoned = match entries.last() {
+            Some(leaf) => {
+                let current = path_entries(&entries, &leaf.id);
+                match current.iter().position(|entry| entry.id == entry_id) {
+                    Some(position) => replay(&current[position + 1..]),
+                    // Selected entry belongs to another branch: the whole
+                    // current path is abandoned.
+                    None => replay(&current),
+                }
+            }
+            None => Vec::new(),
+        };
+        Ok(ForkPlan {
+            messages,
+            abandoned,
+        })
+    }
+
+    /// Move the active leaf to an existing entry and return the path up to it.
+    /// New messages append after that entry, so the old continuation remains in
+    /// the file but stops being the active branch.
+    pub fn fork(&mut self, entry_id: &str) -> Result<Vec<Value>, String> {
+        let plan = self.fork_plan(entry_id)?;
         self.last_id = Some(entry_id.to_string());
-        Ok(messages)
+        Ok(plan.messages)
     }
 
     /// Append a message whose parent is an older entry; used to branch without
@@ -564,6 +592,32 @@ mod tests {
         assert!(
             branches.iter().any(|entry| entry.preview == "new branch"),
             "{branches:?}"
+        );
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn fork_plan_reports_the_abandoned_branch() {
+        let dir = temp_dir("fork-plan");
+        let path = dir.join(FILE);
+        let mut session = open_at(&path, &dir).expect("open");
+        session
+            .append_message(&json!({"role":"user","content":"root"}))
+            .expect("root");
+        let root = session.last_id.clone().expect("root id");
+        session
+            .append_message(&json!({"role":"assistant","content":"main"}))
+            .expect("main");
+        let main = session.last_id.clone().expect("main id");
+        let plan = session.fork_plan(&root).expect("plan");
+        assert_eq!(plan.messages.len(), 1);
+        assert_eq!(plan.messages[0]["content"], "root");
+        assert_eq!(plan.abandoned.len(), 1);
+        assert_eq!(plan.abandoned[0]["content"], "main");
+        assert_eq!(
+            session.last_id(),
+            Some(main.as_str()),
+            "plan must not move the leaf"
         );
         fs::remove_dir_all(dir).ok();
     }

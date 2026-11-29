@@ -2541,6 +2541,29 @@ fn switching_workspaces_resets_the_ai_state() {
 }
 
 #[test]
+fn branch_summary_is_appended_to_the_forked_conversation() {
+    let (mut app, dir) = fixture("x\n");
+    let messages = vec![serde_json::json!({
+        "role": "user",
+        "content": "root"
+    })];
+    app.apply_ai_fork(
+        "00000001",
+        "00000001 user: root",
+        messages,
+        false,
+        Some("Kept the parser finding."),
+    );
+    let conversation = &app.state.ai.conversation;
+    assert_eq!(conversation.len(), 2);
+    assert_eq!(conversation[0]["content"], "root");
+    let summary = conversation[1]["content"].as_str().expect("summary");
+    assert!(summary.contains("<branch_summary>"), "{summary}");
+    assert!(summary.contains("Kept the parser finding."), "{summary}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn custom_system_and_append_prompts_replace_the_static_block() {
     let (mut app, dir) = fixture("x\n");
     std::fs::write(dir.join("SYSTEM.md"), "Custom base instructions.\n").expect("system");

@@ -61,6 +61,7 @@ impl App {
             ai_session: None,
             ai_session_appended: 0,
             approval_grants: std::collections::BTreeSet::new(),
+            ai_branch_pending: None,
             user_context: false,
             project_task: None,
             selecting: None,
@@ -163,6 +164,12 @@ pub(crate) struct AiRequestTrace {
     pub(crate) estimated_tokens: usize,
 }
 
+pub(crate) struct BranchPending {
+    pub entry_id: String,
+    pub label: String,
+    pub messages: Vec<serde_json::Value>,
+}
+
 pub struct App {
     pub state: AppState,
     pub terminal: Terminal<CrosstermBackend<Stdout>>,
@@ -195,6 +202,8 @@ pub struct App {
     pub(crate) ai_session_appended: usize,
     /// Persistent server/tool/target grants loaded from the config directory.
     pub(crate) approval_grants: std::collections::BTreeSet<String>,
+    /// Fork waiting on a one-shot branch summary.
+    pub(crate) ai_branch_pending: Option<BranchPending>,
     /// Whether instruction discovery may fall back to the user config directory.
     pub(crate) user_context: bool,
     /// Running Find in Files scan, if any.
@@ -389,6 +398,7 @@ impl App {
             ai_session: None,
             ai_session_appended: 0,
             approval_grants: std::collections::BTreeSet::new(),
+            ai_branch_pending: None,
             user_context: true,
             project_task: None,
             selecting: None,

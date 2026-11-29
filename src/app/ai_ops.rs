@@ -313,6 +313,16 @@ impl App {
 
     pub(crate) fn cancel_ai_turn(&mut self) {
         self.record_ai_trace("cancelled", None, None, 0);
+        self.ai_branch_pending = None;
+        if self
+            .state
+            .ai
+            .entries
+            .last()
+            .is_some_and(|line| line.starts_with("[branch] summarizing "))
+        {
+            self.state.ai.entries.pop();
+        }
         self.clear_ai_tool_previews();
         self.ai_compact_dropped = None;
         self.ai_compacted = false;
@@ -503,35 +513,135 @@ impl App {
             return;
         };
         self.ensure_ai_session();
-        let result = match self.ai_session.as_mut() {
-            Some(session) => session.fork(&id),
+        let plan = match self.ai_session.as_ref() {
+            Some(session) => session.fork_plan(&id),
             None => Err("AI session is unavailable".to_string()),
         };
-        match result {
-            Ok(mut messages) => {
-                let original_len = messages.len();
-                Self::repair_dangling_tool_calls(&mut messages);
-                self.clear_ai_tool_previews();
-                self.state.ai.conversation = messages;
-                self.state.ai.pending.clear();
-                self.state.ai.waiting = None;
-                self.state.ai.checkpoint = None;
-                self.state.ai.last_prompt_tokens = 0;
-                self.state.ai.rounds = 0;
-                self.ai_compacted = false;
-                self.ai_compact_dropped = None;
-                self.ai_session_appended = original_len;
-                self.state.ai.busy = false;
+        let plan = match plan {
+            Ok(plan) => plan,
+            Err(error) => {
+                self.notify(format!("AI branch not changed: {error}"));
+                return;
+            }
+        };
+        if plan.abandoned.is_empty() {
+            let result = match self.ai_session.as_mut() {
+                Some(session) => session.fork(&id),
+                None => Err("AI session is unavailable".to_string()),
+            };
+            match result {
+                Ok(messages) => {
+                    self.apply_ai_fork(&id, &selected, messages, true, None);
+                }
+                Err(error) => self.notify(format!("AI branch not changed: {error}")),
+            }
+            return;
+        }
+        let abandoned = plan.abandoned.len();
+        let summary = crate::ai::compaction_messages(
+            &plan.abandoned,
+            self.state.config.ai.max_tool_output_chars.max(2_000),
+        );
+        self.ai_branch_pending = Some(super::BranchPending {
+            entry_id: id.clone(),
+            label: selected,
+            messages: plan.messages,
+        });
+        self.ai_task = Some(crate::ai::spawn_chat(
+            self.state.config.ai.clone(),
+            summary,
+            Vec::new(),
+        ));
+        self.ai_stream = None;
+        self.state.ai.busy = true;
+        self.state.ai.entries.push(format!(
+            "[branch] summarizing {abandoned} abandoned message(s)..."
+        ));
+        self.dirty = true;
+    }
+
+    pub(crate) fn apply_ai_fork(
+        &mut self,
+        entry_id: &str,
+        label: &str,
+        mut messages: Vec<Value>,
+        forked: bool,
+        summary: Option<&str>,
+    ) {
+        let original_len = messages.len();
+        Self::repair_dangling_tool_calls(&mut messages);
+        self.clear_ai_tool_previews();
+        self.state.ai.conversation = messages;
+        self.state.ai.pending.clear();
+        self.state.ai.waiting = None;
+        self.state.ai.checkpoint = None;
+        self.state.ai.last_prompt_tokens = 0;
+        self.state.ai.rounds = 0;
+        self.ai_compacted = false;
+        self.ai_compact_dropped = None;
+        self.state.ai.busy = false;
+        // A successful fork appends after the selected entry; a fallback
+        // truncation forces one snapshot entry on the next save.
+        self.ai_session_appended = if forked {
+            original_len
+        } else {
+            self.state.ai.conversation.len().saturating_add(1)
+        };
+        if let Some(summary) = summary.map(str::trim).filter(|text| !text.is_empty()) {
+            self.state.ai.conversation.push(json!({
+                "role": "user",
+                "content": format!("<branch_summary>\n{summary}\n</branch_summary>")
+            }));
+        }
+        self.state
+            .ai
+            .entries
+            .push(format!("[branch] forked at {label}"));
+        self.save_ai_history();
+        self.notify(format!("AI conversation forked at {entry_id}"));
+        self.dirty = true;
+    }
+
+    pub(crate) fn finish_ai_branch_summary(&mut self, result: Result<crate::ai::Reply, String>) {
+        let Some(pending) = self.ai_branch_pending.take() else {
+            return;
+        };
+        self.state.ai.busy = false;
+        self.remove_thinking_entry();
+        let summary = match result {
+            Ok(reply) => reply.content.unwrap_or_default(),
+            Err(error) => {
                 self.state
                     .ai
                     .entries
-                    .push(format!("[branch] forked at {selected}"));
-                self.save_ai_history();
-                self.notify(format!("AI conversation forked at {id}"));
-                self.dirty = true;
+                    .push(format!("[branch] summary failed: {error}"));
+                String::new()
             }
-            Err(error) => self.notify(format!("AI branch not changed: {error}")),
-        }
+        };
+        let (messages, forked) = match self.ai_session.as_mut() {
+            Some(session) => match session.fork(&pending.entry_id) {
+                Ok(messages) => (messages, true),
+                Err(error) => {
+                    self.state
+                        .ai
+                        .entries
+                        .push(format!("[branch] fork failed: {error}"));
+                    (pending.messages, false)
+                }
+            },
+            None => (pending.messages, false),
+        };
+        self.apply_ai_fork(
+            &pending.entry_id,
+            &pending.label,
+            messages,
+            forked,
+            if summary.trim().is_empty() {
+                None
+            } else {
+                Some(&summary)
+            },
+        );
     }
 
     pub(crate) fn ai_turn_active(&self) -> bool {
@@ -570,6 +680,7 @@ impl App {
         self.state.ai.attachments.clear();
         self.state.ai.tool_preview.clear();
         self.state.ai.busy = false;
+        self.ai_branch_pending = None;
         self.ai_session = None;
         self.ai_session_appended = 0;
         self.ai_compacted = false;
@@ -1669,6 +1780,11 @@ impl App {
             return;
         };
         self.ai_task = None;
+        if self.ai_branch_pending.is_some() {
+            self.finish_ai_branch_summary(result);
+            self.dirty = true;
+            return;
+        }
         if self.ai_compact_dropped.is_some() {
             self.finish_ai_compaction(result);
             self.dirty = true;
