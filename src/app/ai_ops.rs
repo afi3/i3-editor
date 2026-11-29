@@ -759,7 +759,7 @@ impl App {
             messages: plan.messages,
         });
         self.ai_task = Some(crate::ai::spawn_chat(
-            self.state.config.ai.clone(),
+            self.state.config.ai.summary_config(),
             summary,
             Vec::new(),
         ));
@@ -1915,16 +1915,17 @@ impl App {
                 &plan.dropped,
                 config.max_tool_output_chars.max(2_000),
             );
-            let stats = crate::ai::trim_stats(&summary, &[], &config);
+            let summary_config = config.summary_config();
+            let stats = crate::ai::trim_stats(&summary, &[], &summary_config);
             self.ai_request_trace = Some(super::AiRequestTrace {
                 round: self.state.ai.rounds,
-                model: config.model.clone(),
+                model: summary_config.model.clone(),
                 started: std::time::Instant::now(),
                 original_messages: stats.original,
                 sent_messages: stats.sent,
                 estimated_tokens: stats.estimated_tokens,
             });
-            self.ai_task = Some(crate::ai::spawn_chat(config, summary, Vec::new()));
+            self.ai_task = Some(crate::ai::spawn_chat(summary_config, summary, Vec::new()));
             self.ai_stream = None;
             self.state.ai.busy = true;
             self.state
@@ -2983,10 +2984,11 @@ impl App {
         }
         let summary =
             crate::ai::compaction_messages(&dropped, config.max_tool_output_chars.max(2_000));
-        let stats = crate::ai::trim_stats(&summary, &[], &config);
+        let summary_config = config.summary_config();
+        let stats = crate::ai::trim_stats(&summary, &[], &summary_config);
         self.ai_request_trace = Some(super::AiRequestTrace {
             round: self.state.ai.rounds,
-            model: config.model.clone(),
+            model: summary_config.model.clone(),
             started: std::time::Instant::now(),
             original_messages: stats.original,
             sent_messages: stats.sent,
@@ -2994,7 +2996,7 @@ impl App {
         });
         self.ai_compact_dropped = Some(dropped.len());
         self.ai_compact_manual = true;
-        self.ai_task = Some(crate::ai::spawn_chat(config, summary, Vec::new()));
+        self.ai_task = Some(crate::ai::spawn_chat(summary_config, summary, Vec::new()));
         self.ai_stream = None;
         self.state.ai.busy = true;
         self.state

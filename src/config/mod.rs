@@ -170,6 +170,8 @@ pub struct AiConfig {
     pub compact_history: bool,
     /// Run a summary automatically after a turn when context is near the cap.
     pub idle_compact: bool,
+    /// Named provider used for compaction summaries; empty uses the active one.
+    pub compaction_provider: String,
     /// Inject the workspace's MEMORY.md into the system prompt.
     pub workspace_memory: bool,
     /// Named verification commands the model may run by name.
@@ -272,6 +274,7 @@ impl Default for AiConfig {
             workspace_rules: true,
             compact_history: true,
             idle_compact: false,
+            compaction_provider: String::new(),
             workspace_memory: true,
             verify: BTreeMap::new(),
             verify_after_edit: false,
@@ -329,6 +332,15 @@ impl AiConfig {
         self.keyring_service = provider.keyring_service;
         self.keyring_account = provider.keyring_account;
         true
+    }
+
+    /// Effective settings for a compaction or branch-summary request.
+    pub fn summary_config(&self) -> Self {
+        let mut config = self.clone();
+        if !self.compaction_provider.is_empty() {
+            config.activate(&self.compaction_provider);
+        }
+        config
     }
 }
 
@@ -1000,6 +1012,19 @@ pub fn load_from(path: &Path) -> (AppConfig, Vec<String>) {
         .ai
         .fallback_providers
         .retain(|name| config.ai.providers.contains_key(name));
+    config.ai.compaction_provider = config.ai.compaction_provider.trim().to_string();
+    if !config.ai.compaction_provider.is_empty()
+        && !config
+            .ai
+            .providers
+            .contains_key(&config.ai.compaction_provider)
+    {
+        warnings.push(format!(
+            "ai.compaction_provider [{}] is not defined under [ai.providers]; using the active provider",
+            config.ai.compaction_provider
+        ));
+        config.ai.compaction_provider.clear();
+    }
     let active = config.ai.active_provider.trim().to_string();
     if !active.is_empty() && !config.ai.activate(&active) {
         warnings.push(format!(
@@ -1073,6 +1098,7 @@ const AI_KEYS: &[&str] = &[
     "workspace_rules",
     "compact_history",
     "idle_compact",
+    "compaction_provider",
     "workspace_memory",
     "verify",
     "max_session_tokens",
@@ -1869,6 +1895,36 @@ mod strict_tests {
                 .is_some_and(|name| name.to_string_lossy().len() > 16)
         );
         std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn compaction_provider_builds_a_summary_config_without_switching_the_main_one() {
+        let dir = config_dir("summary-provider");
+        let path = dir.join("config.toml");
+        std::fs::write(
+            &path,
+            "[ai]\nactive_provider = \"main\"\ncompaction_provider = \"cheap\"\n\n[ai.providers.main]\nbase_url = \"http://main/v1\"\nmodel = \"main-model\"\n\n[ai.providers.cheap]\nbase_url = \"http://cheap/v1\"\nmodel = \"cheap-model\"\n",
+        )
+        .expect("write");
+        let (config, warnings) = load_from(&path);
+        assert!(!warnings.iter().any(|w| w.contains("compaction_provider")));
+        assert_eq!(config.ai.model, "main-model");
+        let summary = config.ai.summary_config();
+        assert_eq!(summary.model, "cheap-model");
+        assert_eq!(summary.base_url, "http://cheap/v1");
+        assert_eq!(config.ai.model, "main-model", "summary clone only");
+
+        std::fs::write(&path, "[ai]\ncompaction_provider = \"missing\"\n").expect("write");
+        let (config, warnings) = load_from(&path);
+        assert!(config.ai.compaction_provider.is_empty());
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.contains("compaction_provider")
+                    && warning.contains("missing")),
+            "{warnings:?}"
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

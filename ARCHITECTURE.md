@@ -457,7 +457,10 @@ request that would drop turns first runs one summary request over exactly those
 turns, replaces them with a leading **user** `<conversation_summary>` context
 message, and retries once; the summary usage counts toward the session budget.
 `ai_compact_history` reuses the same summary path on demand for all turns but
-the latest, then stops instead of issuing another model request. With
+the latest, then stops instead of issuing another model request. `AiConfig::summary_config`
+activates `[ai] compaction_provider` in a clone, so compaction and branch
+summaries can use a cheaper model while the main conversation keeps its active
+provider. With
 `[ai] idle_compact`, a completed foreground turn at 75% of
 `max_context_tokens` triggers that manual path automatically once; it never
 runs while a background objective is active.
