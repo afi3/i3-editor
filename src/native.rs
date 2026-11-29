@@ -31,7 +31,7 @@ pub const CHECK_TIMEOUT: Duration = Duration::from_secs(20);
 pub fn capability(tool: &str) -> &'static str {
     match tool {
         "read_file" | "search" | "read_output" | "git_status" | "git_diff" | "git_log"
-        | "lsp_diagnostics" | "memory_read" => "read-only",
+        | "lsp_diagnostics" | "lsp_hover" | "lsp_definition" | "memory_read" => "read-only",
         "git_stage" | "git_unstage" | "memory_write" => "write",
         "edit_file" | "write_file" | "verify" | "task" | "git_commit" => "destructive",
         _ => "unknown",
@@ -52,6 +52,8 @@ pub fn description(tool: &str) -> &'static str {
         "git_unstage" => "Unstage one path in the repository",
         "git_commit" => "Commit the staged changes with a message",
         "lsp_diagnostics" => "Show current language-server diagnostics for open files",
+        "lsp_hover" => "Show language-server hover text for an open file position",
+        "lsp_definition" => "Show a language-server definition for an open file position",
         "memory_read" => "Read the workspace MEMORY.md notes",
         "memory_write" => "Append to or replace the workspace MEMORY.md notes",
         "task" => "Run a read-only subagent with its own conversation and budget",
@@ -74,6 +76,8 @@ pub fn tools() -> Vec<(&'static str, Value)> {
         ("git_unstage", git_path_schema()),
         ("git_commit", git_commit_schema()),
         ("lsp_diagnostics", lsp_diagnostics_schema()),
+        ("lsp_hover", lsp_position_schema()),
+        ("lsp_definition", lsp_position_schema()),
         ("memory_read", memory_read_schema()),
         ("memory_write", memory_write_schema()),
         ("task", task_schema()),
@@ -218,6 +222,18 @@ fn lsp_diagnostics_schema() -> Value {
         "properties": {
             "path": {"type": "string", "description": "Optional open document path"}
         }
+    })
+}
+
+fn lsp_position_schema() -> Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": {
+            "path": {"type": "string", "description": "Open document path relative to the workspace root"},
+            "line": {"type": "integer", "description": "1-based line"},
+            "column": {"type": "integer", "description": "1-based character column"}
+        },
+        "required": ["path", "line", "column"]
     })
 }
 

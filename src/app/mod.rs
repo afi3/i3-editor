@@ -90,6 +90,7 @@ impl App {
             native_git_commit: None,
             native_subagent: None,
             native_diagnostics: None,
+            native_lsp: None,
             native_undo: Vec::new(),
             mcp_trusted: std::collections::HashSet::new(),
             mcp_recent: std::collections::BTreeMap::new(),
@@ -145,6 +146,20 @@ pub struct OpenTarget {
 pub(crate) struct DiagnosticWait {
     pub path: PathBuf,
     pub prefix: String,
+    pub started: Instant,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LspToolKind {
+    Hover,
+    Definition,
+}
+
+pub(crate) struct LspToolWait {
+    pub document: crate::state::DocumentId,
+    pub revision: u64,
+    pub kind: LspToolKind,
+    pub path: PathBuf,
     pub started: Instant,
 }
 
@@ -250,6 +265,8 @@ pub struct App {
     pub(crate) native_git_commit: Option<crate::git::CommandTask>,
     pub(crate) native_subagent: Option<crate::ai::subagent::SubagentTask>,
     pub(crate) native_diagnostics: Option<DiagnosticWait>,
+    /// Hover or definition request waiting for an LSP reply for an AI tool.
+    pub(crate) native_lsp: Option<LspToolWait>,
     pub(crate) native_undo: Vec<crate::native::UndoState>,
     /// Trusted MCP server config hashes for this session.
     pub(crate) mcp_trusted: std::collections::HashSet<String>,
@@ -432,6 +449,7 @@ impl App {
             native_git_commit: None,
             native_subagent: None,
             native_diagnostics: None,
+            native_lsp: None,
             native_undo: Vec::new(),
             mcp_trusted,
             mcp_recent,

@@ -380,6 +380,7 @@ impl App {
         }
         self.native_check_output = None;
         self.native_diagnostics = None;
+        self.native_lsp = None;
         if let Some(waiting) = self.state.ai.waiting.take() {
             if let Some(mcp) = self.mcp.as_mut() {
                 mcp.cancel_tool_call(&waiting.server);
@@ -850,6 +851,7 @@ impl App {
         self.native_git_commit = None;
         self.native_subagent = None;
         self.native_diagnostics = None;
+        self.native_lsp = None;
         self.state.ai.entries.clear();
         self.state.ai.conversation.clear();
         self.state.ai.input.clear();
@@ -3181,6 +3183,10 @@ impl App {
 
     fn allow_native_tool(&mut self, call: AiToolCall) {
         super::audit::decision(&self.state, &call, "allowed");
+        if call.tool == "lsp_hover" || call.tool == "lsp_definition" {
+            self.start_native_lsp(&call);
+            return;
+        }
         let root = self.state.explorer.root.clone();
         if call.tool == "git_commit" {
             self.state.ai.waiting = Some(AiWaiting {
@@ -3382,6 +3388,130 @@ impl App {
                 );
             }
         }
+    }
+
+    pub(crate) fn start_native_lsp(&mut self, call: &AiToolCall) {
+        let kind = if call.tool == "lsp_hover" {
+            super::LspToolKind::Hover
+        } else {
+            super::LspToolKind::Definition
+        };
+        self.state.ai.waiting = Some(AiWaiting {
+            id: call.id.clone(),
+            server: call.server.clone(),
+            tool: call.tool.clone(),
+            capability: call.capability.clone(),
+        });
+        let Some(raw_path) = call.arguments.get("path").and_then(Value::as_str) else {
+            self.fail_native_lsp(call, "path must be a non-empty string".to_string());
+            return;
+        };
+        let Some(line) = call.arguments.get("line").and_then(Value::as_u64) else {
+            self.fail_native_lsp(call, "line must be a positive integer".to_string());
+            return;
+        };
+        let Some(column) = call.arguments.get("column").and_then(Value::as_u64) else {
+            self.fail_native_lsp(call, "column must be a positive integer".to_string());
+            return;
+        };
+        let root = self.state.explorer.root.clone();
+        let path = match crate::native::resolve_path(&root, raw_path) {
+            Ok(path) => path,
+            Err(error) => {
+                self.fail_native_lsp(call, error);
+                return;
+            }
+        };
+        let Some(document_id) = self
+            .state
+            .documents
+            .values()
+            .find(|document| {
+                !document.read_only
+                    && document
+                        .path
+                        .as_deref()
+                        .is_some_and(|open| super::same_path(open, &path))
+            })
+            .map(|document| document.id)
+        else {
+            self.fail_native_lsp(
+                call,
+                format!(
+                    "{} is not open in a tab; open it before requesting LSP",
+                    raw_path
+                ),
+            );
+            return;
+        };
+        let Some(document) = self.state.documents.get(&document_id) else {
+            self.fail_native_lsp(call, "open document disappeared".to_string());
+            return;
+        };
+        let line_index = line.saturating_sub(1) as usize;
+        if line == 0 || line_index >= document.line_count() {
+            self.fail_native_lsp(call, format!("line {line} is outside the open document"));
+            return;
+        }
+        let line_len = document.line_len(line_index);
+        if column == 0 || (column as usize) > line_len.saturating_add(1) {
+            self.fail_native_lsp(call, format!("column {column} is outside line {line}"));
+            return;
+        }
+        let cursor = document
+            .char_of_line(line_index)
+            .saturating_add((column as usize).saturating_sub(1));
+        let revision = document.revision;
+        let Some(manager) = self.lsp.as_mut() else {
+            self.fail_native_lsp(call, "language server is unavailable".to_string());
+            return;
+        };
+        if !manager.supports(&path) {
+            self.fail_native_lsp(
+                call,
+                format!("no language server is configured for {}", raw_path),
+            );
+            return;
+        }
+        self.native_lsp = Some(super::LspToolWait {
+            document: document_id,
+            revision,
+            kind,
+            path: path.clone(),
+            started: std::time::Instant::now(),
+        });
+        let sent = match kind {
+            super::LspToolKind::Hover => manager.hover(document, cursor),
+            super::LspToolKind::Definition => manager.definition(document, cursor),
+        };
+        if let Err(error) = sent {
+            self.native_lsp = None;
+            self.fail_native_lsp(call, error);
+            return;
+        }
+        self.state.ai.busy = true;
+        self.state.ai.entries.push(format!(
+            "[lsp] {} {}:{}:{}",
+            if kind == super::LspToolKind::Hover {
+                "hover"
+            } else {
+                "definition"
+            },
+            raw_path,
+            line,
+            column
+        ));
+        self.dirty = true;
+    }
+
+    fn fail_native_lsp(&mut self, call: &AiToolCall, message: String) {
+        self.finish_ai_tool(
+            &call.id,
+            &call.server,
+            &call.tool,
+            &[ToolContent::Text(message)],
+            true,
+        );
     }
 
     pub(crate) fn finish_native_diagnostics(

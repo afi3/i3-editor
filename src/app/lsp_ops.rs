@@ -74,6 +74,9 @@ impl App {
                     revision,
                     text,
                 } => {
+                    if self.finish_native_lsp_hover(document, revision, &text) {
+                        continue;
+                    }
                     let current = self.state.documents.get(&document).map(|doc| doc.revision);
                     if current != Some(revision)
                         || self.state.active_document_id() != Some(document)
@@ -88,6 +91,9 @@ impl App {
                     revision,
                     location,
                 } => {
+                    if self.finish_native_lsp_definition(document, revision, location.as_ref()) {
+                        continue;
+                    }
                     let current = self.state.documents.get(&document).map(|doc| doc.revision);
                     if current != Some(revision)
                         || self.state.active_document_id() != Some(document)
@@ -103,6 +109,7 @@ impl App {
             self.finish_native_diagnostics(path, diagnostics);
         }
         self.expire_native_diagnostics();
+        self.expire_native_lsp();
         if let Some(location) = pending_definition {
             let result = match location {
                 Some(location) => self.goto_lsp_location(location),
@@ -113,6 +120,79 @@ impl App {
             };
             self.finish(result);
         }
+    }
+
+    fn finish_native_lsp_hover(&mut self, document: DocumentId, revision: u64, text: &str) -> bool {
+        let Some(wait) = self.native_lsp.as_ref() else {
+            return false;
+        };
+        if wait.kind != super::LspToolKind::Hover
+            || wait.document != document
+            || wait.revision != revision
+        {
+            return false;
+        }
+        let output = if text.trim().is_empty() {
+            "no hover information".to_string()
+        } else {
+            text.to_string()
+        };
+        self.finish_native_lsp(output, false);
+        true
+    }
+
+    fn finish_native_lsp_definition(
+        &mut self,
+        document: DocumentId,
+        revision: u64,
+        location: Option<&Location>,
+    ) -> bool {
+        let Some(wait) = self.native_lsp.as_ref() else {
+            return false;
+        };
+        if wait.kind != super::LspToolKind::Definition
+            || wait.document != document
+            || wait.revision != revision
+        {
+            return false;
+        }
+        let output = match location {
+            Some(location) => format!(
+                "{}:{}:{}",
+                location.path.display(),
+                location.line + 1,
+                location.character + 1
+            ),
+            None => "no definition found".to_string(),
+        };
+        self.finish_native_lsp(output, false);
+        true
+    }
+
+    fn finish_native_lsp(&mut self, output: String, is_error: bool) {
+        self.native_lsp = None;
+        let Some(waiting) = self.state.ai.waiting.as_ref().cloned() else {
+            return;
+        };
+        self.finish_ai_tool(
+            &waiting.id,
+            &waiting.server,
+            &waiting.tool,
+            &[crate::mcp::ToolContent::Text(output)],
+            is_error,
+        );
+        self.dirty = true;
+    }
+
+    pub(crate) fn expire_native_lsp(&mut self) {
+        let Some(wait) = self.native_lsp.as_ref() else {
+            return;
+        };
+        if wait.started.elapsed() < std::time::Duration::from_secs(5) {
+            return;
+        }
+        let message = format!("LSP request for {} timed out", wait.path.display());
+        self.finish_native_lsp(message, true);
     }
 
     fn require_lsp(&mut self) -> bool {

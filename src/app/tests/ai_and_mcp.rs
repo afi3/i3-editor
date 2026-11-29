@@ -2739,6 +2739,126 @@ fn workspace_skills_are_listed_in_the_dynamic_context() {
 }
 
 #[test]
+fn lsp_ai_tools_return_hover_and_definition_text() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream;
+
+    fn frame(reader: &mut impl BufRead) -> Option<Value> {
+        let mut length = None;
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).ok()? == 0 {
+                return None;
+            }
+            let line = line.trim_end();
+            if line.is_empty() {
+                break;
+            }
+            if let Some(value) = line.strip_prefix("Content-Length:") {
+                length = value.trim().parse::<usize>().ok();
+            }
+        }
+        let mut body = vec![0; length?];
+        reader.read_exact(&mut body).ok()?;
+        serde_json::from_slice(&body).ok()
+    }
+
+    fn reply(writer: &mut UnixStream, value: &Value) {
+        let body = value.to_string();
+        let _ = write!(writer, "Content-Length: {}\r\n\r\n{body}", body.len());
+    }
+
+    let (mut app, dir) = fixture("fn main() {}\n");
+    let target = dir.join("note.txt");
+    let uri = crate::lsp::uri(&target);
+    let (stream, peer) = UnixStream::pair().expect("pair");
+    std::thread::spawn(move || {
+        let read = peer.try_clone().expect("clone");
+        let mut reader = BufReader::new(read);
+        let mut writer = peer;
+        while let Some(message) = frame(&mut reader) {
+            let result = match message.get("method").and_then(Value::as_str) {
+                Some("initialize") => Some(json!({"capabilities": {}})),
+                Some("textDocument/hover") => {
+                    Some(json!({"contents": {"kind": "plaintext", "value": "hover text"}}))
+                }
+                Some("textDocument/definition") => Some(json!([{
+                    "uri": uri,
+                    "range": {
+                        "start": {"line": 0, "character": 0},
+                        "end": {"line": 0, "character": 4}
+                    }
+                }])),
+                _ => None,
+            };
+            if let Some(result) = result {
+                reply(
+                    &mut writer,
+                    &json!({"jsonrpc": "2.0", "id": message["id"], "result": result}),
+                );
+            }
+        }
+    });
+
+    let mut lsp_config = crate::config::LspConfig::default();
+    lsp_config.servers.insert(
+        "fake".to_string(),
+        crate::config::LspServerConfig {
+            command: "fake".to_string(),
+            args: Vec::new(),
+            extensions: vec!["txt".to_string()],
+            filenames: Vec::new(),
+        },
+    );
+    app.state.config.lsp = lsp_config.clone();
+    let mut manager = crate::lsp::LspManager::new(&lsp_config, dir.clone());
+    manager.attach_for_test("fake", stream).expect("attach");
+    app.lsp = Some(manager);
+
+    let call = |id: &str, tool: &str| AiToolCall {
+        id: id.to_string(),
+        server: crate::native::SERVER.to_string(),
+        tool: tool.to_string(),
+        capability: "read-only".to_string(),
+        arguments: json!({"path": "note.txt", "line": 1, "column": 1}),
+    };
+    app.start_native_lsp(&call("lsp-hover", "lsp_hover"));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while app.state.ai.waiting.is_some() && std::time::Instant::now() < deadline {
+        app.pump_lsp();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(app.native_lsp.is_none());
+    let hover = app
+        .state
+        .ai
+        .conversation
+        .last()
+        .and_then(|message| message.get("content"))
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    assert!(hover.contains("hover text"), "{hover}");
+
+    app.start_native_lsp(&call("lsp-definition", "lsp_definition"));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while app.state.ai.waiting.is_some() && std::time::Instant::now() < deadline {
+        app.pump_lsp();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(app.native_lsp.is_none());
+    let definition = app
+        .state
+        .ai
+        .conversation
+        .last()
+        .and_then(|message| message.get("content"))
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    assert!(definition.contains("note.txt:1:1"), "{definition}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn plugin_argument_rewrites_apply_before_approval_and_storage() {
     let (mut app, dir) = fixture("x\n");
     let plugin_dir = dir.join("plugins");
