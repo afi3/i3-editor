@@ -2938,6 +2938,23 @@ fn plugin_argument_rewrites_apply_before_approval_and_storage() {
 }
 
 #[test]
+fn session_info_overlay_reports_storage_state() {
+    let (mut app, dir) = fixture("x\n");
+    app.dispatch(Command::AiSessionInfo).expect("session info");
+    let lines = app
+        .state
+        .rules_view
+        .as_ref()
+        .expect("session info overlay")
+        .lines
+        .join("\n");
+    assert!(lines.contains("persistence: disabled"), "{lines}");
+    assert!(lines.contains("archives: 0"), "{lines}");
+    assert!(lines.contains("conversation messages: 0"), "{lines}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn parallel_tasks_validate_prompts_and_aggregate_reports() {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;

@@ -953,7 +953,9 @@ unavailable server or timeout does not block the turn.
   the current session is archived. Imports are capped at 8 MiB, 2000 messages,
   and 1 MB of message text. `ai_export_session` writes the active session JSONL
   to a new workspace path for sharing; it refuses to overwrite an existing
-  file. `ai_compact_session`
+  file. `ai_session_info` shows persistence state, session path, entry/message/
+  label/compaction counts, file size, archive count/bytes, and the live
+  conversation length. `ai_compact_session`
   archives the current log to `session-<timestamp>.jsonl.archive`, rewrites the
   active session as one snapshot, and keeps the conversation; `ai_cleanup`
   removes archives older than 30 days. If messages are

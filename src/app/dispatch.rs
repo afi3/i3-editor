@@ -92,6 +92,7 @@ impl App {
             | Command::AiExportSession
             | Command::AiNote
             | Command::AiRoles
+            | Command::AiSessionInfo
             | Command::AiLabel
             | Command::AiCheckpoint
             | Command::AiRewind
@@ -158,6 +159,7 @@ impl App {
             Command::AiExportSession => self.open_ai_export(),
             Command::AiNote => self.open_ai_note(),
             Command::AiRoles => self.open_ai_roles(),
+            Command::AiSessionInfo => self.open_ai_session_info(),
             Command::AiLabel => self.open_ai_label(),
             Command::AiCheckpoint => self.set_ai_checkpoint(),
             Command::AiRewind => self.open_ai_rewind(),

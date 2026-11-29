@@ -572,7 +572,9 @@ and history, leaving the archived branch available for restore.
 format, caps it at 8 MiB, 2000 messages, and 1 MB of message text, archives the
 current conversation, then rebuilds the active branch from the imported file.
 `ai_export_session` copies the active JSONL to a new workspace path and refuses
-to overwrite an existing destination. Cleanup
+to overwrite an existing destination. `ai_session_info` reports the session
+path, entry/message/label/compaction counts, file size, archive totals, and the
+live conversation length. Cleanup
 removes `.jsonl.archive` files after 30 days. `ai_label`
 appends a label entry targeting the last non-label entry; the latest label wins
 and empty text clears it. When the selected entry leaves messages behind, one non-streaming summary request over

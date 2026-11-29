@@ -27,6 +27,16 @@ pub struct Loaded {
     pub messages: Vec<Value>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionInfo {
+    pub path: PathBuf,
+    pub entries: usize,
+    pub messages: usize,
+    pub labels: usize,
+    pub compactions: usize,
+    pub bytes: u64,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ForkPlan {
     pub messages: Vec<Value>,
@@ -389,6 +399,25 @@ fn preview(message: &Value) -> String {
 }
 
 impl Session {
+    pub fn info(&self) -> Result<SessionInfo, String> {
+        let entries = read_entries(&self.path)?;
+        let messages = entries
+            .last()
+            .map(|leaf| replay(&path_entries(&entries, &leaf.id)).len())
+            .unwrap_or(0);
+        Ok(SessionInfo {
+            path: self.path.clone(),
+            entries: entries.len(),
+            messages,
+            labels: entries.iter().filter(|entry| entry.kind == "label").count(),
+            compactions: entries
+                .iter()
+                .filter(|entry| entry.kind == "compaction")
+                .count(),
+            bytes: fs::metadata(&self.path).map(|meta| meta.len()).unwrap_or(0),
+        })
+    }
+
     pub fn last_id(&self) -> Option<&str> {
         self.last_id.as_deref()
     }
@@ -916,6 +945,25 @@ mod tests {
         let loaded = load_at(&path, &dir).expect("load").expect("session");
         assert_eq!(loaded.messages.len(), 3);
         assert_eq!(loaded.messages[2]["content"], "after");
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn info_counts_entries_messages_labels_and_compactions() {
+        let dir = temp_dir("info");
+        let path = dir.join(FILE);
+        let mut session = open_at(&path, &dir).expect("open");
+        session
+            .append_message(&json!({"role":"user","content":"root"}))
+            .expect("root");
+        session.label_current("first").expect("label");
+        session.compact("summary", 1).expect("compact");
+        let info = session.info().expect("info");
+        assert_eq!(info.entries, 3);
+        assert_eq!(info.messages, 1);
+        assert_eq!(info.labels, 1);
+        assert_eq!(info.compactions, 1);
+        assert!(info.bytes > 0);
         fs::remove_dir_all(dir).ok();
     }
 

@@ -837,6 +837,47 @@ impl App {
         self.dirty = true;
     }
 
+    pub(crate) fn open_ai_session_info(&mut self) {
+        let root = self.state.explorer.root.clone();
+        let mut lines = Vec::new();
+        lines.push(format!(
+            "persistence: {}",
+            if self.state.config.ai.persist_history {
+                "enabled"
+            } else {
+                "disabled (persist_history = false)"
+            }
+        ));
+        if self.state.config.ai.persist_history {
+            self.ensure_ai_session();
+            match self.ai_session.as_ref().map(|session| session.info()) {
+                Some(Ok(info)) => {
+                    lines.push(format!("session: {}", info.path.display()));
+                    lines.push(format!("entries: {}", info.entries));
+                    lines.push(format!("active messages: {}", info.messages));
+                    lines.push(format!("labels: {}", info.labels));
+                    lines.push(format!("compactions: {}", info.compactions));
+                    lines.push(format!("file size: {} bytes", info.bytes));
+                }
+                Some(Err(error)) => lines.push(format!("session: {error}")),
+                None => lines.push("session: unavailable".to_string()),
+            }
+        }
+        let archives = crate::ai::session::archives(&root).unwrap_or_default();
+        let bytes = archives.iter().map(|entry| entry.bytes).sum::<u64>();
+        lines.push(format!("archives: {} ({} bytes)", archives.len(), bytes));
+        lines.push(format!(
+            "conversation messages: {}",
+            self.state.ai.conversation.len()
+        ));
+        lines.push(String::new());
+        lines.push("Esc or q closes this overlay".to_string());
+        self.state.help = None;
+        self.state.trace_view = None;
+        self.state.rules_view = Some(HelpView { lines, scroll: 0 });
+        self.dirty = true;
+    }
+
     pub(crate) fn open_ai_note(&mut self) {
         self.state.mode = InputMode::Prompt(PromptState::new(PromptKind::AiNote));
         self.dirty = true;
