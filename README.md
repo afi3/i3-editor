@@ -787,6 +787,12 @@ The harness also exposes built-in tools, independent of MCP:
   all-added diff.
 - `native/git_log {"limit"?: 20}` returns recent commits as
   `hash date author subject`.
+- `native/git_stage {"path": "..."}` and `native/git_unstage {"path": "..."}`
+  stage or unstage one repository-relative path. `git_unstage` falls back to
+  `git reset -- <path>` on an unborn branch.
+- `native/git_commit {"message": "..."}` commits the staged changes through a
+  cancellable worker; it is marked destructive and needs approval. It never
+  stages implicitly.
 - `native/task {"prompt": "..."}` runs a read-only subagent with its own
   conversation, `native__read_file`/`native__search`/`native__read_output`/git
   tools, and the `subagent_max_rounds`/`subagent_max_tokens` budget. It cannot

@@ -534,7 +534,12 @@ fn apply_patch(binary: &str, repo: &Path, patch: &str, reverse: bool) -> Result<
 }
 
 pub fn unstage(binary: &str, repo: &Path, relative: &str) -> Result<(), String> {
-    run(binary, repo, &["restore", "--staged", "--", relative]).map(|_| ())
+    match run(binary, repo, &["restore", "--staged", "--", relative]) {
+        Ok(_) => Ok(()),
+        // `restore --staged` cannot resolve HEAD in an unborn repository;
+        // `reset -- <path>` removes the index entry there.
+        Err(_) => run(binary, repo, &["reset", "--", relative]).map(|_| ()),
+    }
 }
 
 /// Commit the staged work. Called by `CommandTask`.

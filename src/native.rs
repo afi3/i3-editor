@@ -33,7 +33,8 @@ pub fn capability(tool: &str) -> &'static str {
         "read_file" | "search" | "read_output" | "git_status" | "git_diff" | "git_log" => {
             "read-only"
         }
-        "edit_file" | "write_file" | "verify" | "task" => "destructive",
+        "git_stage" | "git_unstage" => "write",
+        "edit_file" | "write_file" | "verify" | "task" | "git_commit" => "destructive",
         _ => "unknown",
     }
 }
@@ -48,6 +49,9 @@ pub fn description(tool: &str) -> &'static str {
         "git_status" => "Show porcelain status for the repository",
         "git_diff" => "Show a unified diff for one path or the whole work tree",
         "git_log" => "Show recent commits",
+        "git_stage" => "Stage one path in the repository",
+        "git_unstage" => "Unstage one path in the repository",
+        "git_commit" => "Commit the staged changes with a message",
         "task" => "Run a read-only subagent with its own conversation and budget",
         "verify" => "Run a configured verification command by name",
         _ => "Native tool",
@@ -64,6 +68,9 @@ pub fn tools() -> Vec<(&'static str, Value)> {
         ("git_status", git_status_schema()),
         ("git_diff", git_diff_schema()),
         ("git_log", git_log_schema()),
+        ("git_stage", git_path_schema()),
+        ("git_unstage", git_path_schema()),
+        ("git_commit", git_commit_schema()),
         ("task", task_schema()),
     ]
 }
@@ -177,6 +184,26 @@ fn git_log_schema() -> Value {
         "properties": {
             "limit": {"type": "integer", "description": "1..=100, default 20"}
         }
+    })
+}
+
+fn git_path_schema() -> Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": {
+            "path": {"type": "string", "description": "Path relative to the workspace"}
+        },
+        "required": ["path"]
+    })
+}
+
+fn git_commit_schema() -> Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": {
+            "message": {"type": "string", "description": "Commit message"}
+        },
+        "required": ["message"]
     })
 }
 
@@ -829,15 +856,7 @@ pub fn git_status(binary: &str, root: &Path) -> Result<String, String> {
     Ok(output)
 }
 
-pub fn git_diff(binary: &str, root: &Path, arguments: &Value) -> Result<String, String> {
-    let repo = git_root(binary, root)?;
-    let staged = arguments
-        .get("staged")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let Some(raw) = arguments.get("path").and_then(Value::as_str) else {
-        return crate::git::diff_all(binary, &repo, staged);
-    };
+fn repo_relative(repo: &Path, root: &Path, raw: &str) -> Result<String, String> {
     let candidate = if Path::new(raw).is_absolute() {
         PathBuf::from(raw)
     } else {
@@ -850,10 +869,52 @@ pub fn git_diff(binary: &str, root: &Path, arguments: &Value) -> Result<String, 
             .and_then(|parent| candidate.file_name().map(|name| parent.join(name)))
             .unwrap_or(candidate)
     });
-    let relative = candidate
-        .strip_prefix(&repo)
-        .map_err(|_| format!("path outside repository: {raw}"))?;
-    crate::git::diff(binary, &repo, &relative.to_string_lossy(), staged)
+    candidate
+        .strip_prefix(repo)
+        .map(|relative| relative.to_string_lossy().into_owned())
+        .map_err(|_| format!("path outside repository: {raw}"))
+}
+
+pub fn git_diff(binary: &str, root: &Path, arguments: &Value) -> Result<String, String> {
+    let repo = git_root(binary, root)?;
+    let staged = arguments
+        .get("staged")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let Some(raw) = arguments.get("path").and_then(Value::as_str) else {
+        return crate::git::diff_all(binary, &repo, staged);
+    };
+    let relative = repo_relative(&repo, root, raw)?;
+    crate::git::diff(binary, &repo, &relative, staged)
+}
+
+pub fn git_stage(binary: &str, root: &Path, arguments: &Value) -> Result<String, String> {
+    let repo = git_root(binary, root)?;
+    let raw = string_arg(arguments, "path")?;
+    let relative = repo_relative(&repo, root, raw)?;
+    crate::git::stage(binary, &repo, &relative)?;
+    Ok(format!("staged {relative}"))
+}
+
+pub fn git_unstage(binary: &str, root: &Path, arguments: &Value) -> Result<String, String> {
+    let repo = git_root(binary, root)?;
+    let raw = string_arg(arguments, "path")?;
+    let relative = repo_relative(&repo, root, raw)?;
+    crate::git::unstage(binary, &repo, &relative)?;
+    Ok(format!("unstaged {relative}"))
+}
+
+pub fn git_commit_target(
+    binary: &str,
+    root: &Path,
+    arguments: &Value,
+) -> Result<(PathBuf, String), String> {
+    let repo = git_root(binary, root)?;
+    let message = string_arg(arguments, "message")?.trim().to_string();
+    if message.is_empty() {
+        return Err("commit message is empty".to_string());
+    }
+    Ok((repo, message))
 }
 
 pub fn git_log(binary: &str, root: &Path, arguments: &Value) -> Result<String, String> {
@@ -1481,6 +1542,40 @@ mod tests {
                 "base",
             ],
         );
+        let log = git_log("git", &root, &serde_json::json!({"limit": 5})).expect("log");
+        assert!(log.contains("base"), "{log}");
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn git_stage_unstage_and_commit_target_work() {
+        let root = git_repo("write");
+        fs::write(root.join("a.txt"), "hello\n").expect("file");
+        let staged = git_stage("git", &root, &serde_json::json!({"path": "a.txt"})).expect("stage");
+        assert!(staged.contains("a.txt"), "{staged}");
+        let status = git_status("git", &root).expect("status");
+        assert!(status.starts_with("A  a.txt"), "{status}");
+        git_unstage("git", &root, &serde_json::json!({"path": "a.txt"})).expect("unstage");
+        let status = git_status("git", &root).expect("status");
+        assert!(status.contains("?? a.txt"), "{status}");
+
+        git_stage("git", &root, &serde_json::json!({"path": "a.txt"})).expect("stage");
+        git(&root, &["config", "user.email", "t@example.test"]);
+        git(&root, &["config", "user.name", "Test"]);
+        let (repo, message) =
+            git_commit_target("git", &root, &serde_json::json!({"message": "base"}))
+                .expect("target");
+        let task = crate::git::CommandTask::commit("git".to_string(), repo, message);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut result = None;
+        while Instant::now() < deadline {
+            if let Some(value) = task.try_recv() {
+                result = Some(value);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(result.expect("commit result").is_ok());
         let log = git_log("git", &root, &serde_json::json!({"limit": 5})).expect("log");
         assert!(log.contains("base"), "{log}");
         fs::remove_dir_all(root).ok();

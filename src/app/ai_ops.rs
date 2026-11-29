@@ -354,6 +354,9 @@ impl App {
         if let Some(task) = self.native_verify.take() {
             task.cancel();
         }
+        if let Some(task) = self.native_git_commit.take() {
+            task.cancel();
+        }
         if let Some(task) = self.native_subagent.take() {
             task.cancel();
         }
@@ -725,6 +728,7 @@ impl App {
         self.native_check = None;
         self.native_check_output = None;
         self.native_verify = None;
+        self.native_git_commit = None;
         self.native_subagent = None;
         self.native_diagnostics = None;
         self.state.ai.entries.clear();
@@ -2785,6 +2789,37 @@ impl App {
     fn allow_native_tool(&mut self, call: AiToolCall) {
         super::audit::decision(&self.state, &call, "allowed");
         let root = self.state.explorer.root.clone();
+        if call.tool == "git_commit" {
+            self.state.ai.waiting = Some(AiWaiting {
+                id: call.id.clone(),
+                server: call.server.clone(),
+                tool: call.tool.clone(),
+                capability: call.capability.clone(),
+            });
+            let binary = self.state.config.git.binary.clone();
+            match crate::native::git_commit_target(&binary, &root, &call.arguments) {
+                Ok((repo, message)) => {
+                    self.native_git_commit =
+                        Some(crate::git::CommandTask::commit(binary, repo, message));
+                    self.state.ai.busy = true;
+                    self.state
+                        .ai
+                        .entries
+                        .push("[git] committing staged changes...".to_string());
+                }
+                Err(error) => {
+                    self.finish_ai_tool(
+                        &call.id,
+                        crate::native::SERVER,
+                        "git_commit",
+                        &[ToolContent::Text(error)],
+                        true,
+                    );
+                }
+            }
+            self.dirty = true;
+            return;
+        }
         if call.tool == "task" {
             let prompt = call
                 .arguments
@@ -3073,6 +3108,37 @@ impl App {
         self.dirty = true;
     }
 
+    pub(crate) fn pump_native_git_commit(&mut self) {
+        let Some(task) = self.native_git_commit.as_ref() else {
+            return;
+        };
+        let Some(result) = task.try_recv() else {
+            return;
+        };
+        self.native_git_commit = None;
+        let Some(waiting) = self.state.ai.waiting.take() else {
+            return;
+        };
+        if waiting.tool != "git_commit" {
+            self.state.ai.waiting = Some(waiting);
+            return;
+        }
+        let id = waiting.id.clone();
+        self.state.ai.waiting = Some(waiting);
+        let (output, is_error) = match result {
+            Ok(output) => (output, false),
+            Err(error) => (error, true),
+        };
+        self.finish_ai_tool(
+            &id,
+            crate::native::SERVER,
+            "git_commit",
+            &[ToolContent::Text(output)],
+            is_error,
+        );
+        self.dirty = true;
+    }
+
     pub(crate) fn pump_native_subagent(&mut self) {
         let Some(task) = self.native_subagent.as_ref() else {
             return;
@@ -3146,6 +3212,12 @@ impl App {
         }
         if call.tool == "git_log" {
             return crate::native::git_log(&git, root, &call.arguments);
+        }
+        if call.tool == "git_stage" {
+            return crate::native::git_stage(&git, root, &call.arguments);
+        }
+        if call.tool == "git_unstage" {
+            return crate::native::git_unstage(&git, root, &call.arguments);
         }
         let raw = call
             .arguments
