@@ -1388,10 +1388,14 @@ right. No new dependency; `config.toml` gains an optional per-provider
 
 - [x] Full suite, fmt, and clippy pass.
 - [x] README, ROADMAP, and the docs page updated for this release.
-- [x] Version `0.2.6` and tag `v0.2.6` point at the release commit.
+- [x] Tag `v0.2.6` points at a commit whose `Cargo.toml` version is `0.2.6`.
+- [x] Release workflow run `46280228734` published four assets plus checksums.
+- [x] Pages deployment ran and https://afi3.github.io/i3-editor/ reports v0.2.6.
 
 ### Acceptance
 
 - [x] `cargo test` -> 752 passed, 1 ignored (745 lib, 6 CLI, 1 PTY).
 - [x] `cargo clippy --all-targets --all-features --locked` -> 0 warnings.
 - [x] `cargo fmt --check` -> clean.
+- [x] The tagged release installs and reports `i3-editor 0.2.6`; the aarch64
+      macOS asset passes its SHA-256 and `install.sh --version 0.2.6` installs it.
