@@ -11,6 +11,7 @@ use crate::state::{AiToolCall, AiWaiting, HelpView, InputMode};
 use super::App;
 
 const MAX_ROUNDS: usize = 8;
+const MAX_MENTIONS: usize = 8;
 
 /// Fixed harness instructions; workspace rules are appended when enabled.
 const BASE_SYSTEM_PROMPT: &str = "\
@@ -1483,6 +1484,50 @@ impl App {
         self.dirty = true;
     }
 
+    pub(crate) fn mention_attachments(
+        &mut self,
+        question: &str,
+        existing: &[crate::state::AiAttachment],
+    ) -> Vec<crate::state::AiAttachment> {
+        let mut attached = Vec::new();
+        let mut seen: std::collections::BTreeSet<String> = existing
+            .iter()
+            .map(|attachment| attachment_path(&attachment.path).to_string())
+            .collect();
+        for path in extract_mentions(question) {
+            if !seen.insert(path.clone()) {
+                continue;
+            }
+            match crate::native::read_source(&self.state.explorer.root, &path) {
+                Ok(text) => {
+                    let text =
+                        crate::ai::truncate_text(&text, self.state.config.ai.max_tool_output_chars);
+                    if text.is_empty() {
+                        self.state
+                            .ai
+                            .entries
+                            .push(format!("[mention] {path}: empty file"));
+                        continue;
+                    }
+                    self.state
+                        .ai
+                        .entries
+                        .push(format!("[context] mentioned {path}"));
+                    attached.push(crate::state::AiAttachment {
+                        path: format!("{path} (mention)"),
+                        text,
+                    });
+                }
+                Err(error) => self
+                    .state
+                    .ai
+                    .entries
+                    .push(format!("[mention] {path}: {error}")),
+            }
+        }
+        attached
+    }
+
     fn auto_ai_context(&mut self, query: &str) -> Vec<crate::state::AiAttachment> {
         let mut attached = Vec::new();
         let mut used = 0usize;
@@ -1537,7 +1582,9 @@ impl App {
             return;
         }
         let question = self.state.ai.input.trim().to_string();
-        let attachments = std::mem::take(&mut self.state.ai.attachments);
+        let mut attachments = std::mem::take(&mut self.state.ai.attachments);
+        let mentions = self.mention_attachments(&question, &attachments);
+        attachments.extend(mentions);
         if question.is_empty() && attachments.is_empty() {
             return;
         }
@@ -3901,6 +3948,44 @@ fn format_diagnostics(diagnostics: &[crate::lsp::Diagnostic]) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn attachment_path(label: &str) -> &str {
+    label.split(" (").next().unwrap_or(label)
+}
+
+pub(crate) fn extract_mentions(text: &str) -> Vec<String> {
+    let mut mentions = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for (index, _) in text.match_indices('@') {
+        if mentions.len() >= MAX_MENTIONS {
+            break;
+        }
+        let before = text[..index].chars().next_back();
+        if before
+            .is_some_and(|ch| !ch.is_whitespace() && !matches!(ch, '(' | '[' | '{' | '"' | '\''))
+        {
+            continue;
+        }
+        let rest = &text[index + 1..];
+        let end = rest
+            .find(|ch: char| {
+                ch.is_whitespace()
+                    || matches!(
+                        ch,
+                        ')' | ']' | '}' | ',' | ';' | '!' | '?' | '"' | '\'' | '<' | '>'
+                    )
+            })
+            .unwrap_or(rest.len());
+        let path = rest[..end].trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '}']);
+        if path.is_empty() || path == "@" {
+            continue;
+        }
+        if seen.insert(path.to_string()) {
+            mentions.push(path.to_string());
+        }
+    }
+    mentions
 }
 
 fn add_tool_definitions(

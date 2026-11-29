@@ -2739,6 +2739,35 @@ fn workspace_skills_are_listed_in_the_dynamic_context() {
 }
 
 #[test]
+fn at_mentions_attach_workspace_files_and_ignore_email() {
+    let (mut app, dir) = fixture("x\n");
+    std::fs::write(dir.join("notes.txt"), "mention body").expect("notes");
+    assert_eq!(
+        crate::app::ai_ops::extract_mentions(
+            "read @notes.txt and a@example.com, then @missing.txt."
+        ),
+        vec!["notes.txt".to_string(), "missing.txt".to_string()]
+    );
+    let attachments = app.mention_attachments("read @notes.txt @notes.txt", &[]);
+    assert_eq!(attachments.len(), 1, "duplicates collapse");
+    assert_eq!(attachments[0].path, "notes.txt (mention)");
+    assert_eq!(attachments[0].text, "mention body");
+
+    let missing = app.mention_attachments("read @missing.txt", &[]);
+    assert!(missing.is_empty());
+    assert!(
+        app.state
+            .ai
+            .entries
+            .last()
+            .is_some_and(|line| line.contains("missing.txt")),
+        "{:?}",
+        app.state.ai.entries
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn plan_mode_offers_read_only_tools_and_blocks_writes() {
     let (mut app, dir) = fixture("x\n");
     let target = dir.join("target.txt");
