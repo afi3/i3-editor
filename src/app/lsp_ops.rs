@@ -137,6 +137,9 @@ impl App {
                 } => {
                     self.finish_native_lsp_symbols(document, revision, &symbols);
                 }
+                Event::WorkspaceSymbols { symbols } => {
+                    self.finish_native_lsp_workspace_symbols(&symbols);
+                }
                 Event::Warning(message) => self.notify(message),
             }
         }
@@ -243,6 +246,27 @@ impl App {
                 "no type definition found".to_string()
             }
             None => "no definition found".to_string(),
+        };
+        self.finish_native_lsp(output, false);
+    }
+
+    fn finish_native_lsp_workspace_symbols(&mut self, symbols: &[crate::lsp::SymbolNode]) {
+        let Some(wait) = self.native_lsp.as_ref() else {
+            return;
+        };
+        if wait.kind != super::LspToolKind::WorkspaceSymbols {
+            return;
+        }
+        let mut lines = Vec::new();
+        collect_symbols(symbols, 0, &mut lines);
+        if lines.len() > 500 {
+            lines.truncate(500);
+            lines.push("[truncated]".to_string());
+        }
+        let output = if lines.is_empty() {
+            "no workspace symbols found".to_string()
+        } else {
+            lines.join("\n")
         };
         self.finish_native_lsp(output, false);
     }

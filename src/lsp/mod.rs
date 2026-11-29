@@ -136,6 +136,9 @@ pub enum Event {
         revision: u64,
         symbols: Vec<SymbolNode>,
     },
+    WorkspaceSymbols {
+        symbols: Vec<SymbolNode>,
+    },
     Warning(String),
 }
 
@@ -150,6 +153,7 @@ enum ReplyKind {
     TypeDefinition,
     Implementation,
     Symbols,
+    WorkspaceSymbols,
 }
 
 fn timeout_for(kind: ReplyKind) -> Duration {
@@ -698,6 +702,11 @@ impl LspManager {
                             symbols: parse_symbols(message.get("result")),
                         });
                     }
+                    ReplyKind::WorkspaceSymbols => {
+                        events.push(Event::WorkspaceSymbols {
+                            symbols: parse_symbols(message.get("result")),
+                        });
+                    }
                 }
             }
             dead |= server.dead;
@@ -820,6 +829,25 @@ impl LspManager {
 
     pub fn symbols(&mut self, document: &Document) -> Result<(), String> {
         self.document_request(document, "textDocument/documentSymbol", ReplyKind::Symbols)
+    }
+
+    pub fn workspace_symbols(&mut self, document: &Document, query: &str) -> Result<(), String> {
+        let Some(path) = document.path.as_deref() else {
+            return Err("language server: document has no path".to_string());
+        };
+        let Some(key) = self.config_key(path) else {
+            return Err(format!(
+                "no language server configured for {}",
+                path.display()
+            ));
+        };
+        self.send_request(
+            document,
+            key,
+            json!({"query": query}),
+            "workspace/symbol",
+            ReplyKind::WorkspaceSymbols,
+        )
     }
 
     fn request(

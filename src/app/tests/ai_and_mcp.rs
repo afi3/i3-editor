@@ -2814,6 +2814,17 @@ fn lsp_ai_tools_return_hover_and_definition_text() {
                         }
                     }]
                 }])),
+                Some("workspace/symbol") => Some(json!([{
+                    "name": "main",
+                    "kind": 12,
+                    "location": {
+                        "uri": uri,
+                        "range": {
+                            "start": {"line": 0, "character": 1},
+                            "end": {"line": 0, "character": 5}
+                        }
+                    }
+                }])),
                 Some("textDocument/references") => Some(json!([
                     {
                         "uri": uri,

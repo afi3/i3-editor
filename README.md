@@ -840,7 +840,9 @@ The harness also exposes built-in tools, independent of MCP:
   `native/lsp_type_definition`, `native/lsp_references`,
   `native/lsp_implementation`, and `native/lsp_symbols` send one request for an
   already-open document. Symbols returns an indented document outline with
-  name, kind, and 1-based line/column.
+  name, kind, and 1-based line/column. `native/lsp_workspace_symbols
+  {"query": "..."}` searches the whole project through the active document's
+  language server and returns the same outline format.
   Hover returns text (or `no hover information`); definition-like tools return
   `path:line:column`; references and implementation return up to 100 locations
   with `includeDeclaration = true` for references. All are read-only and time

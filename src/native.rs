@@ -61,6 +61,7 @@ pub fn description(tool: &str) -> &'static str {
         "lsp_type_definition" => "Show a language-server type definition for an open file position",
         "lsp_implementation" => "List language-server implementations for an open file position",
         "lsp_symbols" => "List document symbols for an open file",
+        "lsp_workspace_symbols" => "Search project symbols through the language server",
         "mcp_resources" => "List resources from a trusted MCP server",
         "mcp_resource_templates" => "List resource templates from a trusted MCP server",
         "mcp_resource" => "Read one MCP resource by URI",
@@ -96,6 +97,7 @@ pub fn tools() -> Vec<(&'static str, Value)> {
         ("lsp_type_definition", lsp_position_schema()),
         ("lsp_implementation", lsp_position_schema()),
         ("lsp_symbols", lsp_document_schema()),
+        ("lsp_workspace_symbols", lsp_workspace_symbols_schema()),
         ("mcp_resources", mcp_server_schema()),
         ("mcp_resource", mcp_resource_schema()),
         ("mcp_resource_templates", mcp_server_schema()),
@@ -256,6 +258,17 @@ fn lsp_document_schema() -> Value {
             "path": {"type": "string", "description": "Open document path relative to the workspace root"}
         },
         "required": ["path"]
+    })
+}
+
+fn lsp_workspace_symbols_schema() -> Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": {
+            "query": {"type": "string", "description": "Symbol name or fragment"},
+            "path": {"type": "string", "description": "Optional open document used to choose the language server"}
+        },
+        "required": ["query"]
     })
 }
 
