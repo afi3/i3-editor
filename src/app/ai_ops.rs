@@ -536,7 +536,14 @@ impl App {
                                 .as_deref()
                                 .map(|label| format!(" [{label}]"))
                                 .unwrap_or_default();
-                            format!("{} [{}]{}: {}", entry.id, entry.role, label, entry.preview)
+                            format!(
+                                "{} {}[{}]{}: {}",
+                                entry.id,
+                                "  ".repeat(entry.depth.min(20)),
+                                entry.role,
+                                label,
+                                entry.preview
+                            )
                         })
                         .collect(),
                 );

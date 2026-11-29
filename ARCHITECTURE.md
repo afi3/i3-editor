@@ -534,7 +534,8 @@ clears earlier messages and replays its summary as user context, and a
 malformed tail is skipped. `Session::fork` moves the active leaf to an older
 entry and returns its path; the next message appends after that entry, so the
 old continuation remains in the file but stops being active. `ai_branches`
-lists message entries and routes the selected id through that fork.
+lists message entries with message-parent depth for tree indentation and routes
+the selected id through that fork.
 `ai_compact_session` archives the active JSONL, writes a one-snapshot session
 that preserves the current messages, and leaves branch history in the archive;
 cleanup removes `.jsonl.archive` files after 30 days. `ai_label`

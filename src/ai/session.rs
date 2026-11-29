@@ -39,6 +39,8 @@ pub struct BranchEntry {
     pub role: String,
     pub preview: String,
     pub label: Option<String>,
+    /// Number of parent entries above this message, for tree indentation.
+    pub depth: usize,
 }
 
 struct RawEntry {
@@ -341,6 +343,10 @@ impl Session {
                 }
             }
         }
+        let parents: HashMap<&str, &RawEntry> = entries
+            .iter()
+            .map(|entry| (entry.id.as_str(), entry))
+            .collect();
         Ok(entries
             .iter()
             .filter_map(|entry| {
@@ -348,6 +354,17 @@ impl Session {
                     return None;
                 }
                 let message = entry.message.as_ref()?;
+                let mut depth = 0;
+                let mut parent = entry.parent.as_deref();
+                while let Some(id) = parent {
+                    let Some(next) = parents.get(id) else {
+                        break;
+                    };
+                    if next.kind == "message" {
+                        depth += 1;
+                    }
+                    parent = next.parent.as_deref();
+                }
                 Some(BranchEntry {
                     id: entry.id.clone(),
                     role: message
@@ -357,6 +374,7 @@ impl Session {
                         .to_string(),
                     preview: preview(message),
                     label: labels.get(&entry.id).cloned(),
+                    depth,
                 })
             })
             .take(200)
@@ -702,6 +720,27 @@ mod tests {
         assert!(
             branches.iter().any(|entry| entry.preview == "new branch"),
             "{branches:?}"
+        );
+        let root_entry = branches
+            .iter()
+            .find(|entry| entry.id == root)
+            .expect("root entry");
+        assert_eq!(root_entry.depth, 0);
+        assert_eq!(
+            branches
+                .iter()
+                .find(|entry| entry.preview == "main")
+                .expect("main entry")
+                .depth,
+            1
+        );
+        assert_eq!(
+            branches
+                .iter()
+                .find(|entry| entry.preview == "new branch")
+                .expect("branch entry")
+                .depth,
+            1
         );
         fs::remove_dir_all(dir).ok();
     }
