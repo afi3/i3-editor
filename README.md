@@ -819,12 +819,13 @@ The harness also exposes built-in tools, independent of MCP:
   diagnostics for open documents (or one path), with 1-based line/column and
   severity. It reads the last published diagnostics and never waits on a server.
 - `native/lsp_hover {"path": "...", "line": 1, "column": 1}`,
-  `native/lsp_definition`, and `native/lsp_references` send one request for an
-  already-open document. Hover returns text (or `no hover information`);
-  definition returns `path:line:column` (or `no definition found`); references
-  returns up to 100 locations with `includeDeclaration = true` (or
-  `no references found`). All three are read-only and time out after five
-  seconds if the server does not reply.
+  `native/lsp_definition`, `native/lsp_declaration`,
+  `native/lsp_type_definition`, `native/lsp_references`, and
+  `native/lsp_implementation` send one request for an already-open document.
+  Hover returns text (or `no hover information`); definition-like tools return
+  `path:line:column`; references and implementation return up to 100 locations
+  with `includeDeclaration = true` for references. All are read-only and time
+  out after five seconds if the server does not reply.
 - `native/memory_read {}` returns the workspace `MEMORY.md` notes (or an empty
   marker), and `native/memory_write {"text": "...", "replace"?: false}` appends
   or replaces that file atomically. Memory is capped at 16 KiB; write is

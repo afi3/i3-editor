@@ -109,6 +109,27 @@ impl App {
                 } => {
                     self.finish_native_lsp_references(document, revision, &locations);
                 }
+                Event::Declaration {
+                    document,
+                    revision,
+                    location,
+                } => {
+                    self.finish_native_lsp_location(document, revision, location.as_ref());
+                }
+                Event::TypeDefinition {
+                    document,
+                    revision,
+                    location,
+                } => {
+                    self.finish_native_lsp_location(document, revision, location.as_ref());
+                }
+                Event::Implementation {
+                    document,
+                    revision,
+                    locations,
+                } => {
+                    self.finish_native_lsp_references(document, revision, &locations);
+                }
                 Event::Warning(message) => self.notify(message),
             }
         }
@@ -170,10 +191,53 @@ impl App {
                 location.line + 1,
                 location.character + 1
             ),
+            None if wait.kind == super::LspToolKind::Declaration => {
+                "no declaration found".to_string()
+            }
+            None if wait.kind == super::LspToolKind::TypeDefinition => {
+                "no type definition found".to_string()
+            }
             None => "no definition found".to_string(),
         };
         self.finish_native_lsp(output, false);
         true
+    }
+
+    fn finish_native_lsp_location(
+        &mut self,
+        document: DocumentId,
+        revision: u64,
+        location: Option<&Location>,
+    ) {
+        let Some(wait) = self.native_lsp.as_ref() else {
+            return;
+        };
+        if !matches!(
+            wait.kind,
+            super::LspToolKind::Definition
+                | super::LspToolKind::Declaration
+                | super::LspToolKind::TypeDefinition
+        ) || wait.document != document
+            || wait.revision != revision
+        {
+            return;
+        }
+        let output = match location {
+            Some(location) => format!(
+                "{}:{}:{}",
+                location.path.display(),
+                location.line + 1,
+                location.character + 1
+            ),
+            None if wait.kind == super::LspToolKind::Declaration => {
+                "no declaration found".to_string()
+            }
+            None if wait.kind == super::LspToolKind::TypeDefinition => {
+                "no type definition found".to_string()
+            }
+            None => "no definition found".to_string(),
+        };
+        self.finish_native_lsp(output, false);
     }
 
     fn finish_native_lsp_references(
@@ -185,8 +249,10 @@ impl App {
         let Some(wait) = self.native_lsp.as_ref() else {
             return;
         };
-        if wait.kind != super::LspToolKind::References
-            || wait.document != document
+        if !matches!(
+            wait.kind,
+            super::LspToolKind::References | super::LspToolKind::Implementation
+        ) || wait.document != document
             || wait.revision != revision
         {
             return;

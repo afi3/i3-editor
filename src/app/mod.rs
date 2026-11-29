@@ -155,6 +155,9 @@ pub(crate) enum LspToolKind {
     Hover,
     Definition,
     References,
+    Declaration,
+    TypeDefinition,
+    Implementation,
 }
 
 pub(crate) struct LspToolWait {

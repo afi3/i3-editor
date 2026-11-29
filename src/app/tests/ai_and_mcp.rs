@@ -2782,11 +2782,20 @@ fn lsp_ai_tools_return_hover_and_definition_text() {
                 Some("textDocument/hover") => {
                     Some(json!({"contents": {"kind": "plaintext", "value": "hover text"}}))
                 }
-                Some("textDocument/definition") => Some(json!([{
+                Some("textDocument/definition")
+                | Some("textDocument/typeDefinition")
+                | Some("textDocument/declaration") => Some(json!([{
                     "uri": uri,
                     "range": {
                         "start": {"line": 0, "character": 0},
                         "end": {"line": 0, "character": 4}
+                    }
+                }])),
+                Some("textDocument/implementation") => Some(json!([{
+                    "uri": uri,
+                    "range": {
+                        "start": {"line": 2, "character": 1},
+                        "end": {"line": 2, "character": 5}
                     }
                 }])),
                 Some("textDocument/references") => Some(json!([

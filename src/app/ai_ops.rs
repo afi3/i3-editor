@@ -3254,6 +3254,9 @@ impl App {
         if call.tool == "lsp_hover"
             || call.tool == "lsp_definition"
             || call.tool == "lsp_references"
+            || call.tool == "lsp_declaration"
+            || call.tool == "lsp_type_definition"
+            || call.tool == "lsp_implementation"
         {
             self.start_native_lsp(&call);
             return;
@@ -3465,6 +3468,9 @@ impl App {
         let kind = match call.tool.as_str() {
             "lsp_hover" => super::LspToolKind::Hover,
             "lsp_definition" => super::LspToolKind::Definition,
+            "lsp_declaration" => super::LspToolKind::Declaration,
+            "lsp_type_definition" => super::LspToolKind::TypeDefinition,
+            "lsp_implementation" => super::LspToolKind::Implementation,
             _ => super::LspToolKind::References,
         };
         self.state.ai.waiting = Some(AiWaiting {
@@ -3555,6 +3561,9 @@ impl App {
             super::LspToolKind::Hover => manager.hover(document, cursor),
             super::LspToolKind::Definition => manager.definition(document, cursor),
             super::LspToolKind::References => manager.references(document, cursor),
+            super::LspToolKind::Declaration => manager.declaration(document, cursor),
+            super::LspToolKind::TypeDefinition => manager.type_definition(document, cursor),
+            super::LspToolKind::Implementation => manager.implementation(document, cursor),
         };
         if let Err(error) = sent {
             self.native_lsp = None;
@@ -3568,6 +3577,9 @@ impl App {
                 super::LspToolKind::Hover => "hover",
                 super::LspToolKind::Definition => "definition",
                 super::LspToolKind::References => "references",
+                super::LspToolKind::Declaration => "declaration",
+                super::LspToolKind::TypeDefinition => "type-definition",
+                super::LspToolKind::Implementation => "implementation",
             },
             raw_path,
             line,

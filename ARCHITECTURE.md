@@ -523,9 +523,10 @@ documents; it does not send an LSP request, so it cannot block the UI.
 When a request exhausts retries before any streamed text, `App::try_ai_fallback`
 walks `[ai] fallback_providers` in order, activates the first unused named
 provider, and restarts the same conversation request; the switch is session-only
-and partial streams never fall back. `native/lsp_hover`, `native/lsp_definition`, and `native/lsp_references` resolve
-an open document position and queue one server request; `pump_lsp` intercepts
-the matching hover, definition, or references event before the UI handlers,
+and partial streams never fall back. `native/lsp_hover`, `native/lsp_definition`, `native/lsp_declaration`,
+`native/lsp_type_definition`, `native/lsp_references`, and
+`native/lsp_implementation` resolve an open document position and queue one
+server request; `pump_lsp` intercepts the matching event before the UI handlers,
 finishes the waiting AI tool, and a five-second expiry closes the call as an
 error.
 `native/memory_read` reads the workspace `MEMORY.md`; `native/memory_write`

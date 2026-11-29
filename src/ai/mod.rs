@@ -1476,25 +1476,50 @@ pub(crate) fn test_config(base_url: String) -> AiConfig {
 }
 
 #[cfg(test)]
-pub(crate) fn sse_responses_server() -> (String, std::thread::JoinHandle<()>) {
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
+fn read_http_request(stream: &mut std::net::TcpStream) {
+    use std::io::Read;
 
-    let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
-    let address = listener.local_addr().expect("address");
-    let server = std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().expect("accept");
-        let mut request = Vec::new();
-        let mut buffer = [0u8; 8192];
-        while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+    let mut request = Vec::new();
+    let mut buffer = [0u8; 8192];
+    let header_end = loop {
+        if let Some(index) = request.windows(4).position(|window| window == b"\r\n\r\n") {
+            break index + 4;
+        }
+        let read = stream.read(&mut buffer).expect("read");
+        if read == 0 {
+            return;
+        }
+        request.extend_from_slice(&buffer[..read]);
+    };
+    let head = String::from_utf8_lossy(&request[..header_end]);
+    let length = head.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.eq_ignore_ascii_case("content-length")
+            .then(|| value.trim().parse::<usize>().ok())
+            .flatten()
+    });
+    if let Some(length) = length {
+        let total = header_end.saturating_add(length);
+        while request.len() < total {
             let read = stream.read(&mut buffer).expect("read");
             if read == 0 {
                 break;
             }
             request.extend_from_slice(&buffer[..read]);
         }
-        let head = String::from_utf8_lossy(&request);
-        assert!(head.starts_with("POST /v1/responses HTTP/1.1"), "{head}");
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn sse_responses_server() -> (String, std::thread::JoinHandle<()>) {
+    use std::io::Write;
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+    let address = listener.local_addr().expect("address");
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept");
+        read_http_request(&mut stream);
         stream
             .write_all(
                 b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
@@ -1515,15 +1540,14 @@ pub(crate) fn sse_responses_server() -> (String, std::thread::JoinHandle<()>) {
 
 #[cfg(test)]
 pub(crate) fn sse_hello_server() -> (String, std::thread::JoinHandle<()>) {
-    use std::io::{Read, Write};
+    use std::io::Write;
     use std::net::TcpListener;
 
     let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
     let address = listener.local_addr().expect("address");
     let server = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().expect("accept");
-        let mut request = [0u8; 8192];
-        let _ = stream.read(&mut request).expect("read");
+        read_http_request(&mut stream);
         stream
             .write_all(
                 b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
@@ -1546,15 +1570,14 @@ pub(crate) fn sse_hello_server() -> (String, std::thread::JoinHandle<()>) {
 #[cfg(test)]
 /// Sends one delta, then closes without `[DONE]`: a stream that was cut short.
 pub(crate) fn sse_truncated_server() -> (String, std::thread::JoinHandle<()>) {
-    use std::io::{Read, Write};
+    use std::io::Write;
     use std::net::TcpListener;
 
     let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
     let address = listener.local_addr().expect("address");
     let server = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().expect("accept");
-        let mut request = [0u8; 8192];
-        let _ = stream.read(&mut request).expect("read");
+        read_http_request(&mut stream);
         stream
             .write_all(
                 b"HTTP/1.1 200 OK

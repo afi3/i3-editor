@@ -107,6 +107,21 @@ pub enum Event {
         revision: u64,
         locations: Vec<Location>,
     },
+    Declaration {
+        document: crate::state::DocumentId,
+        revision: u64,
+        location: Option<Location>,
+    },
+    TypeDefinition {
+        document: crate::state::DocumentId,
+        revision: u64,
+        location: Option<Location>,
+    },
+    Implementation {
+        document: crate::state::DocumentId,
+        revision: u64,
+        locations: Vec<Location>,
+    },
     Warning(String),
 }
 
@@ -117,6 +132,9 @@ enum ReplyKind {
     Hover,
     Definition,
     References,
+    Declaration,
+    TypeDefinition,
+    Implementation,
 }
 
 fn timeout_for(kind: ReplyKind) -> Duration {
@@ -625,6 +643,36 @@ impl LspManager {
                             locations: parse_references(message.get("result")),
                         });
                     }
+                    ReplyKind::Declaration => {
+                        let Some(target) = pending.target else {
+                            continue;
+                        };
+                        events.push(Event::Declaration {
+                            document: target.document,
+                            revision: target.revision,
+                            location: parse_definition(message.get("result")),
+                        });
+                    }
+                    ReplyKind::TypeDefinition => {
+                        let Some(target) = pending.target else {
+                            continue;
+                        };
+                        events.push(Event::TypeDefinition {
+                            document: target.document,
+                            revision: target.revision,
+                            location: parse_definition(message.get("result")),
+                        });
+                    }
+                    ReplyKind::Implementation => {
+                        let Some(target) = pending.target else {
+                            continue;
+                        };
+                        events.push(Event::Implementation {
+                            document: target.document,
+                            revision: target.revision,
+                            locations: parse_references(message.get("result")),
+                        });
+                    }
                 }
             }
             dead |= server.dead;
@@ -715,6 +763,33 @@ impl LspManager {
             "textDocument/references",
             ReplyKind::References,
             Some(json!({"context": {"includeDeclaration": true}})),
+        )
+    }
+
+    pub fn declaration(&mut self, document: &Document, cursor: usize) -> Result<(), String> {
+        self.request(
+            document,
+            cursor,
+            "textDocument/declaration",
+            ReplyKind::Declaration,
+        )
+    }
+
+    pub fn type_definition(&mut self, document: &Document, cursor: usize) -> Result<(), String> {
+        self.request(
+            document,
+            cursor,
+            "textDocument/typeDefinition",
+            ReplyKind::TypeDefinition,
+        )
+    }
+
+    pub fn implementation(&mut self, document: &Document, cursor: usize) -> Result<(), String> {
+        self.request(
+            document,
+            cursor,
+            "textDocument/implementation",
+            ReplyKind::Implementation,
         )
     }
 
