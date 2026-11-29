@@ -24,8 +24,15 @@ files, run commands, or claim that a tool ran unless its result is present.
 Prefer reading exact paths and searching with focused regexes.";
 
 pub struct SubagentTask {
-    receiver: Receiver<Result<String, String>>,
+    receiver: Receiver<SubagentEvent>,
     cancel: Arc<AtomicBool>,
+}
+
+#[derive(Debug)]
+pub enum SubagentEvent {
+    Round { round: usize, rounds: usize },
+    Tool { round: usize, name: String },
+    Done(SubagentResult),
 }
 
 #[derive(Debug)]
@@ -42,39 +49,52 @@ impl SubagentTask {
         prompt: String,
         git_binary: String,
     ) -> Self {
-        let (sender, receiver) = mpsc::channel();
+        let (sender, receiver) = mpsc::channel::<SubagentEvent>();
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&cancel);
         let fallback = sender.clone();
         if let Err(error) = thread::Builder::new()
             .name("i3-ai-subagent".to_string())
             .spawn(move || {
-                let result = run(&root, &config, &context, &prompt, &flag, &git_binary);
-                let _ = sender.send(result);
+                let progress = sender.clone();
+                let result = run(
+                    &root,
+                    &config,
+                    &context,
+                    &prompt,
+                    &flag,
+                    &git_binary,
+                    &progress,
+                );
+                let done = match result {
+                    Ok(output) => SubagentResult {
+                        success: true,
+                        output,
+                    },
+                    Err(error) => SubagentResult {
+                        success: false,
+                        output: error,
+                    },
+                };
+                let _ = sender.send(SubagentEvent::Done(done));
             })
         {
-            let _ = fallback.send(Err(format!("subagent worker could not start: {error}")));
+            let _ = fallback.send(SubagentEvent::Done(SubagentResult {
+                success: false,
+                output: format!("subagent worker could not start: {error}"),
+            }));
         }
         Self { receiver, cancel }
     }
 
-    pub fn try_recv(&self) -> Option<SubagentResult> {
+    pub fn try_recv(&self) -> Option<SubagentEvent> {
         match self.receiver.try_recv() {
-            Ok(result) => Some(match result {
-                Ok(output) => SubagentResult {
-                    success: true,
-                    output,
-                },
-                Err(error) => SubagentResult {
-                    success: false,
-                    output: error,
-                },
-            }),
+            Ok(event) => Some(event),
             Err(mpsc::TryRecvError::Empty) => None,
-            Err(mpsc::TryRecvError::Disconnected) => Some(SubagentResult {
+            Err(mpsc::TryRecvError::Disconnected) => Some(SubagentEvent::Done(SubagentResult {
                 success: false,
                 output: "subagent worker stopped".to_string(),
-            }),
+            })),
         }
     }
 
@@ -96,6 +116,7 @@ fn run(
     prompt: &str,
     cancel: &AtomicBool,
     git_binary: &str,
+    progress: &mpsc::Sender<SubagentEvent>,
 ) -> Result<String, String> {
     let tools = tool_definitions();
     let mut system = SUBAGENT_PROMPT.to_string();
@@ -112,10 +133,11 @@ fn run(
     let mut tokens = 0u64;
     let mut last_text = String::new();
 
-    for _ in 0..rounds {
+    for round in 1..=rounds {
         if cancel.load(Ordering::Relaxed) {
             return Err("subagent cancelled".to_string());
         }
+        let _ = progress.send(SubagentEvent::Round { round, rounds });
         let task = crate::ai::spawn_chat(config.clone(), messages.clone(), tools.clone());
         let reply = loop {
             if cancel.load(Ordering::Relaxed) {
@@ -144,6 +166,10 @@ fn run(
             ));
         }
         for call in reply.tool_calls {
+            let _ = progress.send(SubagentEvent::Tool {
+                round,
+                name: call.name.clone(),
+            });
             let content = execute(
                 root,
                 config.max_tool_output_chars,
@@ -325,6 +351,7 @@ mod tests {
             }
         });
         let config = crate::ai::test_config(format!("http://{address}/v1"));
+        let (progress, events) = mpsc::channel();
         let output = run(
             &dir,
             &config,
@@ -332,8 +359,27 @@ mod tests {
             "inspect",
             &AtomicBool::new(false),
             "git",
+            &progress,
         )
         .expect("run");
+        drop(progress);
+        let events: Vec<SubagentEvent> = events.try_iter().collect();
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, SubagentEvent::Round { round: 1, .. })),
+            "{events:?}"
+        );
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, SubagentEvent::Round { round: 2, .. })),
+            "{events:?}"
+        );
+        assert!(
+            events.iter().any(|event| matches!(event, SubagentEvent::Tool { name, .. } if name == "native__read_file")),
+            "{events:?}"
+        );
         server.join().expect("server");
         assert!(output.contains("found main"), "{output}");
         let requests = requests.lock().expect("requests");

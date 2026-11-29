@@ -491,9 +491,8 @@ Read-only `native/git_status`, `native/git_diff`, and `native/git_log` reuse the
 editor's git adapter with `GIT_OPTIONAL_LOCKS=0`; the subagent receives the same
 tools. `native/task` spawns `ai::subagent::SubagentTask` on a worker thread with
 a fresh conversation, read-only native tools, and its own round/token budget;
-the
-parent receives one text result through the same `waiting` call id path as
-verify/check.
+it emits round/tool progress through an mpsc channel, and the parent receives
+one text result through the same `waiting` call id path as verify/check.
 With `persist_history`, the conversation is an append-only
 `<config>/i3-editor/ai/<name>-<hash>/session.jsonl`, scoped by the canonical
 workspace root; `history.json` sits beside it and the old global files migrate

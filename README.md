@@ -789,7 +789,8 @@ The harness also exposes built-in tools, independent of MCP:
   tools, and the `subagent_max_rounds`/`subagent_max_tokens` budget. It cannot
   edit, run commands, call MCP, or recurse. The parent receives one text report;
   the prompt must be self-contained because the subagent does not see the
-  parent conversation.
+  parent conversation. The panel shows `[task] round n/m` and each tool the
+  subagent invokes while it runs.
 - `native/edit_file` takes `path`, the `snapshot`, and an `edits` array of
   `{line, hash, text}`. Every line hash and the snapshot are validated before
   one atomic write; edits apply from bottom to top. Empty `text` deletes the

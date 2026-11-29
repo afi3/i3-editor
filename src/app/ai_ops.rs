@@ -3077,7 +3077,33 @@ impl App {
         let Some(task) = self.native_subagent.as_ref() else {
             return;
         };
-        let Some(result) = task.try_recv() else {
+        let mut events = Vec::new();
+        while let Some(event) = task.try_recv() {
+            events.push(event);
+        }
+        if events.is_empty() {
+            return;
+        }
+        let mut done = None;
+        for event in events {
+            match event {
+                crate::ai::subagent::SubagentEvent::Round { round, rounds } => {
+                    self.state
+                        .ai
+                        .entries
+                        .push(format!("[task] round {round}/{rounds}"));
+                }
+                crate::ai::subagent::SubagentEvent::Tool { round, name } => {
+                    self.state
+                        .ai
+                        .entries
+                        .push(format!("[task] round {round}: {name}"));
+                }
+                crate::ai::subagent::SubagentEvent::Done(result) => done = Some(result),
+            }
+        }
+        self.dirty = true;
+        let Some(result) = done else {
             return;
         };
         self.native_subagent = None;
@@ -3097,7 +3123,6 @@ impl App {
             &[ToolContent::Text(result.output)],
             !result.success,
         );
-        self.dirty = true;
     }
 
     pub(crate) fn run_native_tool(
