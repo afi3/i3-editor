@@ -650,6 +650,28 @@ impl App {
         self.dirty = true;
     }
 
+    pub(crate) fn open_ai_note(&mut self) {
+        self.state.mode = InputMode::Prompt(PromptState::new(PromptKind::AiNote));
+        self.dirty = true;
+    }
+
+    pub(crate) fn submit_ai_note(&mut self, prompt: PromptState) {
+        let text = prompt.fields.first().cloned().unwrap_or_default();
+        if text.trim().is_empty() {
+            self.notify("memory note is empty");
+            return;
+        }
+        let root = self.state.explorer.root.clone();
+        match crate::native::memory_write(&root, &json!({"text": text})) {
+            Ok(message) => {
+                self.state.ai.entries.push(format!("[memory] {message}"));
+                self.notify(message);
+            }
+            Err(error) => self.notify(format!("memory note not added: {error}")),
+        }
+        self.dirty = true;
+    }
+
     pub(crate) fn open_ai_label(&mut self) {
         if !self.state.config.ai.persist_history {
             self.notify("enable persist_history to label a conversation");

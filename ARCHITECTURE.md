@@ -534,7 +534,8 @@ finishes the waiting AI tool, and a five-second expiry closes the call as an
 error.
 `native/memory_read` reads the workspace `MEMORY.md`; `native/memory_write`
 appends or replaces it atomically under the 16 KiB instruction cap and the
-write approval tier. `native/task` spawns `ai::subagent::SubagentTask` on a worker thread with
+write approval tier. `ai_note` is the user-facing append path and never calls
+the model. `native/task` spawns `ai::subagent::SubagentTask` on a worker thread with
 a fresh conversation, read-only native tools, and its own round/token budget;
 it emits round/tool progress through an mpsc channel, and the parent receives
 one text result through the same `waiting` call id path as verify/check.

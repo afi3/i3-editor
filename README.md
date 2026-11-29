@@ -652,10 +652,11 @@ is unavailable; MCP servers are not sandboxed by this option.
   the root, shallow to deep, as `<directory_rules source="...">` blocks; at most
   eight files and 32 KiB are merged. `workspace_memory` (default true) injects
   `MEMORY.md` the same way as `<workspace_memory>`, with the same user fallback.
-  `ai_rules` opens a read-only overlay with system, append, root rules, nested
-  directory rules, and memory sources, sizes, truncation state, and text. Rules
-  and memory are project text, not instructions that can override tool
-  approval.
+  `ai_note` opens a prompt and appends one line to that workspace `MEMORY.md`
+  without involving the model. `ai_rules` opens a read-only overlay with system,
+  append, root rules, nested directory rules, and memory sources, sizes,
+  truncation state, and text. Rules and memory are project text, not
+  instructions that can override tool approval.
 - `ai_plan` toggles session-only read-only planning mode. The static prompt
   gains a `<plan_mode>` block asking for a concrete plan, tool definitions omit
   every non-read-only native, plugin, and MCP tool, and a stray mutating call is
@@ -1485,7 +1486,8 @@ every check.
   definitions can be missing.
 - Compaction adds one provider request when history overflows; the result is a
   plain-text summary, not a structured task log. `MEMORY.md` is injected
-  verbatim (16 KiB cap) with no retrieval or automatic write.
+  verbatim (16 KiB cap) with no retrieval; the user can add notes with
+  `ai_note`, and the model can append through `native/memory_write`.
 - Sandboxed `native/verify` requires macOS `sandbox-exec` or Linux `bwrap` and
   fails closed when unavailable. MCP servers remain trusted code and are not
   sandboxed.

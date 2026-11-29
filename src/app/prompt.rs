@@ -326,6 +326,10 @@ impl App {
             self.submit_ai_archive(prompt);
             return Ok(());
         }
+        if prompt.kind == PromptKind::AiNote {
+            self.submit_ai_note(prompt);
+            return Ok(());
+        }
         if prompt.kind == PromptKind::AiLabel {
             self.submit_ai_label(prompt);
             return Ok(());

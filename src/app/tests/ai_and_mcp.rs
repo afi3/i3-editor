@@ -2938,6 +2938,25 @@ fn plugin_argument_rewrites_apply_before_approval_and_storage() {
 }
 
 #[test]
+fn workspace_note_command_appends_and_injects_memory() {
+    let (mut app, dir) = fixture("x\n");
+    app.dispatch(Command::AiNote).expect("note prompt");
+    let InputMode::Prompt(prompt) = &mut app.state.mode else {
+        panic!("note prompt missing")
+    };
+    prompt.set_input("Prefer tabs over spaces");
+    app.submit_prompt().expect("submit note");
+    let memory = std::fs::read_to_string(dir.join("MEMORY.md")).expect("memory");
+    assert!(memory.contains("Prefer tabs over spaces"), "{memory}");
+    assert!(
+        app.ai_workspace_context()
+            .contains("Prefer tabs over spaces"),
+        "memory must reach the prompt"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn mcp_resource_events_finish_the_waiting_tool() {
     let (mut app, dir) = fixture("x\n");
     app.state.ai.pending.push_back(AiToolCall {
