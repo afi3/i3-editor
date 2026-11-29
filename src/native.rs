@@ -60,6 +60,10 @@ pub fn description(tool: &str) -> &'static str {
         "lsp_declaration" => "Show a language-server declaration for an open file position",
         "lsp_type_definition" => "Show a language-server type definition for an open file position",
         "lsp_implementation" => "List language-server implementations for an open file position",
+        "mcp_resources" => "List resources from a trusted MCP server",
+        "mcp_resource" => "Read one MCP resource by URI",
+        "mcp_prompts" => "List prompts from a trusted MCP server",
+        "mcp_prompt" => "Render one MCP prompt with optional arguments",
         "memory_read" => "Read the workspace MEMORY.md notes",
         "memory_write" => "Append to or replace the workspace MEMORY.md notes",
         "task" => "Run a read-only subagent with its own conversation and budget",
@@ -88,6 +92,10 @@ pub fn tools() -> Vec<(&'static str, Value)> {
         ("lsp_declaration", lsp_position_schema()),
         ("lsp_type_definition", lsp_position_schema()),
         ("lsp_implementation", lsp_position_schema()),
+        ("mcp_resources", mcp_server_schema()),
+        ("mcp_resource", mcp_resource_schema()),
+        ("mcp_prompts", mcp_server_schema()),
+        ("mcp_prompt", mcp_prompt_schema()),
         ("memory_read", memory_read_schema()),
         ("memory_write", memory_write_schema()),
         ("task", task_schema()),
@@ -232,6 +240,42 @@ fn lsp_diagnostics_schema() -> Value {
         "properties": {
             "path": {"type": "string", "description": "Optional open document path"}
         }
+    })
+}
+
+fn mcp_server_schema() -> Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": {
+            "server": {"type": "string", "description": "Trusted MCP server name"}
+        },
+        "required": ["server"]
+    })
+}
+
+fn mcp_resource_schema() -> Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": {
+            "server": {"type": "string", "description": "Trusted MCP server name"},
+            "uri": {"type": "string", "description": "Resource URI from mcp_resources"}
+        },
+        "required": ["server", "uri"]
+    })
+}
+
+fn mcp_prompt_schema() -> Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": {
+            "server": {"type": "string", "description": "Trusted MCP server name"},
+            "name": {"type": "string", "description": "Prompt name from mcp_prompts"},
+            "arguments": {
+                "type": "object",
+                "description": "Optional prompt arguments keyed by name"
+            }
+        },
+        "required": ["server", "name"]
     })
 }
 

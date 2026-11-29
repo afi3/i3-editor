@@ -382,6 +382,7 @@ impl App {
         self.native_check_output = None;
         self.native_diagnostics = None;
         self.native_lsp = None;
+        self.native_mcp = None;
         if let Some(waiting) = self.state.ai.waiting.take() {
             if let Some(mcp) = self.mcp.as_mut() {
                 mcp.cancel_tool_call(&waiting.server);
@@ -853,6 +854,7 @@ impl App {
         self.native_subagent = None;
         self.native_diagnostics = None;
         self.native_lsp = None;
+        self.native_mcp = None;
         self.state.ai.entries.clear();
         self.state.ai.conversation.clear();
         self.state.ai.input.clear();
@@ -3251,6 +3253,13 @@ impl App {
 
     fn allow_native_tool(&mut self, call: AiToolCall) {
         super::audit::decision(&self.state, &call, "allowed");
+        if matches!(
+            call.tool.as_str(),
+            "mcp_resources" | "mcp_resource" | "mcp_prompts" | "mcp_prompt"
+        ) {
+            self.start_native_mcp(&call);
+            return;
+        }
         if call.tool == "lsp_hover"
             || call.tool == "lsp_definition"
             || call.tool == "lsp_references"
@@ -3567,6 +3576,7 @@ impl App {
         };
         if let Err(error) = sent {
             self.native_lsp = None;
+            self.native_mcp = None;
             self.fail_native_lsp(call, error);
             return;
         }

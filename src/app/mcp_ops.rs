@@ -172,33 +172,234 @@ impl App {
         }
     }
 
+    pub(crate) fn start_native_mcp(&mut self, call: &crate::state::AiToolCall) {
+        use crate::state::AiWaiting;
+
+        let kind = match call.tool.as_str() {
+            "mcp_resources" => super::McpToolKind::Resources,
+            "mcp_resource" => super::McpToolKind::Resource,
+            "mcp_prompts" => super::McpToolKind::Prompts,
+            _ => super::McpToolKind::Prompt,
+        };
+        self.state.ai.waiting = Some(AiWaiting {
+            id: call.id.clone(),
+            server: call.server.clone(),
+            tool: call.tool.clone(),
+            capability: call.capability.clone(),
+        });
+        let Some(server) = call.arguments.get("server").and_then(Value::as_str) else {
+            self.fail_native_mcp(call, "server must be a non-empty string".to_string());
+            return;
+        };
+        let server = server.to_string();
+        if !self.mcp_trusted(&server) {
+            self.fail_native_mcp(
+                call,
+                format!("trust MCP {server} before using its resources"),
+            );
+            return;
+        }
+        let Some(manager) = self.mcp.as_mut() else {
+            self.fail_native_mcp(call, "MCP manager is unavailable".to_string());
+            return;
+        };
+        if !manager.names().contains(&server.as_str()) {
+            self.fail_native_mcp(call, format!("unknown MCP server {server}"));
+            return;
+        }
+        let target = match kind {
+            super::McpToolKind::Resource => {
+                let Some(uri) = call.arguments.get("uri").and_then(Value::as_str) else {
+                    self.fail_native_mcp(call, "uri must be a non-empty string".to_string());
+                    return;
+                };
+                Some(uri.to_string())
+            }
+            super::McpToolKind::Prompt => {
+                let Some(name) = call.arguments.get("name").and_then(Value::as_str) else {
+                    self.fail_native_mcp(call, "name must be a non-empty string".to_string());
+                    return;
+                };
+                Some(name.to_string())
+            }
+            _ => None,
+        };
+        self.native_mcp = Some(super::McpToolWait {
+            kind,
+            server: server.clone(),
+            target: target.clone(),
+            started: std::time::Instant::now(),
+        });
+        let sent = match kind {
+            super::McpToolKind::Resources => manager.list_resources(&server),
+            super::McpToolKind::Resource => {
+                manager.read_resource(&server, target.as_deref().unwrap_or_default())
+            }
+            super::McpToolKind::Prompts => manager.list_prompts(&server),
+            super::McpToolKind::Prompt => manager.get_prompt_with_args(
+                &server,
+                target.as_deref().unwrap_or_default(),
+                call.arguments
+                    .get("arguments")
+                    .cloned()
+                    .unwrap_or_else(|| serde_json::json!({})),
+            ),
+        };
+        if let Err(error) = sent {
+            self.native_mcp = None;
+            self.fail_native_mcp(call, error);
+            return;
+        }
+        self.state.ai.busy = true;
+        self.state.ai.entries.push(format!(
+            "[mcp] {} {server}{}",
+            match kind {
+                super::McpToolKind::Resources => "resources",
+                super::McpToolKind::Resource => "read",
+                super::McpToolKind::Prompts => "prompts",
+                super::McpToolKind::Prompt => "prompt",
+            },
+            target
+                .as_deref()
+                .map(|target| format!(" {target}"))
+                .unwrap_or_default()
+        ));
+        self.dirty = true;
+    }
+
+    fn fail_native_mcp(&mut self, call: &crate::state::AiToolCall, message: String) {
+        self.finish_ai_tool(
+            &call.id,
+            &call.server,
+            &call.tool,
+            &[crate::mcp::ToolContent::Text(message)],
+            true,
+        );
+    }
+
+    pub(crate) fn finish_native_mcp_event(&mut self, event: &crate::mcp::Event) -> bool {
+        match event {
+            crate::mcp::Event::Resources { server, resources } => {
+                if !self.mcp_wait_matches(super::McpToolKind::Resources, server, None) {
+                    return false;
+                }
+                self.finish_native_mcp(format_mcp_resources(resources), false);
+                true
+            }
+            crate::mcp::Event::Resource {
+                server,
+                uri,
+                content,
+                mime_type,
+            } => {
+                if !self.mcp_wait_matches(super::McpToolKind::Resource, server, Some(uri.as_str()))
+                {
+                    return false;
+                }
+                self.finish_native_mcp(format!("{uri} ({mime_type})\n\n{content}"), false);
+                true
+            }
+            crate::mcp::Event::Prompts { server, prompts } => {
+                if !self.mcp_wait_matches(super::McpToolKind::Prompts, server, None) {
+                    return false;
+                }
+                self.finish_native_mcp(format_mcp_prompts(prompts), false);
+                true
+            }
+            crate::mcp::Event::Prompt {
+                server,
+                name,
+                content,
+            } => {
+                if !self.mcp_wait_matches(super::McpToolKind::Prompt, server, Some(name.as_str())) {
+                    return false;
+                }
+                self.finish_native_mcp(content.clone(), false);
+                true
+            }
+            crate::mcp::Event::Failure { server, message } => {
+                if !self.mcp_wait_matches(super::McpToolKind::Resources, server, None)
+                    && !self.mcp_wait_matches(super::McpToolKind::Resource, server, None)
+                    && !self.mcp_wait_matches(super::McpToolKind::Prompts, server, None)
+                    && !self.mcp_wait_matches(super::McpToolKind::Prompt, server, None)
+                {
+                    return false;
+                }
+                self.finish_native_mcp(message.clone(), true);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn mcp_wait_matches(
+        &self,
+        kind: super::McpToolKind,
+        server: &str,
+        target: Option<&str>,
+    ) -> bool {
+        self.native_mcp.as_ref().is_some_and(|wait| {
+            wait.kind == kind
+                && wait.server == server
+                && target.is_none_or(|target| wait.target.as_deref() == Some(target))
+        })
+    }
+
+    fn finish_native_mcp(&mut self, output: String, is_error: bool) {
+        self.native_mcp = None;
+        let Some(waiting) = self.state.ai.waiting.as_ref().cloned() else {
+            return;
+        };
+        self.finish_ai_tool(
+            &waiting.id,
+            &waiting.server,
+            &waiting.tool,
+            &[crate::mcp::ToolContent::Text(output)],
+            is_error,
+        );
+        self.dirty = true;
+    }
+
+    pub(crate) fn expire_native_mcp(&mut self) {
+        let Some(wait) = self.native_mcp.as_ref() else {
+            return;
+        };
+        if wait.started.elapsed() < std::time::Duration::from_secs(5) {
+            return;
+        }
+        let message = format!("MCP request for {} timed out", wait.server);
+        self.finish_native_mcp(message, true);
+    }
+
     pub(crate) fn pump_mcp(&mut self) {
         let Some(manager) = self.mcp.as_mut() else {
             return;
         };
         let events = manager.pump();
-        if events.is_empty() {
-            return;
-        }
         let mut refresh_tools = false;
         for event in events {
+            if self.finish_native_mcp_event(&event) {
+                continue;
+            }
             refresh_tools |= self.handle_mcp_event(event);
         }
+        self.expire_native_mcp();
+        if !refresh_tools {
+            return;
+        }
         self.dirty = true;
-        if refresh_tools {
-            self.try_start_queued_ai_turn();
-            let server = match &self.state.mode {
-                InputMode::Prompt(prompt) if prompt.kind == PromptKind::McpTools => {
-                    prompt.mcp_server.clone()
-                }
-                _ => None,
-            };
-            if let Some(server) = server {
-                let mut prompt = PromptState::new(PromptKind::McpTools);
-                prompt.mcp_server = Some(server.clone());
-                self.fill_mcp_tools(&mut prompt);
-                self.state.mode = InputMode::Prompt(prompt);
+        self.try_start_queued_ai_turn();
+        let server = match &self.state.mode {
+            InputMode::Prompt(prompt) if prompt.kind == PromptKind::McpTools => {
+                prompt.mcp_server.clone()
             }
+            _ => None,
+        };
+        if let Some(server) = server {
+            let mut prompt = PromptState::new(PromptKind::McpTools);
+            prompt.mcp_server = Some(server.clone());
+            self.fill_mcp_tools(&mut prompt);
+            self.state.mode = InputMode::Prompt(prompt);
         }
     }
 
@@ -1242,3 +1443,39 @@ const MCP_TEMPLATES: &[McpTemplate] = &[
         needs_path: false,
     },
 ];
+
+pub(crate) fn format_mcp_resources(resources: &[crate::mcp::Resource]) -> String {
+    if resources.is_empty() {
+        return "no resources".to_string();
+    }
+    resources
+        .iter()
+        .take(100)
+        .map(|resource| {
+            format!(
+                "{} — {} ({})",
+                resource.uri, resource.name, resource.mime_type
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub(crate) fn format_mcp_prompts(prompts: &[crate::mcp::Prompt]) -> String {
+    if prompts.is_empty() {
+        return "no prompts".to_string();
+    }
+    prompts
+        .iter()
+        .take(100)
+        .map(|prompt| {
+            let arguments = if prompt.arguments.is_empty() {
+                String::new()
+            } else {
+                format!(" [args: {}]", prompt.arguments.join(", "))
+            };
+            format!("{} — {}{arguments}", prompt.name, prompt.description)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}

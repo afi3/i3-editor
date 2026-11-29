@@ -692,6 +692,12 @@ is unavailable; MCP servers are not sandboxed by this option.
   `ai_forget_approvals` removes all. Restricted folders still prompt even for a
   folder grant. Trust must already be granted in the `mcp` menu; the harness
   cannot bypass the trust gate.
+- `native/mcp_resources {"server": "..."}` lists resources,
+  `native/mcp_resource {"server": "...", "uri": "..."}` reads one,
+  `native/mcp_prompts` lists prompts, and `native/mcp_prompt
+  {"server": "...", "name": "...", "arguments"?: {...}}` renders one. They are
+  read-only, require an already-trusted server, and fail after five seconds if
+  the server does not reply.
 - `approval_mode` decides which capability tiers may run without a prompt:
   `always-ask` (default) prompts every call, `write` auto-approves
   `read-only`/`write`, and `yolo` auto-approves everything. `restricted_folders`

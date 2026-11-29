@@ -2938,6 +2938,61 @@ fn plugin_argument_rewrites_apply_before_approval_and_storage() {
 }
 
 #[test]
+fn mcp_resource_events_finish_the_waiting_tool() {
+    let (mut app, dir) = fixture("x\n");
+    app.state.ai.pending.push_back(AiToolCall {
+        id: "next".to_string(),
+        server: crate::native::SERVER.to_string(),
+        tool: "read_file".to_string(),
+        capability: "read-only".to_string(),
+        arguments: json!({"path": "note.txt"}),
+    });
+    app.state.ai.waiting = Some(crate::state::AiWaiting {
+        id: "mcp-call".to_string(),
+        server: crate::native::SERVER.to_string(),
+        tool: "mcp_resources".to_string(),
+        capability: "read-only".to_string(),
+    });
+    app.native_mcp = Some(crate::app::McpToolWait {
+        kind: crate::app::McpToolKind::Resources,
+        server: "docs".to_string(),
+        target: None,
+        started: std::time::Instant::now(),
+    });
+    let handled = app.finish_native_mcp_event(&crate::mcp::Event::Resources {
+        server: "docs".to_string(),
+        resources: vec![crate::mcp::Resource {
+            uri: "docs://readme".to_string(),
+            name: "Readme".to_string(),
+            description: String::new(),
+            mime_type: "text/plain".to_string(),
+        }],
+    });
+    assert!(handled);
+    assert!(app.native_mcp.is_none());
+    assert!(app.state.ai.waiting.is_none());
+    let content = app
+        .state
+        .ai
+        .conversation
+        .last()
+        .and_then(|message| message.get("content"))
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    assert!(content.contains("docs://readme"), "{content}");
+    assert!(content.contains("Readme"), "{content}");
+
+    let prompts = crate::app::mcp_ops::format_mcp_prompts(&[crate::mcp::Prompt {
+        name: "review".to_string(),
+        description: "Review code".to_string(),
+        arguments: vec!["path".to_string()],
+    }]);
+    assert!(prompts.contains("review"));
+    assert!(prompts.contains("path"));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn a_failed_provider_falls_back_to_the_next_one() {
     use std::io::{Read, Write};
     use std::net::TcpListener;

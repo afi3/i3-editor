@@ -92,6 +92,7 @@ impl App {
             native_subagent: None,
             native_diagnostics: None,
             native_lsp: None,
+            native_mcp: None,
             native_undo: Vec::new(),
             mcp_trusted: std::collections::HashSet::new(),
             mcp_recent: std::collections::BTreeMap::new(),
@@ -165,6 +166,21 @@ pub(crate) struct LspToolWait {
     pub revision: u64,
     pub kind: LspToolKind,
     pub path: PathBuf,
+    pub started: Instant,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum McpToolKind {
+    Resources,
+    Resource,
+    Prompts,
+    Prompt,
+}
+
+pub(crate) struct McpToolWait {
+    pub kind: McpToolKind,
+    pub server: String,
+    pub target: Option<String>,
     pub started: Instant,
 }
 
@@ -274,6 +290,8 @@ pub struct App {
     pub(crate) native_diagnostics: Option<DiagnosticWait>,
     /// Hover or definition request waiting for an LSP reply for an AI tool.
     pub(crate) native_lsp: Option<LspToolWait>,
+    /// MCP resource or prompt request waiting for a reply for an AI tool.
+    pub(crate) native_mcp: Option<McpToolWait>,
     pub(crate) native_undo: Vec<crate::native::UndoState>,
     /// Trusted MCP server config hashes for this session.
     pub(crate) mcp_trusted: std::collections::HashSet<String>,
@@ -458,6 +476,7 @@ impl App {
             native_subagent: None,
             native_diagnostics: None,
             native_lsp: None,
+            native_mcp: None,
             native_undo: Vec::new(),
             mcp_trusted,
             mcp_recent,
