@@ -382,6 +382,17 @@ pub fn status(binary: &str, repo: &Path) -> Result<Vec<StatusEntry>, String> {
     Ok(entries)
 }
 
+/// Unified diff for the whole work tree or index. Untracked files are omitted,
+/// matching `git diff`.
+pub fn diff_all(binary: &str, repo: &Path, staged: bool) -> Result<String, String> {
+    let args = if staged {
+        vec!["diff", "--cached", "--no-color"]
+    } else {
+        vec!["diff", "--no-color"]
+    };
+    run_read_only(binary, repo, &args)
+}
+
 /// Unified diff for one file. `staged` reads the index; an untracked file gets
 /// a synthetic all-added diff so the preview still works.
 pub fn diff(binary: &str, repo: &Path, relative: &str, staged: bool) -> Result<String, String> {

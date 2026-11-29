@@ -484,8 +484,11 @@ top-level system string, `tool_use`/`tool_result` content blocks,
 `max_tokens`, and its `message_start`/`content_block_delta`/`message_stop` SSE
 events. Replies are normalized back to the OpenAI-shaped `Reply` so the
 conversation, session log, and provider switching stay dialect-independent.
-`native/task` spawns `ai::subagent::SubagentTask` on a worker thread with a
-fresh conversation, read-only native tools, and its own round/token budget; the
+Read-only `native/git_status`, `native/git_diff`, and `native/git_log` reuse the
+editor's git adapter with `GIT_OPTIONAL_LOCKS=0`; the subagent receives the same
+tools. `native/task` spawns `ai::subagent::SubagentTask` on a worker thread with
+a fresh conversation, read-only native tools, and its own round/token budget;
+the
 parent receives one text result through the same `waiting` call id path as
 verify/check.
 With `persist_history`, the conversation is an append-only

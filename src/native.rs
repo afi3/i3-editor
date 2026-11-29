@@ -30,7 +30,9 @@ pub const CHECK_TIMEOUT: Duration = Duration::from_secs(20);
 
 pub fn capability(tool: &str) -> &'static str {
     match tool {
-        "read_file" | "search" | "read_output" => "read-only",
+        "read_file" | "search" | "read_output" | "git_status" | "git_diff" | "git_log" => {
+            "read-only"
+        }
         "edit_file" | "write_file" | "verify" | "task" => "destructive",
         _ => "unknown",
     }
@@ -43,6 +45,9 @@ pub fn description(tool: &str) -> &'static str {
         "write_file" => "Create or replace a file with explicit content",
         "search" => "Search project files with ignore and regex",
         "read_output" => "Read a spilled tool output by its id",
+        "git_status" => "Show porcelain status for the repository",
+        "git_diff" => "Show a unified diff for one path or the whole work tree",
+        "git_log" => "Show recent commits",
         "task" => "Run a read-only subagent with its own conversation and budget",
         "verify" => "Run a configured verification command by name",
         _ => "Native tool",
@@ -56,6 +61,9 @@ pub fn tools() -> Vec<(&'static str, Value)> {
         ("write_file", write_file_schema()),
         ("search", search_schema()),
         ("read_output", read_output_schema()),
+        ("git_status", git_status_schema()),
+        ("git_diff", git_diff_schema()),
+        ("git_log", git_log_schema()),
         ("task", task_schema()),
     ]
 }
@@ -146,6 +154,29 @@ fn read_output_schema() -> Value {
             "end_line": {"type": "integer", "description": "Last 1-based line, inclusive"}
         },
         "required": ["id"]
+    })
+}
+
+fn git_status_schema() -> Value {
+    serde_json::json!({"type": "object", "properties": {}})
+}
+
+fn git_diff_schema() -> Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": {
+            "path": {"type": "string", "description": "Optional path inside the repository"},
+            "staged": {"type": "boolean", "description": "Diff the index instead of the work tree"}
+        }
+    })
+}
+
+fn git_log_schema() -> Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": {
+            "limit": {"type": "integer", "description": "1..=100, default 20"}
+        }
     })
 }
 
@@ -779,6 +810,63 @@ pub(crate) fn read_output_from(dir: &Path, arguments: &Value) -> Result<String, 
     Ok(output)
 }
 
+fn git_root(binary: &str, root: &Path) -> Result<PathBuf, String> {
+    let repo =
+        crate::git::discover(binary, root).ok_or_else(|| "not a git work tree".to_string())?;
+    Ok(repo.canonicalize().unwrap_or(repo))
+}
+
+pub fn git_status(binary: &str, root: &Path) -> Result<String, String> {
+    let repo = git_root(binary, root)?;
+    let entries = crate::git::status(binary, &repo)?;
+    if entries.is_empty() {
+        return Ok("working tree clean".to_string());
+    }
+    let mut output = String::new();
+    for entry in entries {
+        output.push_str(&format!("{} {}\n", entry.code, entry.relative));
+    }
+    Ok(output)
+}
+
+pub fn git_diff(binary: &str, root: &Path, arguments: &Value) -> Result<String, String> {
+    let repo = git_root(binary, root)?;
+    let staged = arguments
+        .get("staged")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let Some(raw) = arguments.get("path").and_then(Value::as_str) else {
+        return crate::git::diff_all(binary, &repo, staged);
+    };
+    let candidate = if Path::new(raw).is_absolute() {
+        PathBuf::from(raw)
+    } else {
+        root.join(raw)
+    };
+    let candidate = candidate.canonicalize().unwrap_or_else(|_| {
+        candidate
+            .parent()
+            .and_then(|parent| parent.canonicalize().ok())
+            .and_then(|parent| candidate.file_name().map(|name| parent.join(name)))
+            .unwrap_or(candidate)
+    });
+    let relative = candidate
+        .strip_prefix(&repo)
+        .map_err(|_| format!("path outside repository: {raw}"))?;
+    crate::git::diff(binary, &repo, &relative.to_string_lossy(), staged)
+}
+
+pub fn git_log(binary: &str, root: &Path, arguments: &Value) -> Result<String, String> {
+    let repo = git_root(binary, root)?;
+    let limit = integer_arg(arguments, "limit").unwrap_or(20).clamp(1, 100);
+    let lines = crate::git::log(binary, &repo, limit)?;
+    if lines.is_empty() {
+        Ok("no commits".to_string())
+    } else {
+        Ok(lines.join("\n"))
+    }
+}
+
 pub struct EditPlan {
     pub path: PathBuf,
     pub raw: String,
@@ -1342,6 +1430,60 @@ mod tests {
         let result = wait_verify(&truncated);
         assert!(result.output.ends_with("[truncated]"), "{}", result.output);
         std::fs::remove_dir_all(root).ok();
+    }
+
+    fn git_repo(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("i3-git-tool-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("root");
+        let status = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&root)
+            .status()
+            .expect("git init");
+        assert!(status.success());
+        root
+    }
+
+    fn git(root: &Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .args(args)
+            .current_dir(root)
+            .status()
+            .expect("git");
+        assert!(status.success(), "{args:?}");
+    }
+
+    #[test]
+    fn git_tools_read_status_diff_and_log() {
+        let root = git_repo("read");
+        fs::write(root.join("a.txt"), "hello\n").expect("file");
+        let status = git_status("git", &root).expect("status");
+        assert!(status.contains("?? a.txt"), "{status}");
+        let diff = git_diff("git", &root, &serde_json::json!({"path": "a.txt"})).expect("diff");
+        assert!(diff.contains("+hello"), "{diff}");
+        assert!(
+            git_diff("git", &root, &serde_json::json!({"path": "../escape"})).is_err(),
+            "outside paths must be rejected"
+        );
+
+        git(&root, &["add", "."]);
+        git(
+            &root,
+            &[
+                "-c",
+                "user.email=t@example.test",
+                "-c",
+                "user.name=Test",
+                "commit",
+                "-q",
+                "-m",
+                "base",
+            ],
+        );
+        let log = git_log("git", &root, &serde_json::json!({"limit": 5})).expect("log");
+        assert!(log.contains("base"), "{log}");
+        fs::remove_dir_all(root).ok();
     }
 
     #[test]

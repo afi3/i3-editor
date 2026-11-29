@@ -2627,6 +2627,7 @@ impl App {
                 self.state.config.ai.clone(),
                 context,
                 prompt,
+                self.state.config.git.binary.clone(),
             ));
             self.state.ai.busy = true;
             self.state
@@ -2920,6 +2921,16 @@ impl App {
         }
         if call.tool == "read_output" {
             return crate::native::read_output(&call.arguments);
+        }
+        let git = self.state.config.git.binary.clone();
+        if call.tool == "git_status" {
+            return crate::native::git_status(&git, root);
+        }
+        if call.tool == "git_diff" {
+            return crate::native::git_diff(&git, root, &call.arguments);
+        }
+        if call.tool == "git_log" {
+            return crate::native::git_log(&git, root, &call.arguments);
         }
         let raw = call
             .arguments

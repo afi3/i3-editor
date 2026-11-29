@@ -774,8 +774,15 @@ The harness also exposes built-in tools, independent of MCP:
 - `native/read_output {"id": "...", "start_line": 1, "end_line": 400}` reads a
   spilled tool result by the id in its truncation marker. Ids are hex-only;
   path-like values are rejected, and the file lives under the config directory.
+- `native/git_status {}` returns porcelain `XY path` entries for the repository
+  containing the workspace root, or `working tree clean`.
+- `native/git_diff {"path"?: "...", "staged"?: false}` returns a unified diff for
+  one path or the whole work tree/index; untracked paths get a synthetic
+  all-added diff.
+- `native/git_log {"limit"?: 20}` returns recent commits as
+  `hash date author subject`.
 - `native/task {"prompt": "..."}` runs a read-only subagent with its own
-  conversation, `native__read_file`/`native__search`/`native__read_output`
+  conversation, `native__read_file`/`native__search`/`native__read_output`/git
   tools, and the `subagent_max_rounds`/`subagent_max_tokens` budget. It cannot
   edit, run commands, call MCP, or recurse. The parent receives one text report;
   the prompt must be self-contained because the subagent does not see the

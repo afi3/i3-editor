@@ -35,7 +35,13 @@ pub struct SubagentResult {
 }
 
 impl SubagentTask {
-    pub fn spawn(root: PathBuf, config: AiConfig, context: String, prompt: String) -> Self {
+    pub fn spawn(
+        root: PathBuf,
+        config: AiConfig,
+        context: String,
+        prompt: String,
+        git_binary: String,
+    ) -> Self {
         let (sender, receiver) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&cancel);
@@ -43,7 +49,7 @@ impl SubagentTask {
         if let Err(error) = thread::Builder::new()
             .name("i3-ai-subagent".to_string())
             .spawn(move || {
-                let result = run(&root, &config, &context, &prompt, &flag);
+                let result = run(&root, &config, &context, &prompt, &flag, &git_binary);
                 let _ = sender.send(result);
             })
         {
@@ -89,6 +95,7 @@ fn run(
     context: &str,
     prompt: &str,
     cancel: &AtomicBool,
+    git_binary: &str,
 ) -> Result<String, String> {
     let tools = tool_definitions();
     let mut system = SUBAGENT_PROMPT.to_string();
@@ -140,6 +147,7 @@ fn run(
             let content = execute(
                 root,
                 config.max_tool_output_chars,
+                git_binary,
                 &call.name,
                 &call.arguments,
             );
@@ -181,11 +189,20 @@ fn tool_definitions() -> Vec<Value> {
         .collect()
 }
 
-fn execute(root: &Path, max_chars: usize, name: &str, arguments: &Value) -> String {
+fn execute(
+    root: &Path,
+    max_chars: usize,
+    git_binary: &str,
+    name: &str,
+    arguments: &Value,
+) -> String {
     let result = match name {
         "native__read_file" => crate::native::read_file(root, arguments),
         "native__search" => crate::native::search(root, arguments),
         "native__read_output" => crate::native::read_output(arguments),
+        "native__git_status" => crate::native::git_status(git_binary, root),
+        "native__git_diff" => crate::native::git_diff(git_binary, root, arguments),
+        "native__git_log" => crate::native::git_log(git_binary, root, arguments),
         _ => Err(format!("tool '{name}' is not available to a subagent")),
     };
     match result {
@@ -254,11 +271,18 @@ mod tests {
     fn read_file_is_bounded_to_the_workspace_root() {
         let dir = temp_dir("read");
         std::fs::write(dir.join("a.rs"), "fn main() {}\n").expect("file");
-        let text = execute(&dir, 10_000, "native__read_file", &json!({"path": "a.rs"}));
+        let text = execute(
+            &dir,
+            10_000,
+            "git",
+            "native__read_file",
+            &json!({"path": "a.rs"}),
+        );
         assert!(text.contains("fn main"), "{text}");
         let outside = execute(
             &dir,
             10_000,
+            "git",
             "native__read_file",
             &json!({"path": "../escape"}),
         );
@@ -301,7 +325,15 @@ mod tests {
             }
         });
         let config = crate::ai::test_config(format!("http://{address}/v1"));
-        let output = run(&dir, &config, "rules", "inspect", &AtomicBool::new(false)).expect("run");
+        let output = run(
+            &dir,
+            &config,
+            "rules",
+            "inspect",
+            &AtomicBool::new(false),
+            "git",
+        )
+        .expect("run");
         server.join().expect("server");
         assert!(output.contains("found main"), "{output}");
         let requests = requests.lock().expect("requests");
