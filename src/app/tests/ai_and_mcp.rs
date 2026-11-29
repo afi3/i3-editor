@@ -2829,6 +2829,19 @@ fn lsp_ai_tools_return_hover_and_definition_text() {
                     {"title": "Add guard", "kind": "quickfix"},
                     {"title": "Extract function", "kind": "refactor.extract"}
                 ])),
+                Some("workspace/diagnostic") => Some(json!({
+                    "items": [{
+                        "uri": uri,
+                        "diagnostics": [{
+                            "range": {
+                                "start": {"line": 0, "character": 0},
+                                "end": {"line": 0, "character": 1}
+                            },
+                            "severity": 1,
+                            "message": "broken"
+                        }]
+                    }]
+                })),
                 Some("textDocument/references") => Some(json!([
                     {
                         "uri": uri,

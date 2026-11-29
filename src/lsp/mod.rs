@@ -150,6 +150,9 @@ pub enum Event {
         revision: u64,
         actions: Vec<CodeActionInfo>,
     },
+    WorkspaceDiagnostics {
+        reports: Vec<(PathBuf, Vec<Diagnostic>)>,
+    },
     Warning(String),
 }
 
@@ -166,6 +169,7 @@ enum ReplyKind {
     Symbols,
     WorkspaceSymbols,
     CodeActions,
+    WorkspaceDiagnostics,
 }
 
 fn timeout_for(kind: ReplyKind) -> Duration {
@@ -729,6 +733,11 @@ impl LspManager {
                             actions: parse_code_actions(message.get("result")),
                         });
                     }
+                    ReplyKind::WorkspaceDiagnostics => {
+                        events.push(Event::WorkspaceDiagnostics {
+                            reports: parse_workspace_diagnostics(message.get("result")),
+                        });
+                    }
                 }
             }
             dead |= server.dead;
@@ -851,6 +860,25 @@ impl LspManager {
 
     pub fn symbols(&mut self, document: &Document) -> Result<(), String> {
         self.document_request(document, "textDocument/documentSymbol", ReplyKind::Symbols)
+    }
+
+    pub fn workspace_diagnostics(&mut self, document: &Document) -> Result<(), String> {
+        let Some(path) = document.path.as_deref() else {
+            return Err("language server: document has no path".to_string());
+        };
+        let Some(key) = self.config_key(path) else {
+            return Err(format!(
+                "no language server configured for {}",
+                path.display()
+            ));
+        };
+        self.send_request(
+            document,
+            key,
+            json!({"previousResultIds": []}),
+            "workspace/diagnostic",
+            ReplyKind::WorkspaceDiagnostics,
+        )
     }
 
     pub fn code_actions(&mut self, document: &Document, cursor: usize) -> Result<(), String> {
@@ -1140,11 +1168,40 @@ fn position_params(document: &Document, path: &Path, cursor: usize) -> Value {
     })
 }
 
+fn parse_workspace_diagnostics(result: Option<&Value>) -> Vec<(PathBuf, Vec<Diagnostic>)> {
+    let Some(items) = result
+        .and_then(|result| result.get("items"))
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| {
+            let path = item
+                .get("uri")
+                .and_then(Value::as_str)
+                .and_then(path_from_uri)?;
+            let diagnostics = item
+                .get("diagnostics")
+                .and_then(Value::as_array)
+                .map(|items| parse_diagnostic_items(items))
+                .unwrap_or_default();
+            Some((path, diagnostics))
+        })
+        .take(500)
+        .collect()
+}
+
 fn parse_diagnostics(params: Option<&Value>) -> Option<(PathBuf, Vec<Diagnostic>)> {
     let params = params?;
     let path = path_from_uri(params.get("uri")?.as_str()?)?;
     let items = params.get("diagnostics")?.as_array()?;
-    let diagnostics = items
+    Some((path, parse_diagnostic_items(items)))
+}
+
+fn parse_diagnostic_items(items: &[Value]) -> Vec<Diagnostic> {
+    items
         .iter()
         .map(|item| {
             let range = item.get("range").and_then(|range| range.get("start"));
@@ -1175,8 +1232,7 @@ fn parse_diagnostics(params: Option<&Value>) -> Option<(PathBuf, Vec<Diagnostic>
                     .to_string(),
             }
         })
-        .collect();
-    Some((path, diagnostics))
+        .collect()
 }
 
 fn parse_completion(result: Option<&Value>) -> Vec<CompletionItem> {

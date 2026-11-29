@@ -147,6 +147,9 @@ impl App {
                 } => {
                     self.finish_native_lsp_code_actions(document, revision, &actions);
                 }
+                Event::WorkspaceDiagnostics { reports } => {
+                    self.finish_native_lsp_workspace_diagnostics(&reports);
+                }
                 Event::Warning(message) => self.notify(message),
             }
         }
@@ -253,6 +256,48 @@ impl App {
                 "no type definition found".to_string()
             }
             None => "no definition found".to_string(),
+        };
+        self.finish_native_lsp(output, false);
+    }
+
+    fn finish_native_lsp_workspace_diagnostics(
+        &mut self,
+        reports: &[(std::path::PathBuf, Vec<crate::lsp::Diagnostic>)],
+    ) {
+        let Some(wait) = self.native_lsp.as_ref() else {
+            return;
+        };
+        if wait.kind != super::LspToolKind::WorkspaceDiagnostics {
+            return;
+        }
+        let mut lines = Vec::new();
+        for (path, diagnostics) in reports {
+            for diagnostic in diagnostics {
+                lines.push(format!(
+                    "{}:{}:{} {}: {}",
+                    path.display(),
+                    diagnostic.line + 1,
+                    diagnostic.column + 1,
+                    match diagnostic.severity {
+                        crate::lsp::Severity::Error => "error",
+                        crate::lsp::Severity::Warning => "warning",
+                        crate::lsp::Severity::Info => "info",
+                    },
+                    diagnostic.message
+                ));
+                if lines.len() >= 500 {
+                    lines.push("[truncated]".to_string());
+                    break;
+                }
+            }
+            if lines.len() >= 500 {
+                break;
+            }
+        }
+        let output = if lines.is_empty() {
+            "no workspace diagnostics".to_string()
+        } else {
+            lines.join("\n")
         };
         self.finish_native_lsp(output, false);
     }

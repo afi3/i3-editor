@@ -536,12 +536,13 @@ provider, and restarts the same conversation request; the switch is session-only
 and partial streams never fall back. `native/lsp_hover`, `native/lsp_definition`, `native/lsp_declaration`,
 `native/lsp_type_definition`, `native/lsp_references`,
 `native/lsp_implementation`, `native/lsp_symbols`,
-`native/lsp_workspace_symbols`, and `native/lsp_code_actions` resolve an open
-document and queue one server
+`native/lsp_workspace_symbols`, `native/lsp_code_actions`, and
+`native/lsp_workspace_diagnostics` resolve an open document and queue one server
 request; symbols uses `textDocument/documentSymbol` without a position, while
 workspace symbols sends `workspace/symbol` through the active document's
 server; code actions sends `textDocument/codeAction` and returns titles/kinds
-without applying edits; `pump_lsp` intercepts the matching event before the UI handlers,
+without applying edits; workspace diagnostics sends `workspace/diagnostic` and
+returns path/severity lines; `pump_lsp` intercepts the matching event before the UI handlers,
 finishes the waiting AI tool, and a five-second expiry closes the call as an
 error.
 `native/memory_read` reads the workspace `MEMORY.md`; `native/memory_write`

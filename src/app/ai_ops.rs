@@ -3589,6 +3589,10 @@ impl App {
 
     fn allow_native_tool(&mut self, call: AiToolCall) {
         super::audit::decision(&self.state, &call, "allowed");
+        if call.tool == "lsp_workspace_diagnostics" {
+            self.start_native_lsp_workspace_diagnostics(&call);
+            return;
+        }
         if call.tool == "lsp_workspace_symbols" {
             self.start_native_lsp_workspace_symbols(&call);
             return;
@@ -3831,6 +3835,93 @@ impl App {
                 );
             }
         }
+    }
+
+    pub(crate) fn start_native_lsp_workspace_diagnostics(&mut self, call: &AiToolCall) {
+        self.state.ai.waiting = Some(AiWaiting {
+            id: call.id.clone(),
+            server: call.server.clone(),
+            tool: call.tool.clone(),
+            capability: call.capability.clone(),
+        });
+        let document_id = if let Some(raw_path) = call.arguments.get("path").and_then(Value::as_str)
+        {
+            let root = self.state.explorer.root.clone();
+            let path = match crate::native::resolve_path(&root, raw_path) {
+                Ok(path) => path,
+                Err(error) => {
+                    self.fail_native_lsp(call, error);
+                    return;
+                }
+            };
+            let Some(id) = self
+                .state
+                .documents
+                .values()
+                .find(|document| {
+                    !document.read_only
+                        && document
+                            .path
+                            .as_deref()
+                            .is_some_and(|open| super::same_path(open, &path))
+                })
+                .map(|document| document.id)
+            else {
+                self.fail_native_lsp(
+                    call,
+                    format!(
+                        "{} is not open in a tab; open it before requesting LSP",
+                        raw_path
+                    ),
+                );
+                return;
+            };
+            id
+        } else {
+            let Some(id) = self.state.active_document_id() else {
+                self.fail_native_lsp(
+                    call,
+                    "no active document to choose a language server".to_string(),
+                );
+                return;
+            };
+            id
+        };
+        let Some(document) = self.state.documents.get(&document_id) else {
+            self.fail_native_lsp(call, "open document disappeared".to_string());
+            return;
+        };
+        let revision = document.revision;
+        let path = document.path.clone().unwrap_or_default();
+        let Some(manager) = self.lsp.as_mut() else {
+            self.fail_native_lsp(call, "language server is unavailable".to_string());
+            return;
+        };
+        if !manager.supports(&path) {
+            self.fail_native_lsp(
+                call,
+                format!("no language server is configured for {}", path.display()),
+            );
+            return;
+        }
+        self.native_lsp = Some(super::LspToolWait {
+            document: document_id,
+            revision,
+            kind: super::LspToolKind::WorkspaceDiagnostics,
+            path,
+            started: std::time::Instant::now(),
+        });
+        if let Err(error) = manager.workspace_diagnostics(document) {
+            self.native_lsp = None;
+            self.fail_native_lsp(call, error);
+            return;
+        }
+        self.state.ai.busy = true;
+        self.state
+            .ai
+            .entries
+            .push("[lsp] workspace diagnostics".to_string());
+        self.dirty = true;
     }
 
     pub(crate) fn start_native_lsp_workspace_symbols(&mut self, call: &AiToolCall) {
@@ -4111,6 +4202,9 @@ impl App {
                 Err("workspace symbols use the dedicated tool".to_string())
             }
             super::LspToolKind::CodeActions => manager.code_actions(document, cursor),
+            super::LspToolKind::WorkspaceDiagnostics => {
+                Err("workspace diagnostics use the dedicated tool".to_string())
+            }
         };
         if let Err(error) = sent {
             self.native_lsp = None;
@@ -4131,6 +4225,7 @@ impl App {
                 super::LspToolKind::Symbols => "symbols",
                 super::LspToolKind::WorkspaceSymbols => "workspace-symbols",
                 super::LspToolKind::CodeActions => "code-actions",
+                super::LspToolKind::WorkspaceDiagnostics => "workspace-diagnostics",
             },
             raw_path,
             line,
