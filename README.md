@@ -837,8 +837,10 @@ The harness also exposes built-in tools, independent of MCP:
   severity. It reads the last published diagnostics and never waits on a server.
 - `native/lsp_hover {"path": "...", "line": 1, "column": 1}`,
   `native/lsp_definition`, `native/lsp_declaration`,
-  `native/lsp_type_definition`, `native/lsp_references`, and
-  `native/lsp_implementation` send one request for an already-open document.
+  `native/lsp_type_definition`, `native/lsp_references`,
+  `native/lsp_implementation`, and `native/lsp_symbols` send one request for an
+  already-open document. Symbols returns an indented document outline with
+  name, kind, and 1-based line/column.
   Hover returns text (or `no hover information`); definition-like tools return
   `path:line:column`; references and implementation return up to 100 locations
   with `includeDeclaration = true` for references. All are read-only and time

@@ -3550,6 +3550,10 @@ impl App {
 
     fn allow_native_tool(&mut self, call: AiToolCall) {
         super::audit::decision(&self.state, &call, "allowed");
+        if call.tool == "lsp_symbols" {
+            self.start_native_lsp_symbols(&call);
+            return;
+        }
         if call.tool == "tasks" {
             self.start_native_tasks(&call);
             return;
@@ -3785,6 +3789,83 @@ impl App {
         }
     }
 
+    pub(crate) fn start_native_lsp_symbols(&mut self, call: &AiToolCall) {
+        self.state.ai.waiting = Some(AiWaiting {
+            id: call.id.clone(),
+            server: call.server.clone(),
+            tool: call.tool.clone(),
+            capability: call.capability.clone(),
+        });
+        let Some(raw_path) = call.arguments.get("path").and_then(Value::as_str) else {
+            self.fail_native_lsp(call, "path must be a non-empty string".to_string());
+            return;
+        };
+        let root = self.state.explorer.root.clone();
+        let path = match crate::native::resolve_path(&root, raw_path) {
+            Ok(path) => path,
+            Err(error) => {
+                self.fail_native_lsp(call, error);
+                return;
+            }
+        };
+        let Some(document_id) = self
+            .state
+            .documents
+            .values()
+            .find(|document| {
+                !document.read_only
+                    && document
+                        .path
+                        .as_deref()
+                        .is_some_and(|open| super::same_path(open, &path))
+            })
+            .map(|document| document.id)
+        else {
+            self.fail_native_lsp(
+                call,
+                format!(
+                    "{} is not open in a tab; open it before requesting LSP",
+                    raw_path
+                ),
+            );
+            return;
+        };
+        let Some(document) = self.state.documents.get(&document_id) else {
+            self.fail_native_lsp(call, "open document disappeared".to_string());
+            return;
+        };
+        let revision = document.revision;
+        let Some(manager) = self.lsp.as_mut() else {
+            self.fail_native_lsp(call, "language server is unavailable".to_string());
+            return;
+        };
+        if !manager.supports(&path) {
+            self.fail_native_lsp(
+                call,
+                format!("no language server is configured for {}", raw_path),
+            );
+            return;
+        }
+        self.native_lsp = Some(super::LspToolWait {
+            document: document_id,
+            revision,
+            kind: super::LspToolKind::Symbols,
+            path: path.clone(),
+            started: std::time::Instant::now(),
+        });
+        if let Err(error) = manager.symbols(document) {
+            self.native_lsp = None;
+            self.fail_native_lsp(call, error);
+            return;
+        }
+        self.state.ai.busy = true;
+        self.state
+            .ai
+            .entries
+            .push(format!("[lsp] symbols {raw_path}"));
+        self.dirty = true;
+    }
+
     pub(crate) fn start_native_lsp(&mut self, call: &AiToolCall) {
         let kind = match call.tool.as_str() {
             "lsp_hover" => super::LspToolKind::Hover,
@@ -3885,6 +3966,7 @@ impl App {
             super::LspToolKind::Declaration => manager.declaration(document, cursor),
             super::LspToolKind::TypeDefinition => manager.type_definition(document, cursor),
             super::LspToolKind::Implementation => manager.implementation(document, cursor),
+            super::LspToolKind::Symbols => manager.symbols(document),
         };
         if let Err(error) = sent {
             self.native_lsp = None;
@@ -3902,6 +3984,7 @@ impl App {
                 super::LspToolKind::Declaration => "declaration",
                 super::LspToolKind::TypeDefinition => "type-definition",
                 super::LspToolKind::Implementation => "implementation",
+                super::LspToolKind::Symbols => "symbols",
             },
             raw_path,
             line,

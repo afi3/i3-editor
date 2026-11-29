@@ -130,6 +130,13 @@ impl App {
                 } => {
                     self.finish_native_lsp_references(document, revision, &locations);
                 }
+                Event::Symbols {
+                    document,
+                    revision,
+                    symbols,
+                } => {
+                    self.finish_native_lsp_symbols(document, revision, &symbols);
+                }
                 Event::Warning(message) => self.notify(message),
             }
         }
@@ -236,6 +243,35 @@ impl App {
                 "no type definition found".to_string()
             }
             None => "no definition found".to_string(),
+        };
+        self.finish_native_lsp(output, false);
+    }
+
+    fn finish_native_lsp_symbols(
+        &mut self,
+        document: DocumentId,
+        revision: u64,
+        symbols: &[crate::lsp::SymbolNode],
+    ) {
+        let Some(wait) = self.native_lsp.as_ref() else {
+            return;
+        };
+        if wait.kind != super::LspToolKind::Symbols
+            || wait.document != document
+            || wait.revision != revision
+        {
+            return;
+        }
+        let mut lines = Vec::new();
+        collect_symbols(symbols, 0, &mut lines);
+        if lines.len() > 500 {
+            lines.truncate(500);
+            lines.push("[truncated]".to_string());
+        }
+        let output = if lines.is_empty() {
+            "no symbols found".to_string()
+        } else {
+            lines.join("\n")
         };
         self.finish_native_lsp(output, false);
     }
@@ -714,5 +750,22 @@ fn convert_diagnostic_columns(
         }
         let text = document.line_text(diagnostic.line);
         diagnostic.column = crate::lsp::utf16_to_char(&text, diagnostic.column);
+    }
+}
+
+fn collect_symbols(symbols: &[crate::lsp::SymbolNode], depth: usize, lines: &mut Vec<String>) {
+    for symbol in symbols {
+        if lines.len() >= 500 {
+            return;
+        }
+        lines.push(format!(
+            "{}{} [{}] {}:{}",
+            "  ".repeat(depth.min(16)),
+            symbol.name,
+            symbol.kind,
+            symbol.line + 1,
+            symbol.character + 1
+        ));
+        collect_symbols(&symbol.children, depth + 1, lines);
     }
 }

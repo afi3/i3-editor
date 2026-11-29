@@ -160,6 +160,7 @@ pub(crate) enum LspToolKind {
     Declaration,
     TypeDefinition,
     Implementation,
+    Symbols,
 }
 
 pub(crate) struct LspToolWait {

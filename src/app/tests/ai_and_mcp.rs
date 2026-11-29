@@ -2798,6 +2798,22 @@ fn lsp_ai_tools_return_hover_and_definition_text() {
                         "end": {"line": 2, "character": 5}
                     }
                 }])),
+                Some("textDocument/documentSymbol") => Some(json!([{
+                    "name": "main",
+                    "kind": 12,
+                    "selectionRange": {
+                        "start": {"line": 0, "character": 3},
+                        "end": {"line": 0, "character": 7}
+                    },
+                    "children": [{
+                        "name": "inner",
+                        "kind": 13,
+                        "selectionRange": {
+                            "start": {"line": 1, "character": 2},
+                            "end": {"line": 1, "character": 7}
+                        }
+                    }]
+                }])),
                 Some("textDocument/references") => Some(json!([
                     {
                         "uri": uri,

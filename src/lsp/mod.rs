@@ -50,6 +50,15 @@ pub struct Diagnostic {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SymbolNode {
+    pub name: String,
+    pub kind: String,
+    pub line: usize,
+    pub character: usize,
+    pub children: Vec<SymbolNode>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompletionItem {
     pub label: String,
     /// Text inserted on Enter; `textEdit.newText`, `insertText`, or the label.
@@ -122,6 +131,11 @@ pub enum Event {
         revision: u64,
         locations: Vec<Location>,
     },
+    Symbols {
+        document: crate::state::DocumentId,
+        revision: u64,
+        symbols: Vec<SymbolNode>,
+    },
     Warning(String),
 }
 
@@ -135,6 +149,7 @@ enum ReplyKind {
     Declaration,
     TypeDefinition,
     Implementation,
+    Symbols,
 }
 
 fn timeout_for(kind: ReplyKind) -> Duration {
@@ -673,6 +688,16 @@ impl LspManager {
                             locations: parse_references(message.get("result")),
                         });
                     }
+                    ReplyKind::Symbols => {
+                        let Some(target) = pending.target else {
+                            continue;
+                        };
+                        events.push(Event::Symbols {
+                            document: target.document,
+                            revision: target.revision,
+                            symbols: parse_symbols(message.get("result")),
+                        });
+                    }
                 }
             }
             dead |= server.dead;
@@ -793,6 +818,10 @@ impl LspManager {
         )
     }
 
+    pub fn symbols(&mut self, document: &Document) -> Result<(), String> {
+        self.document_request(document, "textDocument/documentSymbol", ReplyKind::Symbols)
+    }
+
     fn request(
         &mut self,
         document: &Document,
@@ -801,6 +830,26 @@ impl LspManager {
         kind: ReplyKind,
     ) -> Result<(), String> {
         self.request_extra(document, cursor, method, kind, None)
+    }
+
+    fn document_request(
+        &mut self,
+        document: &Document,
+        method: &'static str,
+        kind: ReplyKind,
+    ) -> Result<(), String> {
+        let Some(path) = document.path.as_deref() else {
+            return Err("language server: document has no path".to_string());
+        };
+        let Some(key) = self.config_key(path) else {
+            return Err(format!(
+                "no language server configured for {}",
+                path.display()
+            ));
+        };
+        let path = canonical(path);
+        let params = json!({"textDocument": {"uri": uri(&path)}});
+        self.send_request(document, key, params, method, kind)
     }
 
     fn request_extra(
@@ -829,6 +878,17 @@ impl LspManager {
                 object.insert(key.clone(), value.clone());
             }
         }
+        self.send_request(document, key, params, method, kind)
+    }
+
+    fn send_request(
+        &mut self,
+        document: &Document,
+        key: String,
+        params: Value,
+        method: &'static str,
+        kind: ReplyKind,
+    ) -> Result<(), String> {
         match self.servers.get_mut(&key) {
             Some(server) if server.initialized => {
                 server
@@ -1149,6 +1209,81 @@ fn parse_definition(result: Option<&Value>) -> Option<Location> {
     match result.as_array() {
         Some(items) => items.first().and_then(parse_location),
         None => parse_location(result),
+    }
+}
+
+fn parse_symbols(result: Option<&Value>) -> Vec<SymbolNode> {
+    fn one(value: &Value, depth: usize, count: &mut usize) -> Option<SymbolNode> {
+        if *count >= 1_000 || depth > 16 {
+            return None;
+        }
+        let name = value.get("name").and_then(Value::as_str)?.to_string();
+        let kind = symbol_kind(value.get("kind").and_then(Value::as_u64).unwrap_or(0) as usize);
+        let start = value
+            .get("selectionRange")
+            .and_then(|range| range.get("start"))
+            .or_else(|| value.get("range").and_then(|range| range.get("start")))
+            .or_else(|| value.pointer("/location/range/start"))?;
+        *count += 1;
+        let children = value
+            .get("children")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| one(item, depth + 1, count))
+                    .collect()
+            })
+            .unwrap_or_default();
+        Some(SymbolNode {
+            name,
+            kind: kind.to_string(),
+            line: start.get("line").and_then(Value::as_u64).unwrap_or(0) as usize,
+            character: start.get("character").and_then(Value::as_u64).unwrap_or(0) as usize,
+            children,
+        })
+    }
+
+    let Some(items) = result.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut count = 0;
+    items
+        .iter()
+        .take(200)
+        .filter_map(|item| one(item, 0, &mut count))
+        .collect()
+}
+
+fn symbol_kind(kind: usize) -> &'static str {
+    match kind {
+        1 => "file",
+        2 => "module",
+        3 => "namespace",
+        4 => "package",
+        5 => "class",
+        6 => "method",
+        7 => "property",
+        8 => "field",
+        9 => "constructor",
+        10 => "enum",
+        11 => "interface",
+        12 => "function",
+        13 => "variable",
+        14 => "constant",
+        15 => "string",
+        16 => "number",
+        17 => "boolean",
+        18 => "array",
+        19 => "object",
+        20 => "key",
+        21 => "null",
+        22 => "enum-member",
+        23 => "struct",
+        24 => "event",
+        25 => "operator",
+        26 => "type-parameter",
+        _ => "unknown",
     }
 }
 
