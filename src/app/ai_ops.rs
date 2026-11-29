@@ -346,7 +346,8 @@ impl App {
             self.state.ai.conversation.push(json!({
                 "role": "tool",
                 "tool_call_id": waiting.id.clone(),
-                "content": content
+                "content": content,
+                "is_error": true
             }));
             self.plugin_tool_result(
                 &waiting.id,
@@ -370,7 +371,8 @@ impl App {
             self.state.ai.conversation.push(json!({
                 "role": "tool",
                 "tool_call_id": call.id.clone(),
-                "content": content
+                "content": content,
+                "is_error": true
             }));
             self.plugin_tool_result(
                 &call.id,
@@ -1127,7 +1129,8 @@ impl App {
             self.state.ai.conversation.push(json!({
                 "role": "tool",
                 "tool_call_id": pending.id,
-                "content": message
+                "content": message,
+                "is_error": true
             }));
         }
         self.background_agent = false;
@@ -2003,7 +2006,8 @@ impl App {
                 self.state.ai.conversation.push(json!({
                     "role": "tool",
                     "tool_call_id": call.id.clone(),
-                    "content": content
+                    "content": content,
+                    "is_error": true
                 }));
                 self.state
                     .ai
@@ -2040,7 +2044,8 @@ impl App {
                 self.state.ai.conversation.push(json!({
                     "role": "tool",
                     "tool_call_id": call.id,
-                    "content": format!("Unknown tool {}", call.name)
+                    "content": format!("Unknown tool {}", call.name),
+                    "is_error": true
                 }));
                 handled_results += 1;
                 continue;
@@ -2065,7 +2070,8 @@ impl App {
                 self.state.ai.conversation.push(json!({
                     "role": "tool",
                     "tool_call_id": call.id.clone(),
-                    "content": content
+                    "content": content,
+                    "is_error": true
                 }));
                 self.plugin_tool_result(&call.id, &server, &tool, true, content.chars().count());
                 handled_results += 1;
@@ -2274,7 +2280,8 @@ impl App {
             self.state.ai.conversation.push(json!({
                 "role": "tool",
                 "tool_call_id": call.id.clone(),
-                "content": content
+                "content": content,
+                "is_error": true
             }));
             self.plugin_tool_result(
                 &call.id,
@@ -2382,7 +2389,8 @@ impl App {
                 self.state.ai.conversation.push(json!({
                     "role": "tool",
                     "tool_call_id": call.id,
-                    "content": format!("Tool call failed: {error}")
+                    "content": format!("Tool call failed: {error}"),
+                    "is_error": true
                 }));
                 self.close_pending_ai_tools(
                     "Tool call was not run.",
@@ -2847,7 +2855,8 @@ impl App {
             self.state.ai.conversation.push(json!({
                 "role": "tool",
                 "tool_call_id": call.id.clone(),
-                "content": content
+                "content": content,
+                "is_error": true
             }));
             self.plugin_tool_result(
                 &call.id,
@@ -2910,11 +2919,15 @@ impl App {
             }),
         );
         self.plugin_tool_result(&waiting.id, server, tool, is_error, text.chars().count());
-        self.state.ai.conversation.push(json!({
+        let mut message = json!({
             "role": "tool",
             "tool_call_id": waiting.id,
             "content": text
-        }));
+        });
+        if is_error {
+            message["is_error"] = Value::Bool(true);
+        }
+        self.state.ai.conversation.push(message);
         self.state.ai.entries.push(format!(
             "[result] {server}/{tool}{}: {}",
             if is_error { " error" } else { "" },
@@ -3038,7 +3051,8 @@ impl App {
                     json!({
                         "role": "tool",
                         "tool_call_id": id,
-                        "content": "Tool call was interrupted before a result was recorded."
+                        "content": "Tool call was interrupted before a result was recorded.",
+                        "is_error": true
                     }),
                 );
             }

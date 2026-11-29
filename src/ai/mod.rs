@@ -243,7 +243,7 @@ pub(crate) fn request_body(
         ApiFormat::OpenAi => {
             let mut body = json!({
                 "model": config.model,
-                "messages": messages,
+                "messages": openai_messages(messages),
                 "temperature": 0.2
             });
             if !tools.is_empty() {
@@ -275,6 +275,22 @@ pub(crate) fn request_body(
             body
         }
     }
+}
+
+/// OpenAI wire messages do not accept private conversation fields such as
+/// `is_error`; strip them without touching the stored transcript.
+fn openai_messages(messages: Vec<Value>) -> Vec<Value> {
+    messages
+        .into_iter()
+        .map(|mut message| {
+            if message.get("role").and_then(Value::as_str) == Some("tool")
+                && let Some(object) = message.as_object_mut()
+            {
+                object.remove("is_error");
+            }
+            message
+        })
+        .collect()
 }
 
 fn anthropic_tools(tools: &[Value]) -> Vec<Value> {
@@ -366,11 +382,14 @@ fn anthropic_messages(messages: &[Value]) -> (String, Vec<Value>) {
                     .and_then(Value::as_str)
                     .unwrap_or_default();
                 let text = content_text(message).unwrap_or_default();
-                let block = json!({
+                let mut block = json!({
                     "type": "tool_result",
                     "tool_use_id": id,
                     "content": text
                 });
+                if message.get("is_error").and_then(Value::as_bool) == Some(true) {
+                    block["is_error"] = Value::Bool(true);
+                }
                 if let Some(last) = out.last_mut()
                     && last.get("role").and_then(Value::as_str) == Some("user")
                 {
@@ -1540,7 +1559,7 @@ mod tests {
             json!({"role": "system", "content": "rules"}),
             json!({"role": "user", "content": "fix it"}),
             json!({"role": "assistant", "content": null, "tool_calls": [{"id": "1", "type": "function", "function": {"name": "read", "arguments": "{\"path\":\"a.rs\"}"}}]}),
-            json!({"role": "tool", "tool_call_id": "1", "content": "file body"}),
+            json!({"role": "tool", "tool_call_id": "1", "content": "file body", "is_error": true}),
         ];
         let tools = vec![json!({
             "type": "function",
@@ -1561,11 +1580,26 @@ mod tests {
         assert_eq!(body["messages"][2]["role"], "user");
         assert_eq!(body["messages"][2]["content"][0]["type"], "tool_result");
         assert_eq!(body["messages"][2]["content"][0]["tool_use_id"], "1");
+        assert_eq!(body["messages"][2]["content"][0]["is_error"], true);
         assert_eq!(body["tools"][0]["input_schema"]["type"], "object");
         assert_eq!(
             messages_url("https://api.anthropic.com/v1"),
             "https://api.anthropic.com/v1/messages"
         );
+    }
+
+    #[test]
+    fn openai_request_strips_private_tool_fields() {
+        let config = AiConfig::default();
+        let messages = vec![
+            json!({"role": "user", "content": "read"}),
+            json!({"role": "assistant", "content": null, "tool_calls": [{"id": "1", "type": "function", "function": {"name": "read", "arguments": "{}"}}]}),
+            json!({"role": "tool", "tool_call_id": "1", "content": "failed", "is_error": true}),
+        ];
+        let body = request_body(&config, &messages, &[], false, ApiFormat::OpenAi);
+        assert_eq!(body["messages"][2]["role"], "tool");
+        assert!(body["messages"][2].get("is_error").is_none());
+        assert_eq!(body["messages"][2]["content"], "failed");
     }
 
     #[test]

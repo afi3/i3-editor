@@ -679,7 +679,10 @@ is unavailable; MCP servers are not sandboxed by this option.
   denied, blocked, failed, cancelled, and budget-stopped calls. A late result
   is matched by its call id, so it cannot answer a newer call to the same tool.
 - Tool results are appended to the transcript as untrusted text and returned to
-  the model. A turn stops after 8 model round trips, on cancellation, or on an
+  the model. Failed, denied, blocked, cancelled, invalid, and synthetic results
+  carry `is_error` in the stored conversation; Anthropic receives
+  `tool_result.is_error`, while the OpenAI wire request strips that private
+  field. A turn stops after 8 model round trips, on cancellation, or on an
   API/MCP error. Native edits and background agents are opt-in features; every
   write still needs confirmation or an explicit allowlist.
 - Before each request the conversation is capped by `max_context_tokens` and

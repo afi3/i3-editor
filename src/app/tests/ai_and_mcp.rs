@@ -2777,6 +2777,38 @@ fn ai_tool_output_spills_and_reads_back_by_id() {
 }
 
 #[test]
+fn failed_tool_results_mark_is_error() {
+    use crate::mcp::ToolContent;
+    use crate::state::{AiToolCall, AiWaiting};
+
+    let (mut app, dir) = fixture("x\n");
+    app.state.ai.waiting = Some(AiWaiting {
+        id: "call-error".to_string(),
+        server: "mock".to_string(),
+        tool: "echo".to_string(),
+        capability: "read-only".to_string(),
+    });
+    app.state.ai.pending.push_back(AiToolCall {
+        id: "next".to_string(),
+        server: "mock".to_string(),
+        tool: "echo".to_string(),
+        capability: "read-only".to_string(),
+        arguments: serde_json::json!({}),
+    });
+    app.finish_ai_tool(
+        "call-error",
+        "mock",
+        "echo",
+        &[ToolContent::Text("failed".to_string())],
+        true,
+    );
+    let message = app.state.ai.conversation.last().expect("tool message");
+    assert_eq!(message["is_error"], true);
+    assert_eq!(message["content"], "failed");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn repairing_dangling_calls_inserts_results_after_each_assistant_message() {
     let mut conversation = vec![
         serde_json::json!({"role": "assistant", "content": null, "tool_calls": [

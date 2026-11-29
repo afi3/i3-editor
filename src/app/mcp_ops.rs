@@ -442,7 +442,8 @@ impl App {
             self.state.ai.conversation.push(serde_json::json!({
                 "role": "tool",
                 "tool_call_id": waiting.id.clone(),
-                "content": content
+                "content": content,
+                "is_error": true
             }));
             self.plugin_tool_result(
                 &waiting.id,
@@ -477,7 +478,8 @@ impl App {
                 self.state.ai.conversation.push(serde_json::json!({
                     "role": "tool",
                     "tool_call_id": call.id.clone(),
-                    "content": content
+                    "content": content,
+                    "is_error": true
                 }));
                 self.plugin_tool_result(
                     &call.id,
