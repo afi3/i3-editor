@@ -11,6 +11,8 @@ pub const RULE_FILES: [&str; 2] = ["AGENTS.md", "CLAUDE.md"];
 pub const MEMORY_FILE: &str = "MEMORY.md";
 pub const SYSTEM_FILE: &str = "SYSTEM.md";
 pub const APPEND_FILE: &str = "APPEND_SYSTEM.md";
+pub const MAX_NESTED_FILES: usize = 8;
+pub const MAX_NESTED_BYTES: usize = 32 << 10;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WorkspaceRules {
@@ -82,6 +84,74 @@ fn first_in(dirs: &[PathBuf], names: &[&str]) -> WorkspaceRules {
         }
     }
     WorkspaceRules::default()
+}
+
+/// `AGENTS.md`/`CLAUDE.md` from the directories between the workspace root and
+/// the active file, ordered shallow to deep. The root file itself is handled by
+/// `load`; this returns only nested directories.
+pub fn load_nested(root: &Path, active: &Path) -> Vec<WorkspaceRules> {
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let active = if active.is_dir() {
+        active.to_path_buf()
+    } else {
+        active
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| active.to_path_buf())
+    };
+    let active = active.canonicalize().unwrap_or(active);
+    if active == root || !active.starts_with(&root) {
+        return Vec::new();
+    }
+    let mut dirs = Vec::new();
+    let mut cursor = Some(active.as_path());
+    while let Some(dir) = cursor {
+        if dir == root {
+            break;
+        }
+        if !dir.starts_with(&root) {
+            break;
+        }
+        dirs.push(dir.to_path_buf());
+        cursor = dir.parent();
+    }
+    dirs.reverse();
+    let mut out = Vec::new();
+    let mut total = 0usize;
+    for dir in dirs {
+        let mut found = None;
+        for name in RULE_FILES {
+            let path = dir.join(name);
+            if std::fs::metadata(&path)
+                .map(|metadata| metadata.is_file())
+                .unwrap_or(false)
+            {
+                found = Some(read(&path));
+                break;
+            }
+        }
+        let Some(mut rules) = found else {
+            continue;
+        };
+        let remaining = MAX_NESTED_BYTES.saturating_sub(total);
+        if remaining == 0 {
+            break;
+        }
+        if rules.text.len() > remaining {
+            let mut bytes = rules.text.as_bytes()[..remaining].to_vec();
+            while std::str::from_utf8(&bytes).is_err() {
+                bytes.pop();
+            }
+            rules.text = String::from_utf8(bytes).unwrap_or_default();
+            rules.truncated = true;
+        }
+        total = total.saturating_add(rules.text.len());
+        out.push(rules);
+        if out.len() >= MAX_NESTED_FILES {
+            break;
+        }
+    }
+    out
 }
 
 fn read(path: &Path) -> WorkspaceRules {
@@ -184,6 +254,41 @@ mod tests {
         assert_eq!(append.text, "extra rules");
         assert!(system.source.expect("source").ends_with("SYSTEM.md"));
         assert!(append.source.expect("source").ends_with("APPEND_SYSTEM.md"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn nested_rules_follow_the_active_directory() {
+        let dir = temp_dir("nested");
+        let deep = dir.join("src").join("api");
+        std::fs::create_dir_all(&deep).expect("deep");
+        std::fs::write(dir.join("src").join("AGENTS.md"), "src rules\n").expect("src");
+        std::fs::write(deep.join("AGENTS.md"), "api rules\n").expect("api");
+        std::fs::write(dir.join("AGENTS.md"), "root rules\n").expect("root");
+        let active = deep.join("mod.rs");
+        std::fs::write(&active, "fn main() {}\n").expect("active");
+        let nested = load_nested(&dir, &active);
+        assert_eq!(nested.len(), 2);
+        assert_eq!(nested[0].text, "src rules");
+        assert_eq!(nested[1].text, "api rules");
+        assert!(
+            nested[0]
+                .source
+                .as_ref()
+                .expect("src")
+                .ends_with("src/AGENTS.md")
+        );
+        assert!(
+            nested[1]
+                .source
+                .as_ref()
+                .expect("api")
+                .ends_with("api/AGENTS.md")
+        );
+        assert!(
+            load_nested(&dir, &dir.join("root.rs")).is_empty(),
+            "the root instructions are handled by load"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 

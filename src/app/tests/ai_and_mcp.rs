@@ -2541,6 +2541,51 @@ fn switching_workspaces_resets_the_ai_state() {
 }
 
 #[test]
+fn nested_rules_follow_the_active_file_directory() {
+    let (mut app, dir) = fixture("x\n");
+    let src = dir.join("src");
+    std::fs::create_dir_all(&src).expect("src");
+    std::fs::write(src.join("AGENTS.md"), "Use the src conventions.\n").expect("rules");
+    std::fs::write(src.join("a.rs"), "fn main() {}\n").expect("file");
+    set_document_path(&mut app, "src/a.rs");
+    let messages = app.ai_request_messages();
+    let context = messages
+        .iter()
+        .filter_map(|message| message["content"].as_str())
+        .find(|text| text.contains("<directory_rules"))
+        .expect("context");
+    assert!(
+        context.contains("<directory_rules source=\"src/AGENTS.md\">"),
+        "{context}"
+    );
+    assert!(context.contains("Use the src conventions."), "{context}");
+
+    app.dispatch(Command::AiRules).expect("rules overlay");
+    let view = app.state.rules_view.as_ref().expect("rules view");
+    assert!(
+        view.lines
+            .iter()
+            .any(|line| line.contains("directory rules (src/AGENTS.md)")),
+        "{:?}",
+        view.lines
+    );
+    assert!(
+        view.lines
+            .iter()
+            .any(|line| line == "Use the src conventions.")
+    );
+
+    set_document_path(&mut app, "../note.txt");
+    let messages = app.ai_request_messages();
+    assert!(!messages.iter().any(|message| {
+        message["content"]
+            .as_str()
+            .is_some_and(|text| text.contains("directory_rules"))
+    }));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn branch_summary_is_appended_to_the_forked_conversation() {
     let (mut app, dir) = fixture("x\n");
     let messages = vec![serde_json::json!({

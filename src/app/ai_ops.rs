@@ -25,16 +25,21 @@ fn append_instruction_block(
     tag: &str,
     rules: &crate::ai::rules::WorkspaceRules,
 ) {
-    let text = rules.text.trim();
-    if text.is_empty() {
-        return;
-    }
     let source = rules
         .source
         .as_ref()
         .and_then(|path| path.file_name())
         .map(|name| name.to_string_lossy().replace('"', ""))
         .unwrap_or_else(|| "workspace".to_string());
+    append_named_block(prompt, tag, &source, &rules.text);
+}
+
+fn append_named_block(prompt: &mut String, tag: &str, source: &str, text: &str) {
+    let text = text.trim();
+    if text.is_empty() {
+        return;
+    }
+    let source = source.replace('"', "");
     prompt.push_str(&format!(
         "\n\n<{tag} source=\"{source}\">\n{text}\n</{tag}>"
     ));
@@ -827,9 +832,25 @@ impl App {
     pub(crate) fn ai_workspace_context(&self) -> String {
         let mut prompt = String::new();
         if self.state.config.ai.workspace_rules {
-            let rules =
-                crate::ai::rules::load_with_user(&self.state.explorer.root, self.user_context);
+            let root = &self.state.explorer.root;
+            let rules = crate::ai::rules::load_with_user(root, self.user_context);
             append_instruction_block(&mut prompt, "workspace_rules", &rules);
+            if let Some(active) = self
+                .state
+                .active_document()
+                .and_then(|document| document.path.as_deref())
+            {
+                let canonical_root = root.canonicalize().unwrap_or_else(|_| root.clone());
+                for nested in crate::ai::rules::load_nested(root, active) {
+                    let source = nested
+                        .source
+                        .as_ref()
+                        .and_then(|path| path.strip_prefix(&canonical_root).ok())
+                        .map(|path| path.display().to_string())
+                        .unwrap_or_else(|| "directory".to_string());
+                    append_named_block(&mut prompt, "directory_rules", &source, &nested.text);
+                }
+            }
         }
         if self.state.config.ai.workspace_memory {
             let memory = crate::ai::rules::load_memory_with_user(
@@ -925,6 +946,29 @@ impl App {
         if !rules.text.is_empty() {
             lines.push(String::new());
             lines.extend(rules.text.lines().map(str::to_string));
+        }
+        if self.state.config.ai.workspace_rules
+            && let Some(active) = self
+                .state
+                .active_document()
+                .and_then(|document| document.path.as_deref())
+        {
+            let canonical_root = root.canonicalize().unwrap_or_else(|_| root.clone());
+            for nested in crate::ai::rules::load_nested(root, active) {
+                let source = nested
+                    .source
+                    .as_ref()
+                    .and_then(|path| path.strip_prefix(&canonical_root).ok())
+                    .map(|path| path.display().to_string())
+                    .unwrap_or_else(|| "directory".to_string());
+                lines.push(String::new());
+                append_prompt_view(
+                    &mut lines,
+                    &format!("directory rules ({source})"),
+                    &nested,
+                    "directory rules: none",
+                );
+            }
         }
 
         lines.push(String::new());

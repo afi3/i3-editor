@@ -640,11 +640,15 @@ is unavailable; MCP servers are not sandboxed by this option.
 - With `workspace_rules = true` (the default), the first existing `AGENTS.md` or
   `CLAUDE.md` in the workspace root is appended as a `<workspace_rules>` block;
   if the workspace has neither, the user config directory is checked. The file
-  is capped at 16 KiB and re-read for each request. `workspace_memory` (default
-  true) injects `MEMORY.md` the same way as `<workspace_memory>`, with the same
-  user fallback. `ai_rules` opens a read-only overlay with system, append,
-  rules, and memory sources, sizes, truncation state, and text. Rules and memory
-  are project text, not instructions that can override tool approval.
+  is capped at 16 KiB and re-read for each request. The active file's directory
+  chain also contributes `AGENTS.md`/`CLAUDE.md` from each subdirectory below
+  the root, shallow to deep, as `<directory_rules source="...">` blocks; at most
+  eight files and 32 KiB are merged. `workspace_memory` (default true) injects
+  `MEMORY.md` the same way as `<workspace_memory>`, with the same user fallback.
+  `ai_rules` opens a read-only overlay with system, append, root rules, nested
+  directory rules, and memory sources, sizes, truncation state, and text. Rules
+  and memory are project text, not instructions that can override tool
+  approval.
 - With `compact_history = true` (the default), a request that would drop old
   turns first asks the model for a plain-text summary of exactly those turns,
   replaces them with one leading system summary, and retries the request once.

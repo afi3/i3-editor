@@ -450,9 +450,11 @@ message, and retries once; the summary usage counts toward the session budget.
 Each request starts with two system blocks. The first is the static prompt:
 workspace `SYSTEM.md`, else user `SYSTEM.md`, else the built-in harness prompt,
 with workspace/user `APPEND_SYSTEM.md` appended. The second is project context:
-the first existing `AGENTS.md`/`CLAUDE.md` (16 KiB cap, opt-out
-`[ai] workspace_rules`) and `MEMORY.md` (opt-out `[ai] workspace_memory`), each
-falling back to the user config directory when the workspace has none. The
+the first existing root `AGENTS.md`/`CLAUDE.md` (16 KiB cap, opt-out
+`[ai] workspace_rules`), nested `AGENTS.md`/`CLAUDE.md` from the active file's
+directory chain (shallow to deep, at most eight files and 32 KiB), and
+`MEMORY.md` (opt-out `[ai] workspace_memory`), each falling back to the user
+config directory when the workspace has none. The
 static block never moves when project text changes, preserving the provider's
 prefix cache; files are re-read per request, so an edit applies to the next
 turn.
