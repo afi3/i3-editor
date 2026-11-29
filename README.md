@@ -649,6 +649,10 @@ is unavailable; MCP servers are not sandboxed by this option.
   directory rules, and memory sources, sizes, truncation state, and text. Rules
   and memory are project text, not instructions that can override tool
   approval.
+- `ai_plan` toggles session-only read-only planning mode. The static prompt
+  gains a `<plan_mode>` block asking for a concrete plan, tool definitions omit
+  every non-read-only native, plugin, and MCP tool, and a stray mutating call is
+  blocked before approval. `ai_rules` reports the current mode.
 - With `compact_history = true` (the default), a request that would drop old
   turns first asks the model for a plain-text summary of exactly those turns,
   replaces them with one leading system summary, and retries the request once.

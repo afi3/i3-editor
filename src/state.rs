@@ -336,6 +336,8 @@ pub struct AiPanel {
     pub checkpoint: Option<AiCheckpoint>,
     /// Keys shown by the remembered-approval picker, in candidate order.
     pub approval_picks: Vec<String>,
+    /// Restrict tools to read-only operations and ask for a plan.
+    pub plan_mode: bool,
     /// Actual provider prompt tokens from the latest reply.
     pub last_prompt_tokens: u64,
     pub rounds: usize,
@@ -367,6 +369,7 @@ impl Default for AiPanel {
             tool_preview: std::collections::BTreeMap::new(),
             checkpoint: None,
             approval_picks: Vec::new(),
+            plan_mode: false,
             last_prompt_tokens: 0,
             rounds: 0,
             queued_question: None,

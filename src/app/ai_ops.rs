@@ -59,6 +59,21 @@ impl App {
         self.dirty = true;
     }
 
+    pub(crate) fn toggle_ai_plan(&mut self) {
+        if self.ai_turn_active() {
+            self.notify("finish or cancel the active AI turn first");
+            return;
+        }
+        self.state.ai.plan_mode = !self.state.ai.plan_mode;
+        let state = if self.state.ai.plan_mode { "on" } else { "off" };
+        self.state
+            .ai
+            .entries
+            .push(format!("[plan] read-only planning mode {state}"));
+        self.notify(format!("read-only planning mode {state}"));
+        self.dirty = true;
+    }
+
     pub(crate) fn toggle_ai_panel(&mut self) {
         if self.state.ai.visible {
             self.state.ai.visible = false;
@@ -946,6 +961,11 @@ impl App {
             prompt.push_str("\n\n");
             prompt.push_str(&append.text);
         }
+        if self.state.ai.plan_mode {
+            prompt.push_str(
+                "\n\n<plan_mode>\nRead-only planning mode is active. Inspect the workspace and produce a concrete implementation plan. Do not modify files, git state, or workspace memory; mutating tools are unavailable.\n</plan_mode>",
+            );
+        }
         prompt
     }
 
@@ -1066,6 +1086,11 @@ impl App {
             lines.push(String::new());
             lines.extend(memory.text.lines().map(str::to_string));
         }
+        lines.push(String::new());
+        lines.push(format!(
+            "plan mode: {}",
+            if self.state.ai.plan_mode { "on" } else { "off" }
+        ));
         self.state.help = None;
         self.state.trace_view = None;
         self.state.completions = None;
@@ -1839,6 +1864,7 @@ impl App {
     pub(crate) fn ai_tool_definitions(&mut self) -> Vec<Value> {
         let mut tools = Vec::new();
         let mut map = std::collections::BTreeMap::new();
+        let plan_mode = self.state.ai.plan_mode;
         if let Some(mcp) = self.mcp.as_ref() {
             for server in mcp.names() {
                 if let Some(server_tools) = mcp.tools(server) {
@@ -1846,6 +1872,7 @@ impl App {
                         server,
                         server_tools,
                         &self.state.config.ai,
+                        plan_mode,
                         &mut map,
                         &mut tools,
                     );
@@ -1853,7 +1880,9 @@ impl App {
             }
         }
         for (name, schema) in crate::native::tools() {
-            if !tool_allowed(&self.state.config.ai, crate::native::SERVER, name) {
+            if !tool_allowed(&self.state.config.ai, crate::native::SERVER, name)
+                || (plan_mode && crate::native::capability(name) != "read-only")
+            {
                 continue;
             }
             let api = format!("{}__{name}", crate::native::SERVER);
@@ -1872,7 +1901,9 @@ impl App {
         }
         if let Some(plugins) = self.plugins.as_ref() {
             for (name, description, schema) in plugins.tool_definitions() {
-                if !tool_allowed(&self.state.config.ai, crate::plugins::SERVER, &name) {
+                if !tool_allowed(&self.state.config.ai, crate::plugins::SERVER, &name)
+                    || (plan_mode && plugins.tool_capability(&name) != Some("read-only"))
+                {
                     continue;
                 }
                 let api = format!("{}__{name}", crate::plugins::SERVER);
@@ -1891,7 +1922,8 @@ impl App {
             }
         }
         let verify_names: Vec<String> = self.state.config.ai.verify.keys().cloned().collect();
-        if !verify_names.is_empty()
+        if !plan_mode
+            && !verify_names.is_empty()
             && tool_allowed(&self.state.config.ai, crate::native::SERVER, "verify")
         {
             let api = format!("{}__verify", crate::native::SERVER);
@@ -2746,7 +2778,7 @@ impl App {
         }
     }
 
-    fn allow_ai_tool(&mut self) {
+    pub(crate) fn allow_ai_tool(&mut self) {
         let Some(call) = self.state.ai.pending.front().cloned() else {
             return;
         };
@@ -2758,6 +2790,32 @@ impl App {
                 .push("[blocked] tool call(s) by tool policy".to_string());
             if self.background_agent {
                 self.stop_background_with_error("background agent tool policy blocked the request");
+            } else {
+                self.state.ai.busy = false;
+            }
+            self.save_ai_history();
+            return;
+        }
+        if self.state.ai.plan_mode && call.capability != "read-only" {
+            let content = format!(
+                "Tool call blocked by plan mode: {}/{} is {}.",
+                call.server, call.tool, call.capability
+            );
+            super::audit::blocked(
+                &self.state,
+                &call.id,
+                &call.server,
+                &call.tool,
+                &call.arguments,
+                "plan mode",
+            );
+            self.close_pending_ai_tools(&content, "plan mode");
+            self.state.ai.entries.push(format!(
+                "[blocked] {}/{} by plan mode",
+                call.server, call.tool
+            ));
+            if self.background_agent {
+                self.stop_background_with_error("background agent tool call blocked by plan mode");
             } else {
                 self.state.ai.busy = false;
             }
@@ -3849,11 +3907,14 @@ fn add_tool_definitions(
     server: &str,
     server_tools: &[crate::mcp::Tool],
     config: &crate::config::AiConfig,
+    read_only_only: bool,
     map: &mut std::collections::BTreeMap<String, (String, String)>,
     tools: &mut Vec<Value>,
 ) {
     for tool in server_tools {
-        if !tool_allowed(config, server, &tool.name) {
+        if !tool_allowed(config, server, &tool.name)
+            || (read_only_only && tool.capability() != "read-only")
+        {
             continue;
         }
         let api = format!("{server}__{}", tool.name);

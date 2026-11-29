@@ -1,4 +1,6 @@
 use super::*;
+use crate::state::AiToolCall;
+use serde_json::{Value, json};
 
 #[test]
 fn the_provider_picker_selects_and_persists_a_provider() {
@@ -2733,6 +2735,52 @@ fn workspace_skills_are_listed_in_the_dynamic_context() {
         "content": "hi",
     }));
     assert_eq!(app.ai_request_messages()[1]["role"], "system");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn plan_mode_offers_read_only_tools_and_blocks_writes() {
+    let (mut app, dir) = fixture("x\n");
+    let target = dir.join("target.txt");
+    std::fs::write(&target, "old").expect("target");
+    app.state.ai.plan_mode = true;
+    let tools = app.ai_tool_definitions();
+    let names: Vec<&str> = tools
+        .iter()
+        .filter_map(|tool| tool.get("function"))
+        .filter_map(|function| function.get("name"))
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(names.contains(&"native__read_file"), "{names:?}");
+    assert!(!names.contains(&"native__write_file"), "{names:?}");
+    assert!(!names.contains(&"native__edit_file"), "{names:?}");
+    assert!(
+        app.ai_static_system_prompt().contains("<plan_mode>"),
+        "the prompt must announce planning mode"
+    );
+
+    app.state.ai.pending.push_back(AiToolCall {
+        id: "plan-call".to_string(),
+        server: crate::native::SERVER.to_string(),
+        tool: "write_file".to_string(),
+        capability: "destructive".to_string(),
+        arguments: json!({"path": "target.txt", "content": "new"}),
+    });
+    app.allow_ai_tool();
+    assert_eq!(std::fs::read_to_string(&target).expect("target"), "old");
+    let result = app.state.ai.conversation.last().expect("tool result");
+    assert_eq!(result["role"], "tool");
+    assert_eq!(result["is_error"], true);
+    assert!(
+        result["content"]
+            .as_str()
+            .is_some_and(|text| text.contains("plan mode")),
+        "{result}"
+    );
+
+    app.state.ai.plan_mode = false;
+    app.dispatch(Command::AiPlan).expect("toggle plan");
+    assert!(app.state.ai.plan_mode);
     std::fs::remove_dir_all(&dir).ok();
 }
 

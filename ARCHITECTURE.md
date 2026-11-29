@@ -462,7 +462,9 @@ directory chain (shallow to deep, at most eight files and 32 KiB), and
 config directory when the workspace has none. The
 static block never moves when project text changes, preserving the provider's
 prefix cache; files are re-read per request, so an edit applies to the next
-turn.
+turn. Session-only `ai_plan` appends a `<plan_mode>` block, filters tool
+definitions to `read-only`, and `allow_ai_tool` rejects any non-read-only call
+before it can prompt or run.
 Tool definitions are filtered by the `[ai]` allow/deny policy, and tool
 annotations drive the read-only/write/destructive label in the confirmation.
 `ai::approval` maps capabilities to read/write/exec tiers; `[ai] approval_mode`
