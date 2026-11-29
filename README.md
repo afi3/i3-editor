@@ -942,7 +942,10 @@ unavailable server or timeout does not block the turn.
   lists archived logs and restores the selected one; the current log is archived
   first, so restoring is reversible. `ai_new_context` archives the current
   conversation and then clears it, leaving the archive available for
-  `ai_restore_session`. `ai_compact_session`
+  `ai_restore_session`. `ai_import_session` imports a JSONL session from a
+  path inside the workspace; its active branch replaces the conversation after
+  the current session is archived. Imports are capped at 8 MiB, 2000 messages,
+  and 1 MB of message text. `ai_compact_session`
   archives the current log to `session-<timestamp>.jsonl.archive`, rewrites the
   active session as one snapshot, and keeps the conversation; `ai_cleanup`
   removes archives older than 30 days. If messages are

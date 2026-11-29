@@ -565,7 +565,10 @@ that preserves the current messages, and leaves branch history in the archive;
 `ai_restore_session` lists those archives and swaps the selected one back in
 after archiving the current log, so the restore itself is reversible.
 `ai_new_context` rotates the current log first, then clears the active snapshot
-and history, leaving the archived branch available for restore. Cleanup
+and history, leaving the archived branch available for restore.
+`ai_import_session` reads a workspace JSONL file with the same header/entry
+format, caps it at 8 MiB, 2000 messages, and 1 MB of message text, archives the
+current conversation, then rebuilds the active branch from the imported file. Cleanup
 removes `.jsonl.archive` files after 30 days. `ai_label`
 appends a label entry targeting the last non-label entry; the latest label wins
 and empty text clears it. When the selected entry leaves messages behind, one non-streaming summary request over

@@ -145,6 +145,33 @@ pub(crate) fn archives_in(dir: &Path) -> Vec<ArchiveEntry> {
     archives
 }
 
+/// Read the active branch of an external JSONL session for import.
+pub fn import_messages(path: &Path) -> Result<Vec<Value>, String> {
+    let metadata = fs::metadata(path).map_err(|error| format!("session read: {error}"))?;
+    if metadata.len() > 8 << 20 {
+        return Err("session file is larger than 8 MiB".to_string());
+    }
+    let entries = read_entries(path)?;
+    let Some(leaf) = entries.last().map(|entry| entry.id.clone()) else {
+        return Err("session has no entries".to_string());
+    };
+    let messages = replay(&path_entries(&entries, &leaf));
+    if messages.is_empty() {
+        return Err("session has no messages".to_string());
+    }
+    if messages.len() > 2_000 {
+        return Err("session has more than 2000 messages".to_string());
+    }
+    let chars: usize = messages
+        .iter()
+        .map(|message| message.to_string().chars().count())
+        .sum();
+    if chars > 1_000_000 {
+        return Err("session messages exceed 1 MB of text".to_string());
+    }
+    Ok(messages)
+}
+
 pub fn remove(root: &Path) {
     if let Some(path) = session_path(root) {
         remove_at(&path);

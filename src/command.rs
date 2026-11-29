@@ -102,6 +102,7 @@ pub enum Command {
     AiContextFiles,
     AiBranches,
     AiRestoreSession,
+    AiImportSession,
     AiNote,
     AiLabel,
     AiCheckpoint,
@@ -349,6 +350,10 @@ impl Command {
             }
             Command::AiBranches => ("ai_branches", "Fork the AI conversation from an entry"),
             Command::AiRestoreSession => ("ai_restore_session", "Restore an archived AI session"),
+            Command::AiImportSession => (
+                "ai_import_session",
+                "Import a JSONL AI session from the workspace",
+            ),
             Command::AiNote => ("ai_note", "Add a workspace memory note"),
             Command::AiLabel => ("ai_label", "Label the current conversation entry"),
             Command::AiCheckpoint => ("ai_checkpoint", "Mark a conversation checkpoint"),
@@ -429,6 +434,7 @@ impl Command {
             | Command::AiContextFiles
             | Command::AiBranches
             | Command::AiRestoreSession
+            | Command::AiImportSession
             | Command::AiNote
             | Command::AiLabel
             | Command::AiCheckpoint
@@ -706,6 +712,7 @@ impl Command {
             Command::AiContextFiles,
             Command::AiBranches,
             Command::AiRestoreSession,
+            Command::AiImportSession,
             Command::AiNote,
             Command::AiLabel,
             Command::AiCheckpoint,
@@ -899,6 +906,7 @@ mod tests {
             Command::AiContextFiles,
             Command::AiBranches,
             Command::AiRestoreSession,
+            Command::AiImportSession,
             Command::AiNote,
             Command::AiLabel,
             Command::AiCheckpoint,

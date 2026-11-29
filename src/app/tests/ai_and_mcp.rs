@@ -2938,6 +2938,40 @@ fn plugin_argument_rewrites_apply_before_approval_and_storage() {
 }
 
 #[test]
+fn session_import_replaces_the_conversation() {
+    let (mut app, dir) = fixture("x\n");
+    std::fs::write(
+        dir.join("import.jsonl"),
+        concat!(
+            "{\"type\":\"session\",\"version\":1,\"id\":\"s\",\"timestamp\":1,\"cwd\":\".\"}\n",
+            "{\"type\":\"message\",\"id\":\"00000001\",\"parentId\":null,\"message\":{\"role\":\"user\",\"content\":\"hello\"}}\n",
+            "{\"type\":\"message\",\"id\":\"00000002\",\"parentId\":\"00000001\",\"message\":{\"role\":\"assistant\",\"content\":\"world\"}}\n"
+        ),
+    )
+    .expect("session");
+    app.dispatch(Command::AiImportSession)
+        .expect("import prompt");
+    let InputMode::Prompt(prompt) = &mut app.state.mode else {
+        panic!("import prompt missing")
+    };
+    prompt.set_input("import.jsonl");
+    app.submit_prompt().expect("import");
+    assert_eq!(app.state.ai.conversation.len(), 2);
+    assert_eq!(app.state.ai.conversation[0]["content"], "hello");
+    assert_eq!(app.state.ai.conversation[1]["content"], "world");
+    assert!(
+        app.state
+            .ai
+            .entries
+            .iter()
+            .any(|line| line.contains("imported import.jsonl")),
+        "{:?}",
+        app.state.ai.entries
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn new_context_clears_the_conversation_and_reports_it() {
     let (mut app, dir) = fixture("x\n");
     app.state.ai.conversation = vec![

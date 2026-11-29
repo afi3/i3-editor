@@ -683,6 +683,56 @@ impl App {
         self.dirty = true;
     }
 
+    pub(crate) fn open_ai_import(&mut self) {
+        self.state.mode = InputMode::Prompt(PromptState::new(PromptKind::AiImport));
+        self.dirty = true;
+    }
+
+    pub(crate) fn submit_ai_import(&mut self, prompt: PromptState) {
+        let raw = prompt.fields.first().cloned().unwrap_or_default();
+        if raw.trim().is_empty() {
+            self.notify("session path is empty");
+            return;
+        }
+        let root = self.state.explorer.root.clone();
+        let path = match crate::native::resolve_path(&root, raw.trim()) {
+            Ok(path) => path,
+            Err(error) => {
+                self.notify(error);
+                return;
+            }
+        };
+        let messages = match crate::ai::session::import_messages(&path) {
+            Ok(messages) => messages,
+            Err(error) => {
+                self.notify(format!("AI session not imported: {error}"));
+                return;
+            }
+        };
+        if self.ai_turn_active() {
+            self.notify("finish or cancel the active AI turn first");
+            return;
+        }
+        self.new_ai_context();
+        self.state.ai.conversation = messages;
+        Self::repair_dangling_tool_calls(&mut self.state.ai.conversation);
+        self.state.ai.pending.clear();
+        self.state.ai.waiting = None;
+        self.state.ai.checkpoint = None;
+        self.ai_session_appended = 0;
+        self.state.ai.rounds = 0;
+        self.state.ai.last_prompt_tokens = 0;
+        self.state.ai.busy = false;
+        self.state.mode = InputMode::Normal;
+        self.state
+            .ai
+            .entries
+            .push(format!("[session] imported {}", raw.trim()));
+        self.save_ai_history();
+        self.notify("AI session imported");
+        self.dirty = true;
+    }
+
     pub(crate) fn open_ai_note(&mut self) {
         self.state.mode = InputMode::Prompt(PromptState::new(PromptKind::AiNote));
         self.dirty = true;
