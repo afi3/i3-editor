@@ -285,10 +285,36 @@ fn openai_messages(messages: Vec<Value>) -> Vec<Value> {
     messages
         .into_iter()
         .map(|mut message| {
-            if message.get("role").and_then(Value::as_str) == Some("tool")
-                && let Some(object) = message.as_object_mut()
-            {
-                object.remove("is_error");
+            if message.get("role").and_then(Value::as_str) == Some("tool") {
+                if let Some(parts) = message.get("content").and_then(Value::as_array).cloned() {
+                    let mut text = String::new();
+                    for part in parts {
+                        match part.get("type").and_then(Value::as_str) {
+                            Some("text") => {
+                                if let Some(piece) = part.get("text").and_then(Value::as_str) {
+                                    text.push_str(piece);
+                                }
+                            }
+                            Some("image") => {
+                                let mime = part
+                                    .get("mimeType")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("image");
+                                let bytes = part
+                                    .get("data")
+                                    .and_then(Value::as_str)
+                                    .map(str::len)
+                                    .unwrap_or(0);
+                                text.push_str(&format!("[image {mime}; {bytes} base64 bytes]"));
+                            }
+                            _ => {}
+                        }
+                    }
+                    message["content"] = Value::String(text);
+                }
+                if let Some(object) = message.as_object_mut() {
+                    object.remove("is_error");
+                }
             }
             message
         })
@@ -384,10 +410,46 @@ fn anthropic_messages(messages: &[Value]) -> (String, Vec<Value>) {
                     .and_then(Value::as_str)
                     .unwrap_or_default();
                 let text = content_text(message).unwrap_or_default();
+                let content = match message.get("content").and_then(Value::as_array) {
+                    Some(parts) => {
+                        let mut blocks = Vec::new();
+                        for part in parts {
+                            match part.get("type").and_then(Value::as_str) {
+                                Some("text") => {
+                                    if let Some(text) = part.get("text").and_then(Value::as_str) {
+                                        blocks.push(json!({"type": "text", "text": text}));
+                                    }
+                                }
+                                Some("image") => {
+                                    if let (Some(mime), Some(data)) = (
+                                        part.get("mimeType").and_then(Value::as_str),
+                                        part.get("data").and_then(Value::as_str),
+                                    ) {
+                                        blocks.push(json!({
+                                            "type": "image",
+                                            "source": {
+                                                "type": "base64",
+                                                "media_type": mime,
+                                                "data": data
+                                            }
+                                        }));
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        if blocks.is_empty() {
+                            Value::String(text)
+                        } else {
+                            Value::Array(blocks)
+                        }
+                    }
+                    None => Value::String(text),
+                };
                 let mut block = json!({
                     "type": "tool_result",
                     "tool_use_id": id,
-                    "content": text
+                    "content": content
                 });
                 if message.get("is_error").and_then(Value::as_bool) == Some(true) {
                     block["is_error"] = Value::Bool(true);
@@ -969,6 +1031,24 @@ pub(crate) fn compaction_messages(dropped: &[Value], max_chars: usize) -> Vec<Va
             let mut lines = vec![format!("[{role}]")];
             if let Some(content) = message.get("content").and_then(Value::as_str) {
                 lines.push(content.to_string());
+            } else if let Some(parts) = message.get("content").and_then(Value::as_array) {
+                for part in parts {
+                    match part.get("type").and_then(Value::as_str) {
+                        Some("text") => {
+                            if let Some(text) = part.get("text").and_then(Value::as_str) {
+                                lines.push(text.to_string());
+                            }
+                        }
+                        Some("image") => {
+                            let mime = part
+                                .get("mimeType")
+                                .and_then(Value::as_str)
+                                .unwrap_or("image");
+                            lines.push(format!("[image {mime}]"));
+                        }
+                        _ => {}
+                    }
+                }
             }
             lines.extend(
                 message
@@ -1043,6 +1123,13 @@ fn trim_large_contents(messages: &mut [Value], budget: usize, max_tool_chars: us
         if let Some(content) = message.get("content").and_then(Value::as_str) {
             let trimmed = truncate_text(content, per_message);
             message["content"] = Value::String(trimmed);
+        }
+        if let Some(parts) = message.get_mut("content").and_then(Value::as_array_mut) {
+            for part in parts {
+                if part.get("type").and_then(Value::as_str) == Some("image") {
+                    *part = json!({"type": "text", "text": "[image omitted to fit context]"});
+                }
+            }
         }
         // A tool call carries its payload in `function.arguments`, not in
         // `content`; a `write_file` body would otherwise ride along at full
@@ -1561,7 +1648,10 @@ mod tests {
             json!({"role": "system", "content": "rules"}),
             json!({"role": "user", "content": "fix it"}),
             json!({"role": "assistant", "content": null, "tool_calls": [{"id": "1", "type": "function", "function": {"name": "read", "arguments": "{\"path\":\"a.rs\"}"}}]}),
-            json!({"role": "tool", "tool_call_id": "1", "content": "file body", "is_error": true}),
+            json!({"role": "tool", "tool_call_id": "1", "content": [
+                {"type": "text", "text": "file body"},
+                {"type": "image", "mimeType": "image/png", "data": "YWJj"}
+            ], "is_error": true}),
         ];
         let tools = vec![json!({
             "type": "function",
@@ -1583,6 +1673,14 @@ mod tests {
         assert_eq!(body["messages"][2]["content"][0]["type"], "tool_result");
         assert_eq!(body["messages"][2]["content"][0]["tool_use_id"], "1");
         assert_eq!(body["messages"][2]["content"][0]["is_error"], true);
+        assert_eq!(
+            body["messages"][2]["content"][0]["content"][0]["text"],
+            "file body"
+        );
+        assert_eq!(
+            body["messages"][2]["content"][0]["content"][1]["source"]["media_type"],
+            "image/png"
+        );
         assert_eq!(body["tools"][0]["input_schema"]["type"], "object");
         assert_eq!(
             messages_url("https://api.anthropic.com/v1"),
@@ -1596,12 +1694,23 @@ mod tests {
         let messages = vec![
             json!({"role": "user", "content": "read"}),
             json!({"role": "assistant", "content": null, "tool_calls": [{"id": "1", "type": "function", "function": {"name": "read", "arguments": "{}"}}]}),
-            json!({"role": "tool", "tool_call_id": "1", "content": "failed", "is_error": true}),
+            json!({"role": "tool", "tool_call_id": "1", "content": [
+                {"type": "text", "text": "failed"},
+                {"type": "image", "mimeType": "image/png", "data": "YWJj"}
+            ], "is_error": true}),
         ];
         let body = request_body(&config, &messages, &[], false, ApiFormat::OpenAi);
         assert_eq!(body["messages"][2]["role"], "tool");
         assert!(body["messages"][2].get("is_error").is_none());
-        assert_eq!(body["messages"][2]["content"], "failed");
+        let content = body["messages"][2]["content"]
+            .as_str()
+            .expect("text content");
+        assert!(content.contains("failed"), "{content}");
+        assert!(
+            content.contains("[image image/png; 4 base64 bytes]"),
+            "{content}"
+        );
+        assert!(!content.contains("YWJj"), "{content}");
     }
 
     #[test]

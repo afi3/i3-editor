@@ -474,8 +474,11 @@ subset of the declared schema before queueing; a malformed call becomes one
 `tool` error result instead of reaching the executor. Every call closes with
 exactly one tool result; failures, denials, cancellations, invalid arguments,
 and repair placeholders carry `is_error` in the stored message. Anthropic maps
-that to `tool_result.is_error`; the OpenAI wire body strips it. MCP results
-carry the AI call id so a late result cannot satisfy a newer call. The last provider prompt-token count adds context
+that to `tool_result.is_error`; the OpenAI wire body strips it. MCP image content under
+8 MiB is stored as a typed part, sent as an Anthropic base64 image block, and
+flattened to a text descriptor for OpenAI; context trimming elides image
+payloads first. MCP results carry the AI call id so a late result cannot
+satisfy a newer call. The last provider prompt-token count adds context
 pressure: at 90% of `max_context_tokens` the next trim budget drops to 75%, so
 whole turns are compacted before an over-limit request is sent. Results above
 `max_tool_output_chars` are written under the config `ai_output/` directory and

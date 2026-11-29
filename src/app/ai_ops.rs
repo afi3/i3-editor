@@ -3339,7 +3339,7 @@ impl App {
         let mut message = json!({
             "role": "tool",
             "tool_call_id": waiting.id,
-            "content": text
+            "content": tool_content_value(content, &text)
         });
         if is_error {
             message["is_error"] = Value::Bool(true);
@@ -3685,11 +3685,37 @@ fn truncate_tool_text(text: String, max_chars: usize) -> String {
     out
 }
 
+fn tool_content_value(content: &[ToolContent], text: &str) -> Value {
+    if !content
+        .iter()
+        .any(|item| matches!(item, ToolContent::Image { .. }))
+    {
+        return Value::String(text.to_string());
+    }
+    let mut parts = Vec::new();
+    if !text.is_empty() {
+        parts.push(json!({"type": "text", "text": text}));
+    }
+    for item in content {
+        if let ToolContent::Image { mime_type, data } = item {
+            parts.push(json!({
+                "type": "image",
+                "mimeType": mime_type,
+                "data": data
+            }));
+        }
+    }
+    Value::Array(parts)
+}
+
 fn tool_content_text(content: &[ToolContent]) -> String {
     let mut text = String::new();
     for item in content {
         let piece = match item {
             ToolContent::Text(text) => text.clone(),
+            ToolContent::Image { mime_type, data } => {
+                format!("[image {mime_type}; {} base64 bytes]", data.len())
+            }
             ToolContent::Other(value) => {
                 serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
             }

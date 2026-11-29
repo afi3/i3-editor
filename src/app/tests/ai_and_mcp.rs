@@ -2921,6 +2921,51 @@ fn ai_tool_output_spills_and_reads_back_by_id() {
 }
 
 #[test]
+fn image_tool_results_store_typed_content_parts() {
+    use crate::mcp::ToolContent;
+    use crate::state::{AiToolCall, AiWaiting};
+
+    let (mut app, dir) = fixture("x\n");
+    app.state.ai.waiting = Some(AiWaiting {
+        id: "call-image".to_string(),
+        server: "mock".to_string(),
+        tool: "shot".to_string(),
+        capability: "read-only".to_string(),
+    });
+    app.state.ai.pending.push_back(AiToolCall {
+        id: "next".to_string(),
+        server: "mock".to_string(),
+        tool: "shot".to_string(),
+        capability: "read-only".to_string(),
+        arguments: serde_json::json!({}),
+    });
+    app.finish_ai_tool(
+        "call-image",
+        "mock",
+        "shot",
+        &[
+            ToolContent::Text("captured".to_string()),
+            ToolContent::Image {
+                mime_type: "image/png".to_string(),
+                data: "YWJj".to_string(),
+            },
+        ],
+        false,
+    );
+    let content = &app.state.ai.conversation.last().expect("tool")["content"];
+    assert!(content.is_array(), "{content}");
+    assert_eq!(content[0]["type"], "text");
+    assert!(
+        content[0]["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("[image image/png"))
+    );
+    assert_eq!(content[1]["type"], "image");
+    assert_eq!(content[1]["mimeType"], "image/png");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn failed_tool_results_mark_is_error() {
     use crate::mcp::ToolContent;
     use crate::state::{AiToolCall, AiWaiting};

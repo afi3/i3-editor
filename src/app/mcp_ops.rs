@@ -1112,6 +1112,13 @@ impl App {
         for item in content {
             match item {
                 ToolContent::Text(text) => lines.extend(text.lines().map(str::to_string)),
+                ToolContent::Image { mime_type, data } => {
+                    lines.push(format!(
+                        "[image {}; {} base64 bytes]",
+                        mime_type,
+                        data.len()
+                    ));
+                }
                 ToolContent::Other(value) => {
                     lines.push(
                         serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string()),

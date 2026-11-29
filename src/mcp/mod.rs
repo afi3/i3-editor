@@ -217,8 +217,13 @@ pub struct Prompt {
 #[derive(Clone, Debug, PartialEq)]
 pub enum ToolContent {
     Text(String),
+    Image { mime_type: String, data: String },
     Other(Value),
 }
+
+/// MCP image content is base64. Keep one result bounded before it enters the
+/// conversation or provider request.
+pub const MAX_IMAGE_BASE64: usize = 8 << 20;
 
 #[derive(Debug)]
 pub enum Event {
@@ -1954,17 +1959,36 @@ fn parse_tool_result(result: &Value) -> (Vec<ToolContent>, bool) {
         .map(|items| {
             items
                 .iter()
-                .map(|item| {
-                    if item.get("type").and_then(Value::as_str) == Some("text") {
-                        ToolContent::Text(
-                            item.get("text")
+                .map(|item| match item.get("type").and_then(Value::as_str) {
+                    Some("text") => ToolContent::Text(
+                        item.get("text")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string(),
+                    ),
+                    Some("image") => {
+                        let data = item.get("data").and_then(Value::as_str).unwrap_or_default();
+                        if data.is_empty() || data.len() > MAX_IMAGE_BASE64 {
+                            ToolContent::Text(format!(
+                                "[image omitted: {} base64 bytes]",
+                                data.len()
+                            ))
+                        } else {
+                            let mime_type = item
+                                .get("mimeType")
                                 .and_then(Value::as_str)
-                                .unwrap_or_default()
-                                .to_string(),
-                        )
-                    } else {
-                        ToolContent::Other(item.clone())
+                                .unwrap_or("application/octet-stream")
+                                .chars()
+                                .filter(|ch| ch.is_ascii_graphic() || *ch == '/')
+                                .take(100)
+                                .collect();
+                            ToolContent::Image {
+                                mime_type,
+                                data: data.to_string(),
+                            }
+                        }
                     }
+                    _ => ToolContent::Other(item.clone()),
                 })
                 .collect()
         })
@@ -2339,6 +2363,24 @@ mod tests {
         assert_eq!(tools[0].capability(), "read-only");
         assert_eq!(tools[1].capability(), "write");
         assert_eq!(tools[2].capability(), "destructive");
+    }
+
+    #[test]
+    fn image_content_is_typed_and_bounded() {
+        let (content, error) = parse_tool_result(&json!({
+            "content": [
+                {"type": "text", "text": "shot"},
+                {"type": "image", "mimeType": "image/png", "data": "YWJj"},
+                {"type": "image", "mimeType": "image/png", "data": ""}
+            ]
+        }));
+        assert!(!error);
+        assert_eq!(content.len(), 3);
+        assert!(matches!(&content[0], ToolContent::Text(text) if text == "shot"));
+        assert!(
+            matches!(&content[1], ToolContent::Image { mime_type, data } if mime_type == "image/png" && data == "YWJj")
+        );
+        assert!(matches!(&content[2], ToolContent::Text(text) if text.contains("omitted")));
     }
 
     #[test]
