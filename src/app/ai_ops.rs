@@ -3282,6 +3282,9 @@ impl App {
         if call.tool == "git_unstage" {
             return crate::native::git_unstage(&git, root, &call.arguments);
         }
+        if call.tool == "lsp_diagnostics" {
+            return self.lsp_diagnostics_text(root, &call.arguments);
+        }
         let raw = call
             .arguments
             .get("path")
@@ -3325,6 +3328,48 @@ impl App {
             }
             Err(error) => Err(error),
         }
+    }
+
+    fn lsp_diagnostics_text(
+        &self,
+        root: &std::path::Path,
+        arguments: &Value,
+    ) -> Result<String, String> {
+        let filter = arguments.get("path").and_then(Value::as_str);
+        let filter = match filter {
+            Some(raw) => Some(crate::native::resolve_path(root, raw)?),
+            None => None,
+        };
+        let mut entries: Vec<(String, &[crate::lsp::Diagnostic])> = self
+            .state
+            .documents
+            .values()
+            .filter_map(|document| {
+                let path = document.path.as_ref()?;
+                if filter
+                    .as_ref()
+                    .is_some_and(|filter| !super::same_path(path, filter))
+                {
+                    return None;
+                }
+                let diagnostics = self.state.lsp_diagnostics.get(&document.id)?;
+                Some((path.display().to_string(), diagnostics.as_slice()))
+            })
+            .collect();
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        if entries.is_empty() {
+            return Ok(match filter {
+                Some(path) => format!("no diagnostics for {}", path.display()),
+                None => "no diagnostics for open documents".to_string(),
+            });
+        }
+        let mut output = String::new();
+        for (path, diagnostics) in entries {
+            output.push_str(&format!("path: {path}\n"));
+            output.push_str(&format_diagnostics(diagnostics));
+            output.push('\n');
+        }
+        Ok(output)
     }
 
     fn run_native_write(

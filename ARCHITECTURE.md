@@ -498,7 +498,9 @@ editor's git adapter with `GIT_OPTIONAL_LOCKS=0`; the subagent receives the same
 tools. Write-capable `git_stage`/`git_unstage` are synchronous write-tier tools;
 `git_commit` runs through `git::CommandTask` on a worker and is exec-tier, so it
 prompts and can be cancelled like verify. Commit never stages implicitly, and
-unstage falls back to `git reset -- <path>` when HEAD is unborn. `native/task` spawns `ai::subagent::SubagentTask` on a worker thread with
+unstage falls back to `git reset -- <path>` when HEAD is unborn.
+`native/lsp_diagnostics` reads the diagnostics already published for open
+documents; it does not send an LSP request, so it cannot block the UI. `native/task` spawns `ai::subagent::SubagentTask` on a worker thread with
 a fresh conversation, read-only native tools, and its own round/token budget;
 it emits round/tool progress through an mpsc channel, and the parent receives
 one text result through the same `waiting` call id path as verify/check.

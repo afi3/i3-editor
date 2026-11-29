@@ -2737,6 +2737,42 @@ fn workspace_skills_are_listed_in_the_dynamic_context() {
 }
 
 #[test]
+fn lsp_diagnostics_tool_returns_open_file_errors() {
+    use crate::state::AiToolCall;
+
+    let (mut app, dir) = fixture("x\n");
+    let id = app.state.active_document_id().expect("document");
+    app.state.lsp_diagnostics.insert(
+        id,
+        vec![crate::lsp::Diagnostic {
+            line: 2,
+            column: 4,
+            severity: crate::lsp::Severity::Error,
+            message: "unknown name".to_string(),
+        }],
+    );
+    let call = AiToolCall {
+        id: "diag".to_string(),
+        server: "native".to_string(),
+        tool: "lsp_diagnostics".to_string(),
+        capability: "read-only".to_string(),
+        arguments: serde_json::json!({"path": "note.txt"}),
+    };
+    let text = app.run_native_tool(&dir, &call).expect("diagnostics");
+    assert!(text.contains("note.txt"), "{text}");
+    assert!(text.contains("3:5: error: unknown name"), "{text}");
+
+    let missing = AiToolCall {
+        arguments: serde_json::json!({"path": "note.txt"}),
+        ..call
+    };
+    app.state.lsp_diagnostics.clear();
+    let text = app.run_native_tool(&dir, &missing).expect("empty");
+    assert!(text.contains("no diagnostics"), "{text}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn plugin_tools_are_offered_to_the_model() {
     let (mut app, dir) = fixture("x\n");
     let plugin_dir = dir.join("plugins");

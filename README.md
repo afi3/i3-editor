@@ -793,6 +793,9 @@ The harness also exposes built-in tools, independent of MCP:
 - `native/git_commit {"message": "..."}` commits the staged changes through a
   cancellable worker; it is marked destructive and needs approval. It never
   stages implicitly.
+- `native/lsp_diagnostics {"path"?: "..."}` returns current language-server
+  diagnostics for open documents (or one path), with 1-based line/column and
+  severity. It reads the last published diagnostics and never waits on a server.
 - `native/task {"prompt": "..."}` runs a read-only subagent with its own
   conversation, `native__read_file`/`native__search`/`native__read_output`/git
   tools, and the `subagent_max_rounds`/`subagent_max_tokens` budget. It cannot

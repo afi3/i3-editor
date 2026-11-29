@@ -30,9 +30,8 @@ pub const CHECK_TIMEOUT: Duration = Duration::from_secs(20);
 
 pub fn capability(tool: &str) -> &'static str {
     match tool {
-        "read_file" | "search" | "read_output" | "git_status" | "git_diff" | "git_log" => {
-            "read-only"
-        }
+        "read_file" | "search" | "read_output" | "git_status" | "git_diff" | "git_log"
+        | "lsp_diagnostics" => "read-only",
         "git_stage" | "git_unstage" => "write",
         "edit_file" | "write_file" | "verify" | "task" | "git_commit" => "destructive",
         _ => "unknown",
@@ -52,6 +51,7 @@ pub fn description(tool: &str) -> &'static str {
         "git_stage" => "Stage one path in the repository",
         "git_unstage" => "Unstage one path in the repository",
         "git_commit" => "Commit the staged changes with a message",
+        "lsp_diagnostics" => "Show current language-server diagnostics for open files",
         "task" => "Run a read-only subagent with its own conversation and budget",
         "verify" => "Run a configured verification command by name",
         _ => "Native tool",
@@ -71,6 +71,7 @@ pub fn tools() -> Vec<(&'static str, Value)> {
         ("git_stage", git_path_schema()),
         ("git_unstage", git_path_schema()),
         ("git_commit", git_commit_schema()),
+        ("lsp_diagnostics", lsp_diagnostics_schema()),
         ("task", task_schema()),
     ]
 }
@@ -204,6 +205,15 @@ fn git_commit_schema() -> Value {
             "message": {"type": "string", "description": "Commit message"}
         },
         "required": ["message"]
+    })
+}
+
+fn lsp_diagnostics_schema() -> Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": {
+            "path": {"type": "string", "description": "Optional open document path"}
+        }
     })
 }
 
