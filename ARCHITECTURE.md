@@ -464,7 +464,10 @@ annotations drive the read-only/write/destructive label in the confirmation.
 decides which tiers run automatically. `a` records a session grant keyed by
 `server`, `tool`, and the exact `path`/`cwd` target (empty for a tool-wide
 grant); `A` persists the same key in `<config>/i3-editor/approval_grants.json`
-with `0600` permissions, and `ai_forget_approvals` clears the file. Restricted
+with `0600` permissions. `d`/`D` grant the parent folder for the session or
+across sessions, and the resolver matches every ancestor of a concrete path.
+`ai_approvals` lists remembered keys, `ai_forget_approval` removes one, and
+`ai_forget_approvals` clears the file. Restricted
 folders force a prompt even under a session or remembered grant, and unknown or
 unannotated tools default to exec. Tool arguments are checked against a required/type/enum/properties/items
 subset of the declared schema before queueing; a malformed call becomes one

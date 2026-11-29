@@ -64,6 +64,49 @@ pub fn grant_key(server: &str, tool: &str, target: Option<&str>) -> String {
     format!("{server}\u{1f}{tool}\u{1f}{}", target.unwrap_or_default())
 }
 
+/// Folder grant key. The target is a directory; the resolver checks every
+/// ancestor of a concrete path against these keys.
+pub fn folder_grant_key(server: &str, tool: &str, dir: &str) -> String {
+    format!("{server}\u{1f}{tool}\u{1f}f:{dir}")
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GrantView {
+    pub server: String,
+    pub tool: String,
+    pub target: Option<String>,
+    pub folder: bool,
+}
+
+impl GrantView {
+    pub fn label(&self) -> String {
+        match &self.target {
+            Some(target) if self.folder => {
+                format!("{}/{} [folder] {}", self.server, self.tool, target)
+            }
+            Some(target) => format!("{}/{} [file] {}", self.server, self.tool, target),
+            None => format!("{}/{} [tool]", self.server, self.tool),
+        }
+    }
+}
+
+pub fn parse_grant(key: &str) -> Option<GrantView> {
+    let mut parts = key.splitn(3, '\u{1f}');
+    let server = parts.next()?.to_string();
+    let tool = parts.next()?.to_string();
+    let raw = parts.next().unwrap_or_default();
+    let (target, folder) = match raw.strip_prefix("f:") {
+        Some(dir) => (Some(dir.to_string()), true),
+        None => ((!raw.is_empty()).then(|| raw.to_string()), false),
+    };
+    Some(GrantView {
+        server,
+        tool,
+        target,
+        folder,
+    })
+}
+
 /// A restricted target always prompts; a session grant then skips prompts the
 /// active mode would raise. A mode can only widen automation, never bypass a
 /// restricted folder.
@@ -117,6 +160,22 @@ mod tests {
             grant_key("native", "read_file", None),
             "native\u{1f}read_file\u{1f}"
         );
+    }
+
+    #[test]
+    fn folder_grants_parse_and_differ_from_file_grants() {
+        let folder = folder_grant_key("native", "edit_file", "/work/src");
+        assert_ne!(folder, grant_key("native", "edit_file", Some("/work/src")));
+        let parsed = parse_grant(&folder).expect("view");
+        assert_eq!(parsed.server, "native");
+        assert_eq!(parsed.tool, "edit_file");
+        assert_eq!(parsed.target.as_deref(), Some("/work/src"));
+        assert!(parsed.folder);
+        assert_eq!(parsed.label(), "native/edit_file [folder] /work/src");
+        let file =
+            parse_grant(&grant_key("native", "read_file", Some("/work/a.rs"))).expect("file view");
+        assert!(!file.folder);
+        assert_eq!(file.target.as_deref(), Some("/work/a.rs"));
     }
 
     #[test]

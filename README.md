@@ -668,11 +668,14 @@ is unavailable; MCP servers are not sandboxed by this option.
   the panel shows the server, tool, and JSON arguments and asks for
   confirmation: `y`/`Enter` runs it, `a` grants that `server/tool` and exact
   `path`/`cwd` target for the session, `A` remembers the same grant across
-  sessions, and `n`/`Esc` denies it. A call with no path/cwd grants the tool
-  itself. Remembered grants live in `<config>/i3-editor/approval_grants.json`
-  with `0600` permissions; `ai_forget_approvals` removes them. Trust must
-  already be granted in the `mcp` menu; the harness cannot bypass the trust
-  gate.
+  sessions, `d` grants the target's parent folder for the session, `D`
+  remembers that folder, and `n`/`Esc` denies it. A call with no path/cwd
+  grants or remembers the tool itself. Remembered grants live in
+  `<config>/i3-editor/approval_grants.json` with `0600` permissions;
+  `ai_approvals` lists them in the panel, `ai_forget_approval` removes one, and
+  `ai_forget_approvals` removes all. Restricted folders still prompt even for a
+  folder grant. Trust must already be granted in the `mcp` menu; the harness
+  cannot bypass the trust gate.
 - `approval_mode` decides which capability tiers may run without a prompt:
   `always-ask` (default) prompts every call, `write` auto-approves
   `read-only`/`write`, and `yolo` auto-approves everything. `restricted_folders`

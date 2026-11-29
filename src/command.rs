@@ -103,6 +103,8 @@ pub enum Command {
     AiCheckpoint,
     AiRewind,
     AiForgetApprovals,
+    AiApprovals,
+    AiForgetApproval,
     AiExport,
     AiCleanup,
     AiRules,
@@ -340,6 +342,10 @@ impl Command {
             Command::AiForgetApprovals => {
                 ("ai_forget_approvals", "Forget remembered AI tool approvals")
             }
+            Command::AiApprovals => ("ai_approvals", "List remembered AI tool approvals"),
+            Command::AiForgetApproval => {
+                ("ai_forget_approval", "Remove one remembered AI approval")
+            }
             Command::AiExport => ("ai_export", "Export the AI transcript and conversation"),
             Command::AiCleanup => (
                 "ai_cleanup",
@@ -401,6 +407,8 @@ impl Command {
             | Command::AiCheckpoint
             | Command::AiRewind
             | Command::AiForgetApprovals
+            | Command::AiApprovals
+            | Command::AiForgetApproval
             | Command::AiExport
             | Command::AiCleanup
             | Command::AiRules
@@ -669,6 +677,8 @@ impl Command {
             Command::AiCheckpoint,
             Command::AiRewind,
             Command::AiForgetApprovals,
+            Command::AiApprovals,
+            Command::AiForgetApproval,
             Command::AiExport,
             Command::AiCleanup,
             Command::AiRules,
@@ -853,6 +863,8 @@ mod tests {
             Command::AiCheckpoint,
             Command::AiRewind,
             Command::AiForgetApprovals,
+            Command::AiApprovals,
+            Command::AiForgetApproval,
             Command::AiExport,
             Command::AiCleanup,
             Command::AiRules,

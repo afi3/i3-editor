@@ -2737,6 +2737,50 @@ fn workspace_skills_are_listed_in_the_dynamic_context() {
 }
 
 #[test]
+fn remembered_approvals_are_listed_and_pickable() {
+    let (mut app, dir) = fixture("x\n");
+    app.approval_grants.insert(crate::ai::approval::grant_key(
+        "mock",
+        "read",
+        Some("/work/a.rs"),
+    ));
+    app.approval_grants
+        .insert(crate::ai::approval::folder_grant_key(
+            "native",
+            "edit_file",
+            "/work/src",
+        ));
+    app.list_ai_approvals();
+    assert!(
+        app.state
+            .ai
+            .entries
+            .iter()
+            .any(|line| line.contains("mock/read [file] /work/a.rs")),
+        "{:?}",
+        app.state.ai.entries
+    );
+    assert!(
+        app.state
+            .ai
+            .entries
+            .iter()
+            .any(|line| line.contains("native/edit_file [folder] /work/src")),
+        "{:?}",
+        app.state.ai.entries
+    );
+
+    app.open_ai_forget_approval();
+    let InputMode::Prompt(prompt) = &app.state.mode else {
+        panic!("approval picker missing");
+    };
+    assert_eq!(prompt.kind, crate::input::PromptKind::AiApproval);
+    assert_eq!(prompt.candidates.len(), 2);
+    assert_eq!(app.state.ai.approval_picks.len(), 2);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn approval_mode_grants_and_restricted_folders_resolve_in_order() {
     use crate::ai::approval::Decision;
     use crate::state::AiToolCall;
@@ -2787,6 +2831,38 @@ fn approval_mode_grants_and_restricted_folders_resolve_in_order() {
     };
     assert_eq!(app.ai_approval_decision(&a_call), Decision::Auto);
     assert_eq!(app.ai_approval_decision(&b_call), Decision::Prompt);
+
+    let one = dir.join("one");
+    let two = dir.join("two");
+    std::fs::create_dir_all(&one).expect("one");
+    std::fs::create_dir_all(&two).expect("two");
+    std::fs::write(one.join("a.rs"), "fn a() {}\n").expect("one a");
+    std::fs::write(one.join("b.rs"), "fn b() {}\n").expect("one b");
+    std::fs::write(two.join("a.rs"), "fn a() {}\n").expect("two a");
+    app.approval_grants.clear();
+    let one_target = app
+        .ai_call_target(&serde_json::json!({"path": "one/a.rs"}))
+        .expect("one target");
+    let one_dir = std::path::Path::new(&one_target)
+        .parent()
+        .expect("one dir")
+        .display()
+        .to_string();
+    app.approval_grants
+        .insert(crate::ai::approval::folder_grant_key(
+            "mock", "read", &one_dir,
+        ));
+    let one_call = AiToolCall {
+        capability: "read-only".to_string(),
+        arguments: serde_json::json!({"path": "one/b.rs"}),
+        ..read.clone()
+    };
+    let two_call = AiToolCall {
+        arguments: serde_json::json!({"path": "two/a.rs"}),
+        ..read.clone()
+    };
+    assert_eq!(app.ai_approval_decision(&one_call), Decision::Auto);
+    assert_eq!(app.ai_approval_decision(&two_call), Decision::Prompt);
 
     let restricted = dir.join("secret");
     std::fs::create_dir_all(&restricted).expect("restricted");

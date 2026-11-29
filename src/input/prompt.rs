@@ -63,6 +63,7 @@ pub enum PromptKind {
     AiContextFiles,
     AiBranches,
     AiRewind,
+    AiApproval,
     AiProviderAdd,
     AiModel,
     AiKey,
@@ -135,6 +136,7 @@ impl PromptKind {
                 | PromptKind::AiContextFiles
                 | PromptKind::AiBranches
                 | PromptKind::AiRewind
+                | PromptKind::AiApproval
                 | PromptKind::AiProviderAdd
                 | PromptKind::AiModel
                 | PromptKind::AiKey
@@ -225,6 +227,7 @@ impl PromptKind {
             PromptKind::AiContextFiles => "Indexed Context Files",
             PromptKind::AiBranches => "Conversation Branches",
             PromptKind::AiRewind => "Checkpoint Report",
+            PromptKind::AiApproval => "Remembered Approvals",
             _ => return None,
         })
     }
