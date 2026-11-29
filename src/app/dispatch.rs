@@ -89,6 +89,7 @@ impl App {
             | Command::AiBranches
             | Command::AiRestoreSession
             | Command::AiImportSession
+            | Command::AiExportSession
             | Command::AiNote
             | Command::AiLabel
             | Command::AiCheckpoint
@@ -153,6 +154,7 @@ impl App {
             Command::AiBranches => self.open_ai_branches(),
             Command::AiRestoreSession => self.open_ai_archives(),
             Command::AiImportSession => self.open_ai_import(),
+            Command::AiExportSession => self.open_ai_export(),
             Command::AiNote => self.open_ai_note(),
             Command::AiLabel => self.open_ai_label(),
             Command::AiCheckpoint => self.set_ai_checkpoint(),

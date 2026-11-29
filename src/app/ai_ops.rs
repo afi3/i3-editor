@@ -683,6 +683,52 @@ impl App {
         self.dirty = true;
     }
 
+    pub(crate) fn open_ai_export(&mut self) {
+        let mut prompt = PromptState::new(PromptKind::AiExport);
+        prompt.set_input("ai-session-export.jsonl");
+        self.state.mode = InputMode::Prompt(prompt);
+        self.dirty = true;
+    }
+
+    pub(crate) fn submit_ai_export(&mut self, prompt: PromptState) {
+        let raw = prompt.fields.first().cloned().unwrap_or_default();
+        if raw.trim().is_empty() {
+            self.notify("export path is empty");
+            return;
+        }
+        let root = self.state.explorer.root.clone();
+        let path = match crate::native::resolve_path(&root, raw.trim()) {
+            Ok(path) => path,
+            Err(error) => {
+                self.notify(error);
+                return;
+            }
+        };
+        if path.exists() {
+            self.notify(format!("{} already exists", raw.trim()));
+            return;
+        }
+        self.ensure_ai_session();
+        self.sync_ai_session();
+        let result = match self.ai_session.as_ref() {
+            Some(session) if session.last_id().is_some() => session.export(&path),
+            Some(_) => Err("no session entries to export".to_string()),
+            None => Err("AI session is unavailable".to_string()),
+        };
+        match result {
+            Ok(()) => {
+                self.state
+                    .ai
+                    .entries
+                    .push(format!("[session] exported {}", raw.trim()));
+                self.notify(format!("AI session exported to {}", raw.trim()));
+            }
+            Err(error) => self.notify(format!("AI session not exported: {error}")),
+        }
+        self.state.mode = InputMode::Normal;
+        self.dirty = true;
+    }
+
     pub(crate) fn open_ai_import(&mut self) {
         self.state.mode = InputMode::Prompt(PromptState::new(PromptKind::AiImport));
         self.dirty = true;

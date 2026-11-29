@@ -945,7 +945,9 @@ unavailable server or timeout does not block the turn.
   `ai_restore_session`. `ai_import_session` imports a JSONL session from a
   path inside the workspace; its active branch replaces the conversation after
   the current session is archived. Imports are capped at 8 MiB, 2000 messages,
-  and 1 MB of message text. `ai_compact_session`
+  and 1 MB of message text. `ai_export_session` writes the active session JSONL
+  to a new workspace path for sharing; it refuses to overwrite an existing
+  file. `ai_compact_session`
   archives the current log to `session-<timestamp>.jsonl.archive`, rewrites the
   active session as one snapshot, and keeps the conversation; `ai_cleanup`
   removes archives older than 30 days. If messages are

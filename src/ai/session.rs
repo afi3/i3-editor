@@ -454,6 +454,13 @@ impl Session {
             .collect())
     }
 
+    /// Copy the active JSONL log to a workspace path for sharing.
+    pub fn export(&self, dest: &Path) -> Result<(), String> {
+        let bytes = fs::read(&self.path).map_err(|error| format!("session read: {error}"))?;
+        crate::editor::document::write_atomic(dest, &bytes)
+            .map_err(|error| format!("session export: {error}"))
+    }
+
     /// Replace the active log with an archive, preserving the current log as
     /// another archive. The returned messages are the restored active branch.
     pub fn restore_archive(&mut self, root: &Path, source: &Path) -> Result<Vec<Value>, String> {
@@ -909,6 +916,26 @@ mod tests {
         let loaded = load_at(&path, &dir).expect("load").expect("session");
         assert_eq!(loaded.messages.len(), 3);
         assert_eq!(loaded.messages[2]["content"], "after");
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn export_and_import_round_trip_the_active_branch() {
+        let dir = temp_dir("export");
+        let path = dir.join(FILE);
+        let mut session = open_at(&path, &dir).expect("open");
+        session
+            .append_message(&json!({"role":"user","content":"root"}))
+            .expect("root");
+        session
+            .append_message(&json!({"role":"assistant","content":"answer"}))
+            .expect("answer");
+        let exported = dir.join("shared.jsonl");
+        session.export(&exported).expect("export");
+        let messages = import_messages(&exported).expect("import");
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0]["content"], "root");
+        assert_eq!(messages[1]["content"], "answer");
         fs::remove_dir_all(dir).ok();
     }
 

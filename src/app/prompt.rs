@@ -334,6 +334,10 @@ impl App {
             self.submit_ai_import(prompt);
             return Ok(());
         }
+        if prompt.kind == PromptKind::AiExport {
+            self.submit_ai_export(prompt);
+            return Ok(());
+        }
         if prompt.kind == PromptKind::AiLabel {
             self.submit_ai_label(prompt);
             return Ok(());

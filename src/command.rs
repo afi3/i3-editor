@@ -103,6 +103,7 @@ pub enum Command {
     AiBranches,
     AiRestoreSession,
     AiImportSession,
+    AiExportSession,
     AiNote,
     AiLabel,
     AiCheckpoint,
@@ -354,6 +355,10 @@ impl Command {
                 "ai_import_session",
                 "Import a JSONL AI session from the workspace",
             ),
+            Command::AiExportSession => (
+                "ai_export_session",
+                "Export the AI session JSONL to the workspace",
+            ),
             Command::AiNote => ("ai_note", "Add a workspace memory note"),
             Command::AiLabel => ("ai_label", "Label the current conversation entry"),
             Command::AiCheckpoint => ("ai_checkpoint", "Mark a conversation checkpoint"),
@@ -435,6 +440,7 @@ impl Command {
             | Command::AiBranches
             | Command::AiRestoreSession
             | Command::AiImportSession
+            | Command::AiExportSession
             | Command::AiNote
             | Command::AiLabel
             | Command::AiCheckpoint
@@ -713,6 +719,7 @@ impl Command {
             Command::AiBranches,
             Command::AiRestoreSession,
             Command::AiImportSession,
+            Command::AiExportSession,
             Command::AiNote,
             Command::AiLabel,
             Command::AiCheckpoint,
@@ -907,6 +914,7 @@ mod tests {
             Command::AiBranches,
             Command::AiRestoreSession,
             Command::AiImportSession,
+            Command::AiExportSession,
             Command::AiNote,
             Command::AiLabel,
             Command::AiCheckpoint,
