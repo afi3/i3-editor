@@ -83,6 +83,7 @@ pub enum Command {
     AiChat,
     AiPanel,
     AiClear,
+    AiNewContext,
     AiCopy,
     AiWider,
     AiNarrower,
@@ -310,6 +311,10 @@ impl Command {
             Command::AiChat => ("ai_chat", "Open and focus the AI panel"),
             Command::AiPanel => ("ai_panel", "Show or hide the AI panel"),
             Command::AiClear => ("ai_clear", "Clear the AI conversation"),
+            Command::AiNewContext => (
+                "ai_new_context",
+                "Archive this conversation and start fresh",
+            ),
             Command::AiCopy => ("ai_copy", "Copy the AI transcript"),
             Command::AiWider => ("ai_wider", "Widen the AI panel"),
             Command::AiNarrower => ("ai_narrower", "Narrow the AI panel"),
@@ -405,6 +410,7 @@ impl Command {
             Command::AiChat
             | Command::AiPanel
             | Command::AiClear
+            | Command::AiNewContext
             | Command::AiCopy
             | Command::AiWider
             | Command::AiNarrower
@@ -681,6 +687,7 @@ impl Command {
             Command::AiChat,
             Command::AiPanel,
             Command::AiClear,
+            Command::AiNewContext,
             Command::AiCopy,
             Command::AiWider,
             Command::AiNarrower,
@@ -873,6 +880,7 @@ mod tests {
             Command::AiChat,
             Command::AiPanel,
             Command::AiClear,
+            Command::AiNewContext,
             Command::AiCopy,
             Command::AiWider,
             Command::AiNarrower,

@@ -2938,6 +2938,28 @@ fn plugin_argument_rewrites_apply_before_approval_and_storage() {
 }
 
 #[test]
+fn new_context_clears_the_conversation_and_reports_it() {
+    let (mut app, dir) = fixture("x\n");
+    app.state.ai.conversation = vec![
+        json!({"role": "user", "content": "old"}),
+        json!({"role": "assistant", "content": "answer"}),
+    ];
+    app.dispatch(Command::AiNewContext).expect("new context");
+    assert!(app.state.ai.conversation.is_empty());
+    assert!(app.ai_task.is_none());
+    assert!(
+        app.state
+            .ai
+            .entries
+            .iter()
+            .any(|line| line.contains("new context")),
+        "{:?}",
+        app.state.ai.entries
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn workspace_note_command_appends_and_injects_memory() {
     let (mut app, dir) = fixture("x\n");
     app.dispatch(Command::AiNote).expect("note prompt");

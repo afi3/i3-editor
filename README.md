@@ -940,7 +940,9 @@ unavailable server or timeout does not block the turn.
   id first and indents entries by message-parent depth, so forks read as a tree.
   `ai_restore_session`
   lists archived logs and restores the selected one; the current log is archived
-  first, so restoring is reversible. `ai_compact_session`
+  first, so restoring is reversible. `ai_new_context` archives the current
+  conversation and then clears it, leaving the archive available for
+  `ai_restore_session`. `ai_compact_session`
   archives the current log to `session-<timestamp>.jsonl.archive`, rewrites the
   active session as one snapshot, and keeps the conversation; `ai_cleanup`
   removes archives older than 30 days. If messages are

@@ -69,6 +69,7 @@ impl App {
             Command::AiChat
             | Command::AiPanel
             | Command::AiClear
+            | Command::AiNewContext
             | Command::AiCopy
             | Command::AiWider
             | Command::AiNarrower
@@ -124,6 +125,7 @@ impl App {
             Command::AiChat => self.open_ai(),
             Command::AiPanel => self.toggle_ai_panel(),
             Command::AiClear => self.clear_ai(),
+            Command::AiNewContext => self.new_ai_context(),
             Command::AiCopy => self.copy_ai_transcript(),
             Command::AiWider => self.resize_ai(5),
             Command::AiNarrower => self.resize_ai(-5),

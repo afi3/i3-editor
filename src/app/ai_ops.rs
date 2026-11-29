@@ -121,6 +121,39 @@ impl App {
         self.dirty = true;
     }
 
+    pub(crate) fn new_ai_context(&mut self) {
+        if self.ai_turn_active() {
+            self.notify("finish or cancel the active AI turn first");
+            return;
+        }
+        if self.state.config.ai.persist_history {
+            self.sync_ai_session();
+            let root = self.state.explorer.root.clone();
+            let has_entries = self
+                .ai_session
+                .as_ref()
+                .and_then(|session| session.last_id())
+                .is_some();
+            if has_entries {
+                let archived = match self.ai_session.as_mut() {
+                    Some(session) => session.rotate(&root),
+                    None => Err("AI session is unavailable".to_string()),
+                };
+                if let Err(error) = archived {
+                    self.notify(format!("AI context not archived: {error}"));
+                    return;
+                }
+            }
+        }
+        self.clear_ai();
+        self.state
+            .ai
+            .entries
+            .push("[session] new context".to_string());
+        self.notify("new AI context ready");
+        self.dirty = true;
+    }
+
     pub(crate) fn copy_ai_transcript(&mut self) {
         let text = self.state.ai.entries.join("\n");
         if text.is_empty() {
