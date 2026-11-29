@@ -692,7 +692,9 @@ is unavailable; MCP servers are not sandboxed by this option.
   field. MCP image content up to 8 MiB base64 becomes a typed `image` part in
   the stored tool message; Anthropic receives a base64 image block, OpenAI gets
   a text descriptor, and the panel shows `[image mime; N bytes]`. Larger or
-  empty images become text placeholders. A turn stops after 8 model round
+  empty images become text placeholders. MCP `resource` results use their text
+  or a descriptor, `resource_link` and `audio` become descriptors, and
+  `structuredContent` is appended as JSON text for the model. A turn stops after 8 model round
   trips, on cancellation, or on an API/MCP error. Native edits and background agents are opt-in features; every
   write still needs confirmation or an explicit allowlist.
 - Before each request the conversation is capped by `max_context_tokens` and

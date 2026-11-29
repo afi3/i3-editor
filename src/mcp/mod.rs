@@ -1953,7 +1953,7 @@ fn parse_tools(result: &Value) -> Vec<Tool> {
 }
 
 fn parse_tool_result(result: &Value) -> (Vec<ToolContent>, bool) {
-    let content = result
+    let content: Vec<ToolContent> = result
         .get("content")
         .and_then(Value::as_array)
         .map(|items| {
@@ -1988,11 +1988,58 @@ fn parse_tool_result(result: &Value) -> (Vec<ToolContent>, bool) {
                             }
                         }
                     }
+                    Some("resource") => {
+                        let resource = item.get("resource").unwrap_or(item);
+                        let uri = resource
+                            .get("uri")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default();
+                        let name = resource.get("name").and_then(Value::as_str).unwrap_or(uri);
+                        let mime = resource
+                            .get("mimeType")
+                            .and_then(Value::as_str)
+                            .unwrap_or("unknown");
+                        if let Some(text) = resource.get("text").and_then(Value::as_str) {
+                            ToolContent::Text(text.to_string())
+                        } else if let Some(blob) = resource.get("blob").and_then(Value::as_str) {
+                            ToolContent::Text(format!(
+                                "[resource {name} {uri} {mime}; {} base64 bytes]",
+                                blob.len()
+                            ))
+                        } else {
+                            ToolContent::Text(format!("[resource {name} {uri} {mime}]"))
+                        }
+                    }
+                    Some("resource_link") => {
+                        let uri = item.get("uri").and_then(Value::as_str).unwrap_or_default();
+                        let name = item.get("name").and_then(Value::as_str).unwrap_or(uri);
+                        let mime = item
+                            .get("mimeType")
+                            .and_then(Value::as_str)
+                            .unwrap_or("unknown");
+                        ToolContent::Text(format!("[resource link {name} {uri} {mime}]"))
+                    }
+                    Some("audio") => {
+                        let mime = item
+                            .get("mimeType")
+                            .and_then(Value::as_str)
+                            .unwrap_or("audio");
+                        let bytes = item
+                            .get("data")
+                            .and_then(Value::as_str)
+                            .map(str::len)
+                            .unwrap_or(0);
+                        ToolContent::Text(format!("[audio {mime}; {bytes} base64 bytes]"))
+                    }
                     _ => ToolContent::Other(item.clone()),
                 })
                 .collect()
         })
         .unwrap_or_default();
+    let mut content = content;
+    if let Some(structured) = result.get("structuredContent") {
+        content.push(ToolContent::Other(structured.clone()));
+    }
     let is_error = result
         .get("isError")
         .and_then(Value::as_bool)
@@ -2381,6 +2428,24 @@ mod tests {
             matches!(&content[1], ToolContent::Image { mime_type, data } if mime_type == "image/png" && data == "YWJj")
         );
         assert!(matches!(&content[2], ToolContent::Text(text) if text.contains("omitted")));
+    }
+
+    #[test]
+    fn resource_and_structured_content_are_typed() {
+        let (content, error) = parse_tool_result(&json!({
+            "content": [
+                {"type": "resource", "resource": {"uri": "file:///a", "name": "a", "mimeType": "text/plain", "text": "body"}},
+                {"type": "resource_link", "uri": "file:///b", "name": "b", "mimeType": "text/plain"},
+                {"type": "audio", "mimeType": "audio/wav", "data": "YWJj"}
+            ],
+            "structuredContent": {"ok": true, "count": 2}
+        }));
+        assert!(!error);
+        assert_eq!(content.len(), 4);
+        assert!(matches!(&content[0], ToolContent::Text(text) if text == "body"));
+        assert!(matches!(&content[1], ToolContent::Text(text) if text.contains("file:///b")));
+        assert!(matches!(&content[2], ToolContent::Text(text) if text.contains("audio/wav")));
+        assert!(matches!(&content[3], ToolContent::Other(value) if value["count"] == 2));
     }
 
     #[test]
