@@ -31,8 +31,8 @@ pub const CHECK_TIMEOUT: Duration = Duration::from_secs(20);
 pub fn capability(tool: &str) -> &'static str {
     match tool {
         "read_file" | "search" | "read_output" | "git_status" | "git_diff" | "git_log"
-        | "lsp_diagnostics" => "read-only",
-        "git_stage" | "git_unstage" => "write",
+        | "lsp_diagnostics" | "memory_read" => "read-only",
+        "git_stage" | "git_unstage" | "memory_write" => "write",
         "edit_file" | "write_file" | "verify" | "task" | "git_commit" => "destructive",
         _ => "unknown",
     }
@@ -52,6 +52,8 @@ pub fn description(tool: &str) -> &'static str {
         "git_unstage" => "Unstage one path in the repository",
         "git_commit" => "Commit the staged changes with a message",
         "lsp_diagnostics" => "Show current language-server diagnostics for open files",
+        "memory_read" => "Read the workspace MEMORY.md notes",
+        "memory_write" => "Append to or replace the workspace MEMORY.md notes",
         "task" => "Run a read-only subagent with its own conversation and budget",
         "verify" => "Run a configured verification command by name",
         _ => "Native tool",
@@ -72,6 +74,8 @@ pub fn tools() -> Vec<(&'static str, Value)> {
         ("git_unstage", git_path_schema()),
         ("git_commit", git_commit_schema()),
         ("lsp_diagnostics", lsp_diagnostics_schema()),
+        ("memory_read", memory_read_schema()),
+        ("memory_write", memory_write_schema()),
         ("task", task_schema()),
     ]
 }
@@ -214,6 +218,21 @@ fn lsp_diagnostics_schema() -> Value {
         "properties": {
             "path": {"type": "string", "description": "Optional open document path"}
         }
+    })
+}
+
+fn memory_read_schema() -> Value {
+    serde_json::json!({"type": "object", "properties": {}})
+}
+
+fn memory_write_schema() -> Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": {
+            "text": {"type": "string", "description": "Notes to append or the full replacement"},
+            "replace": {"type": "boolean", "description": "Replace instead of appending"}
+        },
+        "required": ["text"]
     })
 }
 
@@ -938,6 +957,53 @@ pub fn git_log(binary: &str, root: &Path, arguments: &Value) -> Result<String, S
     }
 }
 
+pub fn memory_read(root: &Path) -> Result<String, String> {
+    let path = root.join(crate::ai::rules::MEMORY_FILE);
+    if !path.is_file() {
+        return Ok("(MEMORY.md is empty)".to_string());
+    }
+    read_text(&path)
+}
+
+pub fn memory_write(root: &Path, arguments: &Value) -> Result<String, String> {
+    let text = string_arg(arguments, "text")?;
+    let replace = arguments
+        .get("replace")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let path = root.join(crate::ai::rules::MEMORY_FILE);
+    let content = if replace {
+        text.to_string()
+    } else {
+        let mut content = if path.is_file() {
+            read_text(&path)?
+        } else {
+            String::new()
+        };
+        if !content.is_empty() && !content.ends_with('\n') {
+            content.push('\n');
+        }
+        content.push_str(text);
+        if !content.ends_with('\n') {
+            content.push('\n');
+        }
+        content
+    };
+    if content.len() as u64 > crate::ai::rules::MAX_RULES_BYTES {
+        return Err(format!(
+            "memory would exceed {} bytes",
+            crate::ai::rules::MAX_RULES_BYTES
+        ));
+    }
+    crate::editor::document::write_atomic(&path, content.as_bytes())
+        .map_err(|error| format!("write MEMORY.md: {error}"))?;
+    Ok(if replace {
+        format!("replaced MEMORY.md: {} bytes", content.len())
+    } else {
+        format!("appended to MEMORY.md: {} bytes", content.len())
+    })
+}
+
 pub struct EditPlan {
     pub path: PathBuf,
     pub raw: String,
@@ -1589,6 +1655,26 @@ mod tests {
         let log = git_log("git", &root, &serde_json::json!({"limit": 5})).expect("log");
         assert!(log.contains("base"), "{log}");
         fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn memory_reads_appends_replaces_and_caps() {
+        let (root, _) = workspace();
+        assert!(memory_read(&root).expect("empty").contains("empty"));
+        memory_write(&root, &serde_json::json!({"text": "one"})).expect("append one");
+        assert!(memory_read(&root).expect("read one").contains("one"));
+        memory_write(&root, &serde_json::json!({"text": "two"})).expect("append two");
+        let text = memory_read(&root).expect("read two");
+        assert!(text.contains("one") && text.contains("two"), "{text}");
+        memory_write(
+            &root,
+            &serde_json::json!({"text": "three", "replace": true}),
+        )
+        .expect("replace");
+        assert_eq!(memory_read(&root).expect("read three"), "three");
+        let oversized = "x".repeat(crate::ai::rules::MAX_RULES_BYTES as usize + 1);
+        assert!(memory_write(&root, &serde_json::json!({"text": oversized})).is_err());
+        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]

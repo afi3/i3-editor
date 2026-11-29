@@ -798,6 +798,11 @@ The harness also exposes built-in tools, independent of MCP:
 - `native/lsp_diagnostics {"path"?: "..."}` returns current language-server
   diagnostics for open documents (or one path), with 1-based line/column and
   severity. It reads the last published diagnostics and never waits on a server.
+- `native/memory_read {}` returns the workspace `MEMORY.md` notes (or an empty
+  marker), and `native/memory_write {"text": "...", "replace"?: false}` appends
+  or replaces that file atomically. Memory is capped at 16 KiB; write is
+  write-tier and needs approval under `always-ask`. The read tool is available
+  to the read-only subagent.
 - `native/task {"prompt": "..."}` runs a read-only subagent with its own
   conversation, `native__read_file`/`native__search`/`native__read_output`/git
   tools, and the `subagent_max_rounds`/`subagent_max_tokens` budget. It cannot

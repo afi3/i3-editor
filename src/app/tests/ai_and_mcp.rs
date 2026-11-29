@@ -2737,6 +2737,34 @@ fn workspace_skills_are_listed_in_the_dynamic_context() {
 }
 
 #[test]
+fn memory_tools_write_and_read_the_workspace_file() {
+    use crate::state::AiToolCall;
+
+    let (mut app, dir) = fixture("x\n");
+    let write = AiToolCall {
+        id: "memory-write".to_string(),
+        server: "native".to_string(),
+        tool: "memory_write".to_string(),
+        capability: crate::native::capability("memory_write").to_string(),
+        arguments: serde_json::json!({"text": "remember this"}),
+    };
+    app.run_native_tool(&dir, &write).expect("write memory");
+    assert!(dir.join("MEMORY.md").is_file());
+    let read = AiToolCall {
+        id: "memory-read".to_string(),
+        server: "native".to_string(),
+        tool: "memory_read".to_string(),
+        capability: crate::native::capability("memory_read").to_string(),
+        arguments: serde_json::json!({}),
+    };
+    let text = app.run_native_tool(&dir, &read).expect("read memory");
+    assert!(text.contains("remember this"), "{text}");
+    assert_eq!(crate::native::capability("memory_read"), "read-only");
+    assert_eq!(crate::native::capability("memory_write"), "write");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn lsp_diagnostics_tool_returns_open_file_errors() {
     use crate::state::AiToolCall;
 

@@ -3290,6 +3290,12 @@ impl App {
         if call.tool == "lsp_diagnostics" {
             return self.lsp_diagnostics_text(root, &call.arguments);
         }
+        if call.tool == "memory_read" {
+            return crate::native::memory_read(root);
+        }
+        if call.tool == "memory_write" {
+            return crate::native::memory_write(root, &call.arguments);
+        }
         let raw = call
             .arguments
             .get("path")

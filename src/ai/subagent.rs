@@ -201,7 +201,18 @@ fn finish_text(text: &str, fallback: &str) -> String {
 fn tool_definitions() -> Vec<Value> {
     crate::native::tools()
         .into_iter()
-        .filter(|(name, _)| crate::native::capability(name) == "read-only")
+        .filter(|(name, _)| {
+            matches!(
+                *name,
+                "read_file"
+                    | "search"
+                    | "read_output"
+                    | "git_status"
+                    | "git_diff"
+                    | "git_log"
+                    | "memory_read"
+            )
+        })
         .map(|(name, schema)| {
             json!({
                 "type": "function",
@@ -229,6 +240,7 @@ fn execute(
         "native__git_status" => crate::native::git_status(git_binary, root),
         "native__git_diff" => crate::native::git_diff(git_binary, root, arguments),
         "native__git_log" => crate::native::git_log(git_binary, root, arguments),
+        "native__memory_read" => crate::native::memory_read(root),
         _ => Err(format!("tool '{name}' is not available to a subagent")),
     };
     match result {
