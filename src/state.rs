@@ -334,6 +334,8 @@ pub struct AiPanel {
     pub tool_preview: std::collections::BTreeMap<usize, usize>,
     /// Active conversation checkpoint, cleared by rewind, compaction, or clear.
     pub checkpoint: Option<AiCheckpoint>,
+    /// Actual provider prompt tokens from the latest reply.
+    pub last_prompt_tokens: u64,
     pub rounds: usize,
     pub queued_question: Option<String>,
     pub attachments: Vec<AiAttachment>,
@@ -362,6 +364,7 @@ impl Default for AiPanel {
             session_grants: std::collections::BTreeSet::new(),
             tool_preview: std::collections::BTreeMap::new(),
             checkpoint: None,
+            last_prompt_tokens: 0,
             rounds: 0,
             queued_question: None,
             attachments: Vec::new(),

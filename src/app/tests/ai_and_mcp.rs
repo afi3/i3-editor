@@ -2489,6 +2489,33 @@ fn model_trace_records_latency_usage_and_lists_in_overlay() {
 }
 
 #[test]
+fn context_pressure_reacts_to_actual_prompt_usage() {
+    let (mut app, dir) = fixture("x\n");
+    let mut config = app.state.config.ai.clone();
+    config.max_context_tokens = 1_000;
+    assert!(!app.ai_context_pressure(&config));
+    app.state.ai.last_prompt_tokens = 899;
+    assert!(!app.ai_context_pressure(&config));
+    app.state.ai.last_prompt_tokens = 900;
+    assert!(app.ai_context_pressure(&config));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn native_tool_schemas_validate_required_arguments() {
+    let (app, dir) = fixture("x\n");
+    let schema = app
+        .ai_tool_schema("native", "read_file")
+        .expect("read_file schema");
+    assert!(crate::ai::tool_args::validate(&schema, &serde_json::json!({"path": "a.rs"})).is_ok());
+    assert!(
+        crate::ai::tool_args::validate(&schema, &serde_json::json!({})).is_err(),
+        "missing path must be rejected"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn switching_workspaces_resets_the_ai_state() {
     let (mut app, dir) = fixture("x\n");
     app.state.ai.conversation.push(serde_json::json!({

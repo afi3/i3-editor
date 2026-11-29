@@ -683,7 +683,13 @@ is unavailable; MCP servers are not sandboxed by this option.
   inserted as user context rather than a new system prompt. One result larger
   than `max_tool_output_chars` is written to the config `ai_output/` directory
   and replaced by a preview plus an output id; `native/read_output` reads the
-  full text by id.
+  full text by id. When the provider's last reported prompt tokens reach 90% of
+  `max_context_tokens`, the next trim uses 75% of the cap so compaction can run
+  before the provider rejects the request.
+- Tool arguments are checked against the tool schema's `required`, `type`,
+  `enum`, `properties`, and `items` subset before a call is queued. A malformed
+  call becomes one `tool` error result and never reaches the native or MCP
+  executor. Unsupported schema keywords are left to the executor.
 - `max_session_tokens` and `max_session_cost_usd` stop the harness before the
   next provider request when actual reported usage reaches the cap; `0` means
   unlimited. Cost requires `input_cost_per_million` and

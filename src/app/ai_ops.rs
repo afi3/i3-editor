@@ -88,6 +88,7 @@ impl App {
         self.state.ai.scroll = 0;
         self.state.ai.scroll_x = 0;
         self.state.ai.follow = true;
+        self.state.ai.last_prompt_tokens = 0;
         self.state.ai.rounds = 0;
         self.ai_compacted = false;
         self.ai_compact_dropped = None;
@@ -513,6 +514,7 @@ impl App {
                 self.state.ai.pending.clear();
                 self.state.ai.waiting = None;
                 self.state.ai.checkpoint = None;
+                self.state.ai.last_prompt_tokens = 0;
                 self.state.ai.rounds = 0;
                 self.ai_compacted = false;
                 self.ai_compact_dropped = None;
@@ -555,6 +557,7 @@ impl App {
         self.state.ai.scroll = 0;
         self.state.ai.scroll_x = 0;
         self.state.ai.follow = true;
+        self.state.ai.last_prompt_tokens = 0;
         self.state.ai.pending.clear();
         self.state.ai.waiting = None;
         self.state.ai.checkpoint = None;
@@ -677,6 +680,7 @@ impl App {
         self.ai_compacted = false;
         self.ai_compact_dropped = None;
         self.state.ai.busy = false;
+        self.state.ai.last_prompt_tokens = 0;
         // A successful fork appends the report after the checkpoint entry. A
         // fallback truncation cannot describe the session tree, so force one
         // snapshot entry on the next save.
@@ -1365,6 +1369,13 @@ impl App {
         self.start_ai_question(question);
     }
 
+    pub(crate) fn ai_context_pressure(&self, config: &crate::config::AiConfig) -> bool {
+        let max = config.max_context_tokens as u64;
+        max > 0
+            && self.state.ai.last_prompt_tokens > 0
+            && self.state.ai.last_prompt_tokens.saturating_mul(10) >= max.saturating_mul(9)
+    }
+
     fn ai_budget_reason(&self) -> Option<String> {
         let tokens = self
             .state
@@ -1427,7 +1438,12 @@ impl App {
         let config = self.state.config.ai.clone();
         let tools = self.ai_tool_definitions();
         let messages = self.ai_request_messages();
-        let plan = crate::ai::trim_plan(&messages, &tools, &config);
+        let mut trim_config = config.clone();
+        if self.ai_context_pressure(&config) {
+            trim_config.max_context_tokens =
+                (config.max_context_tokens.saturating_mul(3) / 4).max(512);
+        }
+        let plan = crate::ai::trim_plan(&messages, &tools, &trim_config);
         if config.compact_history && !self.ai_compacted && !plan.dropped.is_empty() {
             self.ai_compacted = true;
             self.ai_compact_dropped = Some(plan.dropped.len());
@@ -1461,7 +1477,7 @@ impl App {
             "model": config.model.clone(),
         });
         self.plugin_event_data("turn_start", turn);
-        let stats = crate::ai::trim_stats(&messages, &tools, &config);
+        let stats = crate::ai::trim_stats(&messages, &tools, &trim_config);
         self.ai_request_trace = Some(super::AiRequestTrace {
             round: self.state.ai.rounds,
             model: config.model.clone(),
@@ -1529,6 +1545,20 @@ impl App {
             .and_then(|tools| tools.iter().find(|candidate| candidate.name == tool))
             .map(|tool| tool.capability().to_string())
             .unwrap_or_else(|| "unknown".to_string())
+    }
+
+    pub(crate) fn ai_tool_schema(&self, server: &str, tool: &str) -> Option<Value> {
+        if server == crate::native::SERVER {
+            return crate::native::tools()
+                .into_iter()
+                .find(|(name, _)| *name == tool)
+                .map(|(_, schema)| schema);
+        }
+        self.mcp
+            .as_ref()
+            .and_then(|mcp| mcp.tools(server))
+            .and_then(|tools| tools.iter().find(|candidate| candidate.name == tool))
+            .map(|tool| tool.input_schema.clone())
     }
 
     pub(crate) fn ai_tool_definitions(&mut self) -> Vec<Value> {
@@ -1856,6 +1886,7 @@ impl App {
 
     pub(crate) fn replace_compacted(&mut self, dropped: usize, summary: &str) {
         self.state.ai.checkpoint = None;
+        self.state.ai.last_prompt_tokens = 0;
         let mut removed = 0;
         let mut index = 0;
         while removed < dropped && index < self.state.ai.conversation.len() {
@@ -1918,6 +1949,9 @@ impl App {
             .ai
             .completion_tokens
             .saturating_add(reply.completion_tokens.unwrap_or(0));
+        if let Some(prompt) = reply.prompt_tokens {
+            self.state.ai.last_prompt_tokens = prompt;
+        }
         self.record_reply_trace(&reply);
         let tool_calls = reply.tool_calls.len();
         self.state.ai.conversation.push(reply.message);
@@ -1976,6 +2010,31 @@ impl App {
                 continue;
             };
             let capability = self.ai_tool_capability(&server, &tool);
+            if let Some(schema) = self.ai_tool_schema(&server, &tool)
+                && let Err(error) = crate::ai::tool_args::validate(&schema, &call.arguments)
+            {
+                let content = format!("Invalid tool arguments: {error}");
+                super::audit::blocked(
+                    &self.state,
+                    &call.id,
+                    &server,
+                    &tool,
+                    &call.arguments,
+                    "invalid arguments",
+                );
+                self.state
+                    .ai
+                    .entries
+                    .push(format!("[error] {server}/{tool}: {content}"));
+                self.state.ai.conversation.push(json!({
+                    "role": "tool",
+                    "tool_call_id": call.id.clone(),
+                    "content": content
+                }));
+                self.plugin_tool_result(&call.id, &server, &tool, true, content.chars().count());
+                handled_results += 1;
+                continue;
+            }
             self.state.ai.entries.push(format!(
                 "[tool] {server}/{tool} [{capability}] {}",
                 serde_json::to_string(&call.arguments).unwrap_or_default()
