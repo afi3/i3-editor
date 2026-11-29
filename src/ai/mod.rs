@@ -20,6 +20,8 @@ mod stream;
 pub use stream::{StreamEvent, StreamTask, spawn_stream};
 pub mod approval;
 pub mod rules;
+pub mod session;
+pub mod skills;
 
 #[derive(Clone, Debug)]
 pub struct ToolCall {
@@ -1072,6 +1074,7 @@ mod tests {
             if let Some(event) = task.try_recv() {
                 match event {
                     StreamEvent::Delta(delta) => deltas.push_str(&delta),
+                    StreamEvent::ToolCallDelta { .. } => {}
                     StreamEvent::Done(reply) => {
                         done = Some(reply);
                         break;

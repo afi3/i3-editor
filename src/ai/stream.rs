@@ -16,6 +16,11 @@ use super::{Reply, ToolCall, parse_reply, prepare_request};
 #[derive(Debug)]
 pub enum StreamEvent {
     Delta(String),
+    ToolCallDelta {
+        index: usize,
+        name: String,
+        arguments: String,
+    },
     Done(Reply),
     Error(String),
 }
@@ -402,10 +407,16 @@ fn handle_payload(
     {
         *sse_error = Some(message.to_string());
     }
-    if let Some(delta) = accumulator.push(&value)
+    let (text, tools) = accumulator.push(&value);
+    if let Some(delta) = text
         && sender.send(StreamEvent::Delta(delta)).is_err()
     {
         return Err("AI panel closed".to_string());
+    }
+    for tool in tools {
+        if sender.send(tool).is_err() {
+            return Err("AI panel closed".to_string());
+        }
     }
     Ok(())
 }
@@ -509,7 +520,7 @@ struct PartialCall {
 }
 
 impl Accumulator {
-    fn push(&mut self, value: &Value) -> Option<String> {
+    fn push(&mut self, value: &Value) -> (Option<String>, Vec<StreamEvent>) {
         if let Some(prompt) = value
             .pointer("/usage/prompt_tokens")
             .and_then(Value::as_u64)
@@ -522,8 +533,11 @@ impl Accumulator {
         {
             self.completion_tokens = Some(completion);
         }
-        let delta = value.pointer("/choices/0/delta")?;
+        let Some(delta) = value.pointer("/choices/0/delta") else {
+            return (None, Vec::new());
+        };
         let mut text = None;
+        let mut tools = Vec::new();
         if let Some(content) = delta.get("content").and_then(Value::as_str) {
             self.content.push_str(content);
             if !content.is_empty() {
@@ -534,20 +548,30 @@ impl Accumulator {
             for call in calls {
                 let index = call.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
                 let entry = self.calls.entry(index).or_default();
+                let mut changed = false;
                 if let Some(id) = call.get("id").and_then(Value::as_str) {
                     entry.id.push_str(id);
                 }
                 if let Some(function) = call.get("function") {
                     if let Some(name) = function.get("name").and_then(Value::as_str) {
                         entry.name.push_str(name);
+                        changed = true;
                     }
                     if let Some(arguments) = function.get("arguments").and_then(Value::as_str) {
                         entry.arguments.push_str(arguments);
+                        changed = true;
                     }
+                }
+                if changed {
+                    tools.push(StreamEvent::ToolCallDelta {
+                        index,
+                        name: entry.name.clone(),
+                        arguments: entry.arguments.clone(),
+                    });
                 }
             }
         }
-        text
+        (text, tools)
     }
 
     fn finish(self) -> Result<Reply, String> {
@@ -646,6 +670,33 @@ mod tests {
     fn an_error_payload_is_captured_from_the_stream() {
         let body = consume("data: {\"error\":{\"message\":\"quota exhausted\"}}\n\n");
         assert_eq!(body.sse_error.as_deref(), Some("quota exhausted"));
+    }
+
+    #[test]
+    fn tool_argument_fragments_emit_accumulated_previews() {
+        let mut accumulator = Accumulator::default();
+        let (_, tools) = accumulator.push(&json!({
+            "choices": [{"delta": {"tool_calls": [{
+                "index": 0,
+                "function": {"name": "read", "arguments": "{\"path\""}
+            }]}}]
+        }));
+        assert!(matches!(
+            &tools[0],
+            StreamEvent::ToolCallDelta { name, arguments, .. }
+                if name.as_str() == "read" && arguments.as_str() == "{\"path\""
+        ));
+        let (_, tools) = accumulator.push(&json!({
+            "choices": [{"delta": {"tool_calls": [{
+                "index": 0,
+                "function": {"arguments": ":\"a.rs\"}"}
+            }]}}]
+        }));
+        assert!(matches!(
+            &tools[0],
+            StreamEvent::ToolCallDelta { name, arguments, .. }
+                if name.as_str() == "read" && arguments.as_str() == "{\"path\":\"a.rs\"}"
+        ));
     }
 
     #[test]

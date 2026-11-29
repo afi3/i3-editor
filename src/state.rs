@@ -322,6 +322,8 @@ pub struct AiPanel {
     pub waiting: Option<AiWaiting>,
     /// Session-only `server/tool` grants made with the approval prompt.
     pub session_grants: std::collections::BTreeSet<String>,
+    /// Streaming tool-call index to transcript preview line.
+    pub tool_preview: std::collections::BTreeMap<usize, usize>,
     pub rounds: usize,
     pub queued_question: Option<String>,
     pub attachments: Vec<AiAttachment>,
@@ -348,6 +350,7 @@ impl Default for AiPanel {
             pending: std::collections::VecDeque::new(),
             waiting: None,
             session_grants: std::collections::BTreeSet::new(),
+            tool_preview: std::collections::BTreeMap::new(),
             rounds: 0,
             queued_question: None,
             attachments: Vec::new(),

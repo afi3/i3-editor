@@ -58,6 +58,8 @@ impl App {
             ai_request_trace: None,
             ai_compact_dropped: None,
             ai_compacted: false,
+            ai_session: None,
+            ai_session_appended: 0,
             project_task: None,
             selecting: None,
             enhanced: false,
@@ -184,6 +186,10 @@ pub struct App {
     pub(crate) ai_compact_dropped: Option<usize>,
     /// One compaction attempt per request chain, so a summary cannot loop.
     pub(crate) ai_compacted: bool,
+    /// Append-only session log; `None` until a message must be persisted.
+    pub(crate) ai_session: Option<crate::ai::session::Session>,
+    /// Number of conversation messages already present in the session log.
+    pub(crate) ai_session_appended: usize,
     /// Running Find in Files scan, if any.
     pub(crate) project_task: Option<crate::project_search::Task>,
     /// Pane whose text is being selected by a mouse drag.
@@ -372,6 +378,8 @@ impl App {
             ai_request_trace: None,
             ai_compact_dropped: None,
             ai_compacted: false,
+            ai_session: None,
+            ai_session_appended: 0,
             project_task: None,
             selecting: None,
             enhanced,
@@ -451,6 +459,11 @@ impl App {
         app.open_targets(files)?;
         app.load_recoveries();
         app.apply_document_indents();
+        let session_data = serde_json::json!({
+            "cwd": app.state.explorer.root.display().to_string(),
+            "model": app.state.config.ai.model,
+        });
+        app.plugin_event_data("session_start", session_data);
         app.refresh_plugin_status();
         app.state.ui.message = startup_message(&app.state.warnings);
         Ok(app)

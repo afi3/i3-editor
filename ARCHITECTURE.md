@@ -325,8 +325,10 @@ cannot follow a Lua thread); `io`/`os` are added only by capability, and
 `package` is never loaded. Each plugin gets API tables whose closures record
 command ids, key combos, event hooks, and statusline hooks in a shared
 `Registry`. Callbacks are Lua functions stored in a hidden table; invoking one
-sets a per-call `__i3_ctx` snapshot (`path`, language, cursor, selections) that
-the read-only `editor` table reads. A per-call instruction hook aborts past the
+sets a per-call `__i3_ctx` snapshot (`path`, language, cursor, selections, and
+an optional JSON `event` payload) that the read-only `editor` table reads.
+`editor.event()` exposes the payload for the harness events `session_start`,
+`turn_start`, `turn_end`, `tool_call`, and `tool_result`. A per-call instruction hook aborts past the
 time budget, a depth counter stops re-entrancy, and repeated errors disable a
 plugin. Reloading replaces both the Lua state and the registry, which unregisters
 everything atomically. The watcher watches the plugin directory next to
@@ -458,6 +460,16 @@ exec. Every call closes with exactly one tool result, and MCP results carry the
 AI call id so a late result cannot satisfy a newer call. Results above
 `max_tool_output_chars` are written under the config `ai_output/` directory and
 replaced with a preview plus an id; `native/read_output` reads them by id.
+With `persist_history`, the conversation is an append-only
+`<config>/i3-editor/ai_session.jsonl`: each entry has an id and parent id, load
+walks back from the last entry to rebuild the active branch, a compaction entry
+clears earlier messages and replays its summary as user context, and a
+malformed tail is skipped. `ai_history.json` keeps the transcript and remains
+the fallback when the session log is absent. Workspace skills are discovered
+from `skills/<name>/SKILL.md`; only name, description, and path enter the
+dynamic system block, and the body is read on demand. Streaming tool-call
+fragments update one preview line per call, removed when the final reply
+arrives.
 Each decision and result is appended to `<config>/i3-editor/audit.jsonl` with
 redacted arguments. Every model request also appends one `model_request` record
 (round, model, sent/original message counts, estimated tokens, latency, stop

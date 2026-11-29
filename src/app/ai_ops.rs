@@ -79,6 +79,7 @@ impl App {
             .ai
             .entries
             .push("AI conversation cleared.".to_string());
+        self.clear_ai_tool_previews();
         self.state.ai.conversation.clear();
         self.state.ai.session_grants.clear();
         self.state.ai.input.clear();
@@ -302,6 +303,7 @@ impl App {
 
     fn cancel_ai_turn(&mut self) {
         self.record_ai_trace("cancelled", None, None, 0);
+        self.clear_ai_tool_previews();
         self.ai_compact_dropped = None;
         self.ai_compacted = false;
         self.remove_compacting_entry();
@@ -327,11 +329,19 @@ impl App {
             self.mcp_subscriptions
                 .retain(|(server, _)| server != &waiting.server);
             super::audit::result(&self.state, &waiting, "cancelled", None);
+            let content = "Tool call cancelled.";
             self.state.ai.conversation.push(json!({
                 "role": "tool",
-                "tool_call_id": waiting.id,
-                "content": "Tool call cancelled."
+                "tool_call_id": waiting.id.clone(),
+                "content": content
             }));
+            self.plugin_tool_result(
+                &waiting.id,
+                &waiting.server,
+                &waiting.tool,
+                true,
+                content.chars().count(),
+            );
         }
         let pending: Vec<AiToolCall> = self.state.ai.pending.drain(..).collect();
         for call in pending {
@@ -343,11 +353,19 @@ impl App {
                 &call.arguments,
                 "cancelled before execution",
             );
+            let content = "Tool call cancelled.";
             self.state.ai.conversation.push(json!({
                 "role": "tool",
-                "tool_call_id": call.id,
-                "content": "Tool call cancelled."
+                "tool_call_id": call.id.clone(),
+                "content": content
             }));
+            self.plugin_tool_result(
+                &call.id,
+                &call.server,
+                &call.tool,
+                true,
+                content.chars().count(),
+            );
         }
         self.state.ai.busy = false;
         if self.background_agent {
@@ -358,6 +376,7 @@ impl App {
         }
         self.background_agent = false;
         self.state.ai.entries.push("[cancelled]".to_string());
+        self.plugin_turn_end("cancelled", 0);
         self.save_ai_history();
         self.dirty = true;
     }
@@ -445,6 +464,13 @@ impl App {
         if self.state.config.ai.workspace_memory {
             let memory = crate::ai::rules::load_memory(&self.state.explorer.root);
             append_instruction_block(&mut prompt, "workspace_memory", &memory);
+        }
+        let skills = crate::ai::skills::discover_block(&self.state.explorer.root);
+        if !skills.is_empty() {
+            if !prompt.is_empty() {
+                prompt.push_str("\n\n");
+            }
+            prompt.push_str(&skills);
         }
         prompt
     }
@@ -1071,6 +1097,7 @@ impl App {
             .ai
             .conversation
             .push(json!({"role": "user", "content": question}));
+        self.save_ai_history();
         self.start_ai_request();
     }
 
@@ -1121,6 +1148,7 @@ impl App {
         } else {
             self.state.ai.busy = false;
         }
+        self.save_ai_history();
         self.dirty = true;
     }
 
@@ -1176,6 +1204,11 @@ impl App {
         }
         self.ai_compacted = false;
         self.state.ai.rounds += 1;
+        let turn = json!({
+            "round": self.state.ai.rounds,
+            "model": config.model.clone(),
+        });
+        self.plugin_event_data("turn_start", turn);
         let stats = crate::ai::trim_stats(&messages, &tools, &config);
         self.ai_request_trace = Some(super::AiRequestTrace {
             round: self.state.ai.rounds,
@@ -1326,6 +1359,7 @@ impl App {
             Ok(reply) => self.finish_ai_reply(reply, false),
             Err(error) => {
                 self.record_ai_trace("error", None, None, 0);
+                self.plugin_turn_end("error", 0);
                 if self.background_agent {
                     self.objective_queue = false;
                     self.finish_objective("blocked");
@@ -1351,10 +1385,16 @@ impl App {
         for event in events {
             match event {
                 crate::ai::StreamEvent::Delta(delta) => self.push_stream_delta(&delta),
+                crate::ai::StreamEvent::ToolCallDelta {
+                    index,
+                    name,
+                    arguments,
+                } => self.push_stream_tool(index, &name, &arguments),
                 crate::ai::StreamEvent::Done(reply) => {
                     self.ai_stream = None;
                     self.state.ai.busy = false;
                     self.remove_thinking_entry();
+                    self.clear_ai_tool_previews();
                     let streamed = self.ai_streamed;
                     self.ai_streamed = false;
                     self.finish_ai_reply(reply, streamed);
@@ -1363,8 +1403,10 @@ impl App {
                 crate::ai::StreamEvent::Error(error) => {
                     let was_streamed = self.ai_streamed;
                     self.ai_stream = None;
+                    self.clear_ai_tool_previews();
                     self.ai_streamed = false;
                     self.record_ai_trace("error", None, None, 0);
+                    self.plugin_turn_end("error", 0);
                     if self.background_agent {
                         self.objective_queue = false;
                         self.finish_objective("blocked");
@@ -1402,6 +1444,38 @@ impl App {
         self.state.ai.entries.push(format!("[assistant] {delta}"));
     }
 
+    fn push_stream_tool(&mut self, index: usize, name: &str, arguments: &str) {
+        if name.is_empty() {
+            return;
+        }
+        self.remove_thinking_entry();
+        let preview = format!("[tool] {name} {}", crate::ai::truncate_text(arguments, 300));
+        if let Some(position) = self.state.ai.tool_preview.get(&index).copied() {
+            if let Some(line) = self.state.ai.entries.get_mut(position) {
+                *line = preview;
+                self.dirty = true;
+                return;
+            }
+            self.state.ai.tool_preview.remove(&index);
+        }
+        self.state.ai.entries.push(preview);
+        let position = self.state.ai.entries.len() - 1;
+        self.state.ai.tool_preview.insert(index, position);
+        self.dirty = true;
+    }
+
+    fn clear_ai_tool_previews(&mut self) {
+        let mut positions: Vec<usize> = self.state.ai.tool_preview.values().copied().collect();
+        positions.sort_unstable();
+        positions.dedup();
+        for position in positions.into_iter().rev() {
+            if position < self.state.ai.entries.len() {
+                self.state.ai.entries.remove(position);
+            }
+        }
+        self.state.ai.tool_preview.clear();
+    }
+
     fn remove_thinking_entry(&mut self) {
         if self
             .state
@@ -1437,6 +1511,33 @@ impl App {
             tool_calls,
         };
         super::audit::model_request(&self.state, &call);
+    }
+
+    fn plugin_turn_end(&mut self, stop: &str, tool_calls: usize) {
+        let data = json!({
+            "round": self.state.ai.rounds,
+            "stop": stop,
+            "tool_calls": tool_calls,
+        });
+        self.plugin_event_data("turn_end", data);
+    }
+
+    pub(crate) fn plugin_tool_result(
+        &mut self,
+        id: &str,
+        server: &str,
+        tool: &str,
+        is_error: bool,
+        chars: usize,
+    ) {
+        let data = json!({
+            "id": id,
+            "server": server,
+            "tool": tool,
+            "error": is_error,
+            "chars": chars,
+        });
+        self.plugin_event_data("tool_result", data);
     }
 
     fn record_reply_trace(&mut self, reply: &crate::ai::Reply) {
@@ -1516,26 +1617,41 @@ impl App {
             self.state.ai.conversation.remove(index);
             removed += 1;
         }
-        if summary.is_empty() {
-            return;
-        }
         let summary = crate::ai::truncate_text(summary, 4_000);
-        let position = self
-            .state
-            .ai
-            .conversation
-            .iter()
-            .take_while(|message| message.get("role").and_then(Value::as_str) == Some("system"))
-            .count();
-        // A summary is context, not a new instruction block: keeping it out of
-        // the system prefix preserves prompt-cache stability and turn ordering.
-        self.state.ai.conversation.insert(
-            position,
-            json!({
-                "role": "user",
-                "content": format!("<conversation_summary>\n{summary}\n</conversation_summary>")
-            }),
-        );
+        if !summary.is_empty() {
+            let position = self
+                .state
+                .ai
+                .conversation
+                .iter()
+                .take_while(|message| message.get("role").and_then(Value::as_str) == Some("system"))
+                .count();
+            // A summary is context, not a new instruction block: keeping it out
+            // of the system prefix preserves prompt-cache stability and turn
+            // ordering.
+            self.state.ai.conversation.insert(
+                position,
+                json!({
+                    "role": "user",
+                    "content": format!("<conversation_summary>\n{summary}\n</conversation_summary>")
+                }),
+            );
+        }
+        if self.state.config.ai.persist_history {
+            self.ensure_ai_session();
+            if let Some(session) = self.ai_session.as_mut() {
+                match session.compact(&summary, dropped) {
+                    Ok(()) => {
+                        self.ai_session_appended = self.state.ai.conversation.len();
+                    }
+                    Err(error) => {
+                        self.ai_session_appended = 0;
+                        self.notify(format!("AI session not compacted: {error}"));
+                    }
+                }
+            }
+            self.save_ai_history();
+        }
     }
 
     fn finish_ai_reply(&mut self, reply: crate::ai::Reply, streamed: bool) {
@@ -1550,6 +1666,7 @@ impl App {
             .completion_tokens
             .saturating_add(reply.completion_tokens.unwrap_or(0));
         self.record_reply_trace(&reply);
+        let tool_calls = reply.tool_calls.len();
         self.state.ai.conversation.push(reply.message);
         if !streamed && let Some(content) = reply.content.filter(|text| !text.is_empty()) {
             self.state
@@ -1559,17 +1676,26 @@ impl App {
         }
         if let Some(reason) = self.ai_budget_reason() {
             for call in &reply.tool_calls {
+                let content = format!("Tool not run: {reason}");
                 self.state.ai.conversation.push(json!({
                     "role": "tool",
-                    "tool_call_id": call.id,
-                    "content": format!("Tool not run: {reason}")
+                    "tool_call_id": call.id.clone(),
+                    "content": content
                 }));
                 self.state
                     .ai
                     .entries
                     .push(format!("[blocked] {}/{}: {reason}", call.name, call.id));
+                self.plugin_tool_result(
+                    &call.id,
+                    "model",
+                    &call.name,
+                    true,
+                    content.chars().count(),
+                );
             }
             self.close_pending_ai_tools(&format!("Tool not run: {reason}"), "budget");
+            self.plugin_turn_end("budget", tool_calls);
             self.stop_for_budget(&reason);
             return;
         }
@@ -1644,6 +1770,7 @@ impl App {
                 arguments: call.arguments,
             });
         }
+        self.plugin_turn_end("reply", tool_calls);
         if self.state.ai.pending.is_empty() {
             if handled_results > 0 {
                 // The model received tool results and must be allowed to react
@@ -1757,9 +1884,16 @@ impl App {
             );
             self.state.ai.conversation.push(json!({
                 "role": "tool",
-                "tool_call_id": call.id,
+                "tool_call_id": call.id.clone(),
                 "content": content
             }));
+            self.plugin_tool_result(
+                &call.id,
+                &call.server,
+                &call.tool,
+                true,
+                content.chars().count(),
+            );
         }
     }
 
@@ -1781,6 +1915,14 @@ impl App {
             self.save_ai_history();
             return;
         }
+        let call_data = json!({
+            "id": call.id.clone(),
+            "server": call.server.clone(),
+            "tool": call.tool.clone(),
+            "capability": call.capability.clone(),
+            "arguments": call.arguments.clone(),
+        });
+        self.plugin_event_data("tool_call", call_data);
         if call.server == crate::native::SERVER {
             self.state.ai.pending.pop_front();
             self.allow_native_tool(call);
@@ -2227,11 +2369,19 @@ impl App {
         let calls: Vec<AiToolCall> = self.state.ai.pending.drain(..).collect();
         for call in calls {
             super::audit::decision(&self.state, &call, "denied");
+            let content = "Tool call denied by user.";
             self.state.ai.conversation.push(json!({
                 "role": "tool",
-                "tool_call_id": call.id,
-                "content": "Tool call denied by user."
+                "tool_call_id": call.id.clone(),
+                "content": content
             }));
+            self.plugin_tool_result(
+                &call.id,
+                &call.server,
+                &call.tool,
+                true,
+                content.chars().count(),
+            );
         }
         self.state
             .ai
@@ -2285,6 +2435,7 @@ impl App {
                 "chars": text.chars().count(),
             }),
         );
+        self.plugin_tool_result(&waiting.id, server, tool, is_error, text.chars().count());
         self.state.ai.conversation.push(json!({
             "role": "tool",
             "tool_call_id": waiting.id,
@@ -2342,11 +2493,24 @@ impl App {
         if !self.state.config.ai.persist_history {
             return;
         }
-        let Some(history) = crate::ai_history::load() else {
-            return;
-        };
-        self.state.ai.entries = history.entries;
-        self.state.ai.conversation = history.conversation;
+        let history = crate::ai_history::load();
+        if let Some(history) = &history {
+            self.state.ai.entries = history.entries.clone();
+        }
+        match crate::ai::session::load(&self.state.explorer.root) {
+            Ok(Some(loaded)) => {
+                self.state.ai.conversation = loaded.messages;
+                self.ai_session = Some(loaded.session);
+                self.ai_session_appended = self.state.ai.conversation.len();
+            }
+            Ok(None) | Err(_) => {
+                // No session log yet (or it is unreadable): keep the legacy
+                // snapshot as the fallback source for the conversation.
+                if let Some(history) = history {
+                    self.state.ai.conversation = history.conversation;
+                }
+            }
+        }
         Self::repair_dangling_tool_calls(&mut self.state.ai.conversation);
     }
 
@@ -2427,10 +2591,35 @@ impl App {
         if let Err(error) = crate::ai_history::save(&history) {
             self.notify(format!("AI history not saved: {error}"));
         }
+        self.sync_ai_session();
     }
 
-    fn remove_ai_history(&self) {
+    fn ensure_ai_session(&mut self) {
+        if !self.state.config.ai.persist_history || self.ai_session.is_some() {
+            return;
+        }
+        match crate::ai::session::open(&self.state.explorer.root) {
+            Ok(session) => self.ai_session = Some(session),
+            Err(error) => self.notify(format!("AI session not opened: {error}")),
+        }
+    }
+
+    fn sync_ai_session(&mut self) {
+        self.ensure_ai_session();
+        let Some(session) = self.ai_session.as_mut() else {
+            return;
+        };
+        if let Err(error) = session.sync(&self.state.ai.conversation, &mut self.ai_session_appended)
+        {
+            self.notify(format!("AI session not saved: {error}"));
+        }
+    }
+
+    fn remove_ai_history(&mut self) {
         crate::ai_history::remove();
+        crate::ai::session::remove();
+        self.ai_session = None;
+        self.ai_session_appended = 0;
     }
 }
 

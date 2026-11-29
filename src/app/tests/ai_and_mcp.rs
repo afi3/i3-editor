@@ -2489,6 +2489,40 @@ fn model_trace_records_latency_usage_and_lists_in_overlay() {
 }
 
 #[test]
+fn workspace_skills_are_listed_in_the_dynamic_context() {
+    let (mut app, dir) = fixture("x\n");
+    let skill = dir.join("skills/review");
+    std::fs::create_dir_all(&skill).expect("skill dir");
+    std::fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: review\ndescription: Check diffs for regressions\n---\nbody\n",
+    )
+    .expect("skill");
+    let messages = app.ai_request_messages();
+    assert_eq!(messages[0]["role"], "system");
+    assert!(
+        !messages[0]["content"]
+            .as_str()
+            .is_some_and(|text| text.contains("Check diffs")),
+        "skills belong to the dynamic block"
+    );
+    assert!(
+        messages[1]["content"]
+            .as_str()
+            .is_some_and(|text| text.contains("<available_skills>")
+                && text.contains("review: Check diffs for regressions")),
+        "{:?}",
+        messages[1]
+    );
+    app.state.ai.conversation.push(serde_json::json!({
+        "role": "user",
+        "content": "hi",
+    }));
+    assert_eq!(app.ai_request_messages()[1]["role"], "system");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn approval_mode_grants_and_restricted_folders_resolve_in_order() {
     use crate::ai::approval::Decision;
     use crate::state::AiToolCall;

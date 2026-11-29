@@ -1,0 +1,443 @@
+//! Append-only JSONL session storage for the AI conversation.
+//!
+//! Every entry carries an id and parent id. The active path is rebuilt from the
+//! last entry, so a branch is just a later entry whose parent points at an
+//! earlier one. Compaction entries clear the messages before them and replay
+//! the stored summary as user context.
+
+use std::collections::HashMap;
+use std::fs::{self, OpenOptions};
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde_json::{Value, json};
+
+pub const VERSION: u8 = 1;
+const FILE: &str = "ai_session.jsonl";
+
+pub struct Session {
+    path: PathBuf,
+    last_id: Option<String>,
+    next_id: u64,
+}
+
+pub struct Loaded {
+    pub session: Session,
+    pub messages: Vec<Value>,
+}
+
+struct RawEntry {
+    id: String,
+    parent: Option<String>,
+    kind: String,
+    message: Option<Value>,
+    summary: Option<String>,
+    messages: Option<Vec<Value>>,
+}
+
+fn session_path() -> Option<PathBuf> {
+    crate::config::config_dir().map(|dir| dir.join(FILE))
+}
+
+pub fn load(root: &Path) -> Result<Option<Loaded>, String> {
+    let Some(path) = session_path() else {
+        return Ok(None);
+    };
+    if !path.is_file() {
+        return Ok(None);
+    }
+    load_at(&path, root)
+}
+
+/// Open the existing session or create a new header at the fixed path.
+pub fn open(root: &Path) -> Result<Session, String> {
+    let path = session_path().ok_or_else(|| "config directory is unavailable".to_string())?;
+    open_at(&path, root)
+}
+
+pub fn remove() {
+    if let Some(path) = session_path() {
+        remove_at(&path);
+    }
+}
+
+fn remove_at(path: &Path) {
+    let _ = fs::remove_file(path);
+}
+
+fn open_at(path: &Path, root: &Path) -> Result<Session, String> {
+    if path.is_file() {
+        match load_at(path, root) {
+            Ok(Some(loaded)) => return Ok(loaded.session),
+            Ok(None) => {}
+            Err(_) => {
+                // Keep the damaged file for inspection and start a clean one.
+                let corrupt = path.with_extension("jsonl.corrupt");
+                let _ = fs::rename(path, corrupt);
+            }
+        }
+    }
+    create_header(path, root)?;
+    Ok(Session {
+        path: path.to_path_buf(),
+        last_id: None,
+        next_id: 1,
+    })
+}
+
+fn create_header(path: &Path, root: &Path) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|error| format!("session dir: {error}"))?;
+    }
+    let mut options = OpenOptions::new();
+    options.create(true).truncate(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(path)
+        .map_err(|error| format!("session header: {error}"))?;
+    let header = json!({
+        "type": "session",
+        "version": VERSION,
+        "id": unique_id(),
+        "timestamp": unix_seconds(),
+        "cwd": root.display().to_string()
+    });
+    let line = serde_json::to_string(&header).map_err(|error| error.to_string())?;
+    file.write_all(line.as_bytes())
+        .and_then(|_| file.write_all(b"\n"))
+        .and_then(|_| file.sync_data())
+        .map_err(|error| format!("session header: {error}"))
+}
+
+fn load_at(path: &Path, _root: &Path) -> Result<Option<Loaded>, String> {
+    let file = fs::File::open(path).map_err(|error| format!("session read: {error}"))?;
+    let mut header = false;
+    let mut entries: Vec<RawEntry> = Vec::new();
+    for line in BufReader::new(file).lines() {
+        let line = match line {
+            Ok(line) => line,
+            // A truncated final line is the normal crash shape.
+            Err(_) => break,
+        };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(&line) else {
+            // Ignore a partial tail; earlier entries remain valid.
+            continue;
+        };
+        if !header {
+            if value.get("type").and_then(Value::as_str) != Some("session") {
+                return Err("session file has no header".to_string());
+            }
+            header = true;
+            continue;
+        }
+        let Some(id) = value.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let kind = value
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        entries.push(RawEntry {
+            id: id.to_string(),
+            parent: value
+                .get("parentId")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            kind: kind.to_string(),
+            message: value.get("message").cloned(),
+            summary: value
+                .get("summary")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            messages: value.get("messages").and_then(Value::as_array).cloned(),
+        });
+    }
+    if !header {
+        return Err("session file has no header".to_string());
+    }
+    let Some(leaf) = entries.last().map(|entry| entry.id.clone()) else {
+        return Ok(Some(Loaded {
+            session: Session {
+                path: path.to_path_buf(),
+                last_id: None,
+                next_id: 1,
+            },
+            messages: Vec::new(),
+        }));
+    };
+    let by_id: HashMap<&str, &RawEntry> = entries
+        .iter()
+        .map(|entry| (entry.id.as_str(), entry))
+        .collect();
+    let mut path_ids = Vec::new();
+    let mut cursor = Some(leaf.as_str());
+    while let Some(id) = cursor {
+        let Some(entry) = by_id.get(id) else {
+            break;
+        };
+        path_ids.push(id);
+        cursor = entry.parent.as_deref();
+    }
+    path_ids.reverse();
+    let mut messages = Vec::new();
+    for id in path_ids {
+        let Some(entry) = by_id.get(id) else {
+            continue;
+        };
+        match entry.kind.as_str() {
+            "message" => {
+                if let Some(message) = &entry.message {
+                    messages.push(message.clone());
+                }
+            }
+            "compaction" => {
+                messages.clear();
+                if let Some(summary) = entry.summary.as_deref().filter(|text| !text.is_empty()) {
+                    messages.push(json!({
+                        "role": "user",
+                        "content": format!("<conversation_summary>\n{summary}\n</conversation_summary>")
+                    }));
+                }
+            }
+            "snapshot" => {
+                if let Some(snapshot) = &entry.messages {
+                    messages = snapshot.clone();
+                }
+            }
+            _ => {}
+        }
+    }
+    let next_id = entries.len() as u64 + 1;
+    Ok(Some(Loaded {
+        session: Session {
+            path: path.to_path_buf(),
+            last_id: Some(leaf),
+            next_id,
+        },
+        messages,
+    }))
+}
+
+impl Session {
+    pub fn append_message(&mut self, message: &Value) -> Result<(), String> {
+        self.append("message", json!({"message": message}))
+    }
+
+    /// Append a message whose parent is an older entry; used to branch without
+    /// rewriting the file.
+    #[cfg(test)]
+    pub fn append_message_to(
+        &mut self,
+        parent: Option<&str>,
+        message: &Value,
+    ) -> Result<(), String> {
+        self.append_with_parent(
+            "message",
+            json!({"message": message}),
+            parent.map(str::to_string),
+        )
+    }
+
+    pub fn compact(&mut self, summary: &str, dropped: usize) -> Result<(), String> {
+        self.append(
+            "compaction",
+            json!({"summary": summary, "dropped": dropped}),
+        )
+    }
+
+    /// Append messages that grew at the end. A conversation that shrank without
+    /// a compaction entry is stored as one snapshot entry.
+    pub fn sync(&mut self, conversation: &[Value], appended: &mut usize) -> Result<(), String> {
+        if *appended <= conversation.len() {
+            for message in &conversation[*appended..] {
+                self.append_message(message)?;
+                *appended += 1;
+            }
+            return Ok(());
+        }
+        self.append("snapshot", json!({"messages": conversation}))?;
+        *appended = conversation.len();
+        Ok(())
+    }
+
+    fn append(&mut self, kind: &str, payload: Value) -> Result<(), String> {
+        self.append_with_parent(kind, payload, self.last_id.clone())
+    }
+
+    fn append_with_parent(
+        &mut self,
+        kind: &str,
+        mut payload: Value,
+        parent: Option<String>,
+    ) -> Result<(), String> {
+        let id = format!("{:08x}", self.next_id);
+        self.next_id = self.next_id.saturating_add(1);
+        payload["type"] = Value::String(kind.to_string());
+        payload["id"] = Value::String(id.clone());
+        payload["parentId"] = parent.map(Value::String).unwrap_or(Value::Null);
+        append_line(&self.path, &payload)?;
+        self.last_id = Some(id);
+        Ok(())
+    }
+}
+
+fn append_line(path: &Path, value: &Value) -> Result<(), String> {
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(path)
+        .map_err(|error| format!("session append: {error}"))?;
+    let line = serde_json::to_string(value).map_err(|error| error.to_string())?;
+    file.write_all(line.as_bytes())
+        .and_then(|_| file.write_all(b"\n"))
+        .and_then(|_| file.sync_data())
+        .map_err(|error| format!("session append: {error}"))
+}
+
+fn unique_id() -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or_default();
+    format!("{nanos:032x}")
+}
+
+fn unix_seconds() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("i3-session-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("dir");
+        dir
+    }
+
+    #[test]
+    fn compaction_replays_as_user_context() {
+        let dir = temp_dir("compaction");
+        let path = dir.join(FILE);
+        let mut session = open_at(&path, &dir).expect("open");
+        session
+            .append_message(&json!({"role":"user","content":"old"}))
+            .expect("message");
+        session
+            .append_message(&json!({"role":"assistant","content":"answer"}))
+            .expect("message");
+        session
+            .compact("The user asked about old.", 2)
+            .expect("compact");
+        session
+            .append_message(&json!({"role":"user","content":"new"}))
+            .expect("message");
+
+        let loaded = load_at(&path, &dir).expect("load").expect("session");
+        assert_eq!(loaded.messages.len(), 2);
+        assert_eq!(loaded.messages[0]["role"], "user");
+        assert!(
+            loaded.messages[0]["content"]
+                .as_str()
+                .is_some_and(|text| text.contains("<conversation_summary>")),
+            "{:?}",
+            loaded.messages
+        );
+        assert_eq!(loaded.messages[1]["content"], "new");
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn the_last_branch_wins() {
+        let dir = temp_dir("branch");
+        let path = dir.join(FILE);
+        let mut session = open_at(&path, &dir).expect("open");
+        session
+            .append_message(&json!({"role":"user","content":"root"}))
+            .expect("root");
+        let root = session.last_id.clone().expect("root id");
+        session
+            .append_message(&json!({"role":"assistant","content":"main"}))
+            .expect("main");
+        session
+            .append_message_to(Some(&root), &json!({"role":"assistant","content":"branch"}))
+            .expect("branch");
+
+        let loaded = load_at(&path, &dir).expect("load").expect("session");
+        assert_eq!(loaded.messages.len(), 2);
+        assert_eq!(loaded.messages[0]["content"], "root");
+        assert_eq!(loaded.messages[1]["content"], "branch");
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn sync_appends_new_messages_and_snapshots_a_shrink() {
+        let dir = temp_dir("sync");
+        let path = dir.join(FILE);
+        let mut session = open_at(&path, &dir).expect("open");
+        let mut appended = 0;
+        let first = vec![
+            json!({"role":"user","content":"one"}),
+            json!({"role":"assistant","content":"two"}),
+        ];
+        session.sync(&first, &mut appended).expect("sync");
+        assert_eq!(appended, 2);
+
+        let grown = vec![
+            first[0].clone(),
+            first[1].clone(),
+            json!({"role":"user","content":"three"}),
+        ];
+        session.sync(&grown, &mut appended).expect("sync");
+        assert_eq!(appended, 3);
+        let loaded = load_at(&path, &dir).expect("load").expect("session");
+        assert_eq!(loaded.messages.len(), 3);
+
+        // A rewrite that bypassed compaction falls back to one snapshot entry.
+        let shrunk = vec![json!({"role":"user","content":"replacement"})];
+        let mut stale = 3;
+        session.sync(&shrunk, &mut stale).expect("snapshot");
+        assert_eq!(stale, 1);
+        let loaded = load_at(&path, &dir).expect("load").expect("session");
+        assert_eq!(loaded.messages.len(), 1);
+        assert_eq!(loaded.messages[0]["content"], "replacement");
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_truncated_tail_does_not_lose_earlier_entries() {
+        let dir = temp_dir("truncated");
+        let path = dir.join(FILE);
+        let mut session = open_at(&path, &dir).expect("open");
+        session
+            .append_message(&json!({"role":"user","content":"kept"}))
+            .expect("message");
+        let mut file = OpenOptions::new().append(true).open(&path).expect("append");
+        file.write_all(b"{\"type\":\"message\",\"id\":")
+            .expect("tail");
+        drop(file);
+
+        let loaded = load_at(&path, &dir).expect("load").expect("session");
+        assert_eq!(loaded.messages.len(), 1);
+        assert_eq!(loaded.messages[0]["content"], "kept");
+        fs::remove_dir_all(dir).ok();
+    }
+}

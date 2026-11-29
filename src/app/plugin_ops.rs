@@ -39,6 +39,7 @@ impl App {
                         .collect()
                 })
                 .unwrap_or_default(),
+            event: None,
         }
     }
 
@@ -62,6 +63,20 @@ impl App {
             return;
         }
         let snapshot = self.plugin_snapshot();
+        if let Some(plugins) = self.plugins.as_mut() {
+            plugins.fire(event, &snapshot);
+        }
+        self.drain_plugin_warnings();
+        self.refresh_plugin_status();
+    }
+
+    /// Harness event with a JSON payload exposed as `ctx.event` in Lua.
+    pub(crate) fn plugin_event_data(&mut self, event: &str, data: serde_json::Value) {
+        if self.plugins.is_none() {
+            return;
+        }
+        let mut snapshot = self.plugin_snapshot();
+        snapshot.event = Some(data);
         if let Some(plugins) = self.plugins.as_mut() {
             plugins.fire(event, &snapshot);
         }

@@ -20,7 +20,7 @@ const MAX_DEPTH: usize = 4;
 const MAX_FAILURES: usize = 3;
 const INSTRUCTIONS_PER_HOOK: u32 = 10_000;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snapshot {
     pub path: Option<String>,
     pub language: String,
@@ -29,6 +29,8 @@ pub struct Snapshot {
     pub column: usize,
     /// Every selection/caret as `(start, end)` char offsets.
     pub selections: Vec<(usize, usize)>,
+    /// Harness payload; editor events leave it empty.
+    pub event: Option<serde_json::Value>,
 }
 
 struct CommandEntry {
@@ -497,7 +499,40 @@ fn set_context(lua: &Lua, snapshot: &Snapshot) -> mlua::Result<()> {
         selections.set(index + 1, item)?;
     }
     ctx.set("selections", selections)?;
+    match &snapshot.event {
+        Some(event) => ctx.set("event", json_to_lua(lua, event)?)?,
+        None => ctx.set("event", Value::Nil)?,
+    }
     lua.globals().set("__i3_ctx", ctx)
+}
+
+fn json_to_lua(lua: &Lua, value: &serde_json::Value) -> mlua::Result<Value> {
+    match value {
+        serde_json::Value::Null => Ok(Value::Nil),
+        serde_json::Value::Bool(value) => Ok(Value::Boolean(*value)),
+        serde_json::Value::Number(value) => {
+            if let Some(value) = value.as_i64() {
+                Ok(Value::Integer(value))
+            } else {
+                Ok(Value::Number(value.as_f64().unwrap_or_default()))
+            }
+        }
+        serde_json::Value::String(value) => Ok(Value::String(lua.create_string(value)?)),
+        serde_json::Value::Array(items) => {
+            let table = lua.create_table()?;
+            for (index, item) in items.iter().enumerate() {
+                table.set(index + 1, json_to_lua(lua, item)?)?;
+            }
+            Ok(Value::Table(table))
+        }
+        serde_json::Value::Object(map) => {
+            let table = lua.create_table()?;
+            for (key, item) in map {
+                table.set(key.as_str(), json_to_lua(lua, item)?)?;
+            }
+            Ok(Value::Table(table))
+        }
+    }
 }
 
 fn install_api(
@@ -567,9 +602,21 @@ fn install_api(
         events.set(
             "on",
             lua.create_function(move |lua, (event, function): (String, Function)| {
-                if !matches!(event.as_str(), "open" | "save" | "change" | "focus") {
+                if !matches!(
+                    event.as_str(),
+                    "open"
+                        | "save"
+                        | "change"
+                        | "focus"
+                        | "session_start"
+                        | "turn_start"
+                        | "turn_end"
+                        | "tool_call"
+                        | "tool_result"
+                ) {
                     return Err(mlua::Error::runtime(format!(
-                        "unknown event '{event}' (open, save, change, focus)"
+                        "unknown event '{event}' (open, save, change, focus, session_start, \
+                         turn_start, turn_end, tool_call, tool_result)"
                     )));
                 }
                 let callbacks: Table = lua.globals().get("__i3_callbacks")?;
@@ -641,6 +688,13 @@ fn install_api(
             ctx.get::<Table>("selections")
         })?,
     )?;
+    editor.set(
+        "event",
+        lua.create_function(|lua, _: ()| {
+            let ctx: Table = lua.globals().get("__i3_ctx")?;
+            ctx.get::<Value>("event")
+        })?,
+    )?;
     lua.globals().set("editor", editor)?;
 
     if allow_file {
@@ -704,6 +758,7 @@ mod tests {
             line: 2,
             column: 5,
             selections: vec![(1, 3), (7, 7)],
+            event: None,
         }
     }
 
@@ -869,6 +924,36 @@ end)
         let mut plugins = Plugins::new(dir.clone(), &config(true)).expect("plugins");
         plugins.fire("save", &snapshot());
         assert_eq!(std::fs::read_to_string(&marker).expect("marker"), "saved");
+        assert!(plugins.take_warnings().is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn harness_event_payload_is_visible_to_the_hook() {
+        let dir = dir("harness");
+        let marker = dir.join("event.txt");
+        std::fs::write(
+            dir.join("harness.lua"),
+            format!(
+                "events.on('tool_call', function()\n\
+                 local event = editor.event()\n\
+                 fs.write_file('{}', event.tool .. '|' .. event.arguments.path)\n\
+                 end)\n",
+                marker.display()
+            ),
+        )
+        .expect("write");
+        let mut plugins = Plugins::new(dir.clone(), &config(true)).expect("plugins");
+        let mut snapshot = snapshot();
+        snapshot.event = Some(serde_json::json!({
+            "tool": "read",
+            "arguments": {"path": "a.rs"},
+        }));
+        plugins.fire("tool_call", &snapshot);
+        assert_eq!(
+            std::fs::read_to_string(&marker).expect("marker"),
+            "read|a.rs"
+        );
         assert!(plugins.take_warnings().is_empty());
         std::fs::remove_dir_all(&dir).ok();
     }

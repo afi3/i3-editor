@@ -438,11 +438,19 @@ impl App {
             .is_some_and(|waiting| waiting.server == server);
         if waiting_matches && let Some(waiting) = self.state.ai.waiting.take() {
             super::audit::result(&self.state, &waiting, "error", Some(&message));
+            let content = format!("Tool call failed: {message}");
             self.state.ai.conversation.push(serde_json::json!({
                 "role": "tool",
-                "tool_call_id": waiting.id,
-                "content": format!("Tool call failed: {message}")
+                "tool_call_id": waiting.id.clone(),
+                "content": content
             }));
+            self.plugin_tool_result(
+                &waiting.id,
+                &waiting.server,
+                &waiting.tool,
+                true,
+                content.chars().count(),
+            );
         }
         let pending: Vec<crate::state::AiToolCall> = self
             .state
@@ -465,11 +473,19 @@ impl App {
                     &call.arguments,
                     &format!("server failed: {message}"),
                 );
+                let content = format!("Tool call not run: {message}");
                 self.state.ai.conversation.push(serde_json::json!({
                     "role": "tool",
-                    "tool_call_id": call.id,
-                    "content": format!("Tool call not run: {message}")
+                    "tool_call_id": call.id.clone(),
+                    "content": content
                 }));
+                self.plugin_tool_result(
+                    &call.id,
+                    &call.server,
+                    &call.tool,
+                    true,
+                    content.chars().count(),
+                );
             }
         }
         if waiting_matches || closed_pending {

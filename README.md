@@ -535,7 +535,7 @@ api_key_env = "OPENROUTER_API_KEY"
 api_key = ""                     # optional local override; prefer the env var
 timeout_secs = 60
 stream = true                    # SSE token streaming
-persist_history = false          # opt in to ai_history.json
+persist_history = false          # opt in to ai_history.json + ai_session.jsonl
 background_agents = false        # opt in to background tasks
 agent_auto_queue = false         # queue pending objectives after ai_queue_objectives
 background_auto_tools = []       # empty keeps write confirmation; e.g. ["native/edit_file"]
@@ -701,6 +701,26 @@ is unavailable; MCP servers are not sandboxed by this option.
   environment for normal use; `api_key` is available only as an explicit local
   config override and is not written by the editor.
 
+### Workspace skills
+
+A skill is `skills/<name>/SKILL.md` under the workspace root. Discovery is
+one level deep, capped at 100 skills, and reads only the first 64 KiB:
+
+```markdown
+---
+name: rust-review
+description: Review Rust changes for ownership and error-handling bugs
+---
+
+Read the changed files before proposing edits.
+```
+
+The dynamic system block lists each skill's name, description, and path; the
+body is not sent. The model reads it on demand with `native/read_file`, so a
+large skill never consumes context until it is relevant. A missing frontmatter
+name uses the directory name; a missing description uses the first non-heading
+body line.
+
 ### Native hashline tools
 
 The harness also exposes built-in tools, independent of MCP:
@@ -751,8 +771,11 @@ unavailable server or timeout does not block the turn.
 - The API key is read from `api_key_env`; leave it empty for a local
   OpenAI-compatible server without authentication.
 - Requests use SSE streaming by default, so assistant text appears as deltas
-  arrive; set `stream = false` to use the non-streaming path. The active file is
-  not attached unless you paste it into the prompt or enable `auto_context`.
+  arrive; set `stream = false` to use the non-streaming path. Tool-call argument
+  fragments update one `[tool]` preview line per call while the model streams;
+  the preview is removed when the call completes and the normal confirmation or
+  result line takes over. The active file is not attached unless you paste it
+  into the prompt or enable `auto_context`.
 - `ai_background` starts a background agent after `background_agents = true`.
   Read-only native/MCP tools run automatically; a write or destructive tool
   pauses the agent for explicit `y`/`n` approval unless it matches
@@ -776,9 +799,13 @@ unavailable server or timeout does not block the turn.
 - A plaintext `api_key` in a `config.toml` that other users can read is reported
   at startup; prefer the keyring or `api_key_env`, or `chmod 600` the file. The
   config directory itself is created (and tightened) to `0700`.
-- With `persist_history = true`, the transcript and conversation are saved to
-  `<config>/i3-editor/ai_history.json` and restored at the next start.
-  `ai_clear` removes both the visible history and that file. Tool output and
+- With `persist_history = true`, the transcript is saved to
+  `<config>/i3-editor/ai_history.json` and the conversation to an append-only
+  `<config>/i3-editor/ai_session.jsonl`. Session entries carry an id and parent
+  id; the active path is rebuilt from the last entry, a compaction entry clears
+  the messages before it and replays its summary as user context, and a
+  truncated tail is ignored. The old JSON conversation remains the fallback
+  when no session log exists. `ai_clear` removes both files. Tool output and
   arguments can contain sensitive data; enable this only for trusted projects.
 
 ### Git
@@ -862,6 +889,11 @@ events.on("save", function()             -- open | save | change | focus
   marker = editor.path()
 end)
 
+events.on("tool_call", function()        -- harness events expose editor.event()
+  local event = editor.event()
+  marker = event.tool .. ":" .. event.arguments.path
+end)
+
 statusline.register(function()
   local selections = editor.selections()
   return editor.language() .. ":" .. #selections
@@ -871,6 +903,12 @@ end)
 - `editor.path()`, `editor.language()`, `editor.cursor()` (returns 0-based line
   and char column), and `editor.selections()` (always a list of
   `{start, end}` char ranges, including carets).
+- `editor.event()` returns the harness payload table, or `nil` for editor
+  events. Harness events are `session_start` (`cwd`, `model`), `turn_start`
+  (`round`, `model`), `turn_end` (`round`, `stop`, `tool_calls`), `tool_call`
+  (`id`, `server`, `tool`, `capability`, `arguments`), and `tool_result`
+  (`id`, `server`, `tool`, `error`, `chars`). Hooks are observational: denying
+  or blocking a tool is still handled by the panel.
 - Plugin commands appear in the command palette; `keymap.set` adds a binding
   without touching `config.toml`.
 - Callbacks run on the UI thread with an instruction budget (`[lua]
