@@ -554,6 +554,99 @@ impl App {
         }
     }
 
+    pub(crate) fn open_ai_archives(&mut self) {
+        if !self.state.config.ai.persist_history {
+            self.notify("enable persist_history to restore a session archive");
+            return;
+        }
+        if self.ai_turn_active() {
+            self.notify("finish or cancel the active AI turn first");
+            return;
+        }
+        let root = self.state.explorer.root.clone();
+        let archives = crate::ai::session::archives(&root);
+        match archives {
+            Ok(archives) if archives.is_empty() => {
+                self.notify("no archived AI sessions");
+            }
+            Ok(archives) => {
+                let candidates = archives
+                    .iter()
+                    .filter_map(|entry| {
+                        let name = entry.path.file_name()?.to_string_lossy();
+                        Some(format!("{name}  {} KiB", entry.bytes / 1024))
+                    })
+                    .collect();
+                let mut prompt = PromptState::new(PromptKind::AiArchive);
+                prompt.set_candidates(candidates);
+                self.state.mode = InputMode::Prompt(prompt);
+                self.dirty = true;
+            }
+            Err(error) => self.notify(format!("AI archives unavailable: {error}")),
+        }
+    }
+
+    pub(crate) fn submit_ai_archive(&mut self, prompt: PromptState) {
+        let Some(selected) = prompt.selected_candidate().map(str::to_string) else {
+            return;
+        };
+        let Some(name) = selected.split_whitespace().next().map(str::to_string) else {
+            return;
+        };
+        let root = self.state.explorer.root.clone();
+        let path = match crate::ai::session::archives(&root) {
+            Ok(archives) => archives
+                .into_iter()
+                .find(|entry| {
+                    entry
+                        .path
+                        .file_name()
+                        .is_some_and(|file| file.to_string_lossy() == name)
+                })
+                .map(|entry| entry.path),
+            Err(error) => {
+                self.notify(format!("AI archives unavailable: {error}"));
+                return;
+            }
+        };
+        let Some(path) = path else {
+            self.notify("session archive not found");
+            return;
+        };
+        self.ensure_ai_session();
+        self.sync_ai_session();
+        let result = match self.ai_session.as_mut() {
+            Some(session) => session.restore_archive(&root, &path),
+            None => Err("AI session is unavailable".to_string()),
+        };
+        match result {
+            Ok(messages) => {
+                self.clear_ai_tool_previews();
+                self.state.ai.pending.clear();
+                self.state.ai.waiting = None;
+                self.state.ai.checkpoint = None;
+                self.state.ai.attachments.clear();
+                self.state.ai.busy = false;
+                self.state.ai.rounds = 0;
+                self.state.ai.last_prompt_tokens = 0;
+                self.ai_compacted = false;
+                self.ai_compact_dropped = None;
+                self.ai_compact_manual = false;
+                self.state.ai.conversation = messages;
+                self.ai_session_appended = self.state.ai.conversation.len();
+                self.state.mode = InputMode::Normal;
+                self.state
+                    .ai
+                    .entries
+                    .push(format!("[session] restored {name}"));
+                self.save_ai_history();
+                self.notify("AI session restored");
+            }
+            Err(error) => self.notify(format!("AI session not restored: {error}")),
+        }
+        self.dirty = true;
+    }
+
     pub(crate) fn open_ai_label(&mut self) {
         if !self.state.config.ai.persist_history {
             self.notify("enable persist_history to label a conversation");

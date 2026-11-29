@@ -62,6 +62,7 @@ pub enum PromptKind {
     AiObjectiveLink,
     AiContextFiles,
     AiBranches,
+    AiArchive,
     AiLabel,
     AiRewind,
     AiApproval,
@@ -136,6 +137,7 @@ impl PromptKind {
                 | PromptKind::AiObjectiveLink
                 | PromptKind::AiContextFiles
                 | PromptKind::AiBranches
+                | PromptKind::AiArchive
                 | PromptKind::AiLabel
                 | PromptKind::AiRewind
                 | PromptKind::AiApproval
@@ -228,6 +230,7 @@ impl PromptKind {
             PromptKind::AiObjectiveLink => "Link Objective Dependencies",
             PromptKind::AiContextFiles => "Indexed Context Files",
             PromptKind::AiBranches => "Conversation Branches",
+            PromptKind::AiArchive => "Archived Sessions",
             PromptKind::AiLabel => "Conversation Label",
             PromptKind::AiRewind => "Checkpoint Report",
             PromptKind::AiApproval => "Remembered Approvals",

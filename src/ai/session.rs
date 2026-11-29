@@ -33,6 +33,13 @@ pub struct ForkPlan {
     pub abandoned: Vec<Value>,
 }
 
+#[derive(Clone, Debug)]
+pub struct ArchiveEntry {
+    pub path: PathBuf,
+    pub modified: SystemTime,
+    pub bytes: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BranchEntry {
     pub id: String,
@@ -97,6 +104,45 @@ pub fn open(root: &Path) -> Result<Session, String> {
     let path = session_path(root).ok_or_else(|| "config directory is unavailable".to_string())?;
     migrate_legacy(&path);
     open_at(&path, root)
+}
+
+pub fn archives(root: &Path) -> Result<Vec<ArchiveEntry>, String> {
+    let Some(dir) = crate::config::ai_workspace_dir(root) else {
+        return Err("workspace directory is unavailable".to_string());
+    };
+    Ok(archives_in(&dir))
+}
+
+pub(crate) fn archives_in(dir: &Path) -> Vec<ArchiveEntry> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut archives = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().ends_with(".jsonl.archive"))
+        {
+            continue;
+        }
+        let Ok(metadata) = fs::metadata(&path) else {
+            continue;
+        };
+        archives.push(ArchiveEntry {
+            path,
+            modified: metadata.modified().unwrap_or(UNIX_EPOCH),
+            bytes: metadata.len(),
+        });
+    }
+    archives.sort_by(|left, right| {
+        right
+            .modified
+            .cmp(&left.modified)
+            .then_with(|| right.path.cmp(&left.path))
+    });
+    archives.truncate(100);
+    archives
 }
 
 pub fn remove(root: &Path) {
@@ -381,6 +427,44 @@ impl Session {
             .collect())
     }
 
+    /// Replace the active log with an archive, preserving the current log as
+    /// another archive. The returned messages are the restored active branch.
+    pub fn restore_archive(&mut self, root: &Path, source: &Path) -> Result<Vec<Value>, String> {
+        let Some(parent) = self.path.parent() else {
+            return Err("session path has no parent".to_string());
+        };
+        if source.parent() != Some(parent)
+            || !source
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().ends_with(".jsonl.archive"))
+        {
+            return Err("archive must be in the workspace session directory".to_string());
+        }
+        let entries = read_entries(source)?;
+        if entries.is_empty() {
+            return Err("archive has no entries".to_string());
+        }
+        let bytes = fs::read(source).map_err(|error| format!("read archive: {error}"))?;
+        let temp = self.path.with_extension("jsonl.restore");
+        crate::editor::document::write_atomic(&temp, &bytes)
+            .map_err(|error| format!("stage archive: {error}"))?;
+        let current = next_archive_path(&self.path);
+        if let Err(error) = fs::rename(&self.path, &current) {
+            let _ = fs::remove_file(&temp);
+            return Err(format!("archive current session: {error}"));
+        }
+        if let Err(error) = fs::rename(&temp, &self.path) {
+            let _ = fs::rename(&current, &self.path);
+            let _ = fs::remove_file(&temp);
+            return Err(format!("install archive: {error}"));
+        }
+        let loaded =
+            load_at(&self.path, root)?.ok_or_else(|| "archive did not load".to_string())?;
+        let messages = loaded.messages;
+        *self = loaded.session;
+        Ok(messages)
+    }
+
     /// Rotate the active session into a one-snapshot file and archive the old
     /// append-only log, including branches and labels. The active conversation
     /// is preserved.
@@ -390,17 +474,7 @@ impl Session {
             return Err("no session entries to rotate".to_string());
         };
         let messages = replay(&path_entries(&entries, &leaf));
-        let millis = unix_millis();
-        let mut archive = self
-            .path
-            .with_file_name(format!("session-{millis}.jsonl.archive"));
-        let mut suffix = 1u32;
-        while archive.exists() {
-            archive = self
-                .path
-                .with_file_name(format!("session-{millis}-{suffix}.jsonl.archive"));
-            suffix = suffix.saturating_add(1);
-        }
+        let archive = next_archive_path(&self.path);
         let temp = self.path.with_extension("jsonl.rotate");
         let snapshot = json!({
             "type": "snapshot",
@@ -568,6 +642,17 @@ fn unique_id() -> String {
         .map(|duration| duration.as_nanos())
         .unwrap_or_default();
     format!("{nanos:032x}")
+}
+
+fn next_archive_path(path: &Path) -> PathBuf {
+    let millis = unix_millis();
+    let mut archive = path.with_file_name(format!("session-{millis}.jsonl.archive"));
+    let mut suffix = 1u32;
+    while archive.exists() {
+        archive = path.with_file_name(format!("session-{millis}-{suffix}.jsonl.archive"));
+        suffix = suffix.saturating_add(1);
+    }
+    archive
 }
 
 fn unix_millis() -> u128 {
@@ -797,6 +882,41 @@ mod tests {
         let loaded = load_at(&path, &dir).expect("load").expect("session");
         assert_eq!(loaded.messages.len(), 3);
         assert_eq!(loaded.messages[2]["content"], "after");
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn restore_archive_replaces_the_active_branch_and_keeps_both_logs() {
+        let dir = temp_dir("restore");
+        let path = dir.join(FILE);
+        let mut session = open_at(&path, &dir).expect("open");
+        session
+            .append_message(&json!({"role":"user","content":"root"}))
+            .expect("root");
+        session
+            .append_message(&json!({"role":"assistant","content":"answer"}))
+            .expect("answer");
+        let archive = session.rotate(&dir).expect("rotate");
+        session
+            .append_message(&json!({"role":"user","content":"after"}))
+            .expect("after");
+        assert_eq!(archives_in(&dir).len(), 1);
+
+        let messages = session.restore_archive(&dir, &archive).expect("restore");
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0]["content"], "root");
+        assert_eq!(messages[1]["content"], "answer");
+        assert_eq!(archives_in(&dir).len(), 2, "current log is archived");
+        let loaded = load_at(&path, &dir).expect("load").expect("session");
+        assert_eq!(loaded.messages.len(), 2);
+
+        let mut session = loaded.session;
+        session
+            .append_message(&json!({"role":"user","content":"new"}))
+            .expect("new");
+        let loaded = load_at(&path, &dir).expect("load").expect("session");
+        assert_eq!(loaded.messages.len(), 3);
+        assert_eq!(loaded.messages[2]["content"], "new");
         fs::remove_dir_all(dir).ok();
     }
 

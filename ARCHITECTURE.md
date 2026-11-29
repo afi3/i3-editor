@@ -538,7 +538,9 @@ lists message entries with message-parent depth for tree indentation and routes
 the selected id through that fork.
 `ai_compact_session` archives the active JSONL, writes a one-snapshot session
 that preserves the current messages, and leaves branch history in the archive;
-cleanup removes `.jsonl.archive` files after 30 days. `ai_label`
+`ai_restore_session` lists those archives and swaps the selected one back in
+after archiving the current log, so the restore itself is reversible. Cleanup
+removes `.jsonl.archive` files after 30 days. `ai_label`
 appends a label entry targeting the last non-label entry; the latest label wins
 and empty text clears it. When the selected entry leaves messages behind, one non-streaming summary request over
 that abandoned path is appended as a user `<branch_summary>`; failure still

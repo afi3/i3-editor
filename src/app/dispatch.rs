@@ -86,6 +86,7 @@ impl App {
             | Command::AiIndexProject
             | Command::AiContextFiles
             | Command::AiBranches
+            | Command::AiRestoreSession
             | Command::AiLabel
             | Command::AiCheckpoint
             | Command::AiRewind
@@ -146,6 +147,7 @@ impl App {
             Command::AiIndexProject => self.index_ai_context(),
             Command::AiContextFiles => self.open_ai_context_files(),
             Command::AiBranches => self.open_ai_branches(),
+            Command::AiRestoreSession => self.open_ai_archives(),
             Command::AiLabel => self.open_ai_label(),
             Command::AiCheckpoint => self.set_ai_checkpoint(),
             Command::AiRewind => self.open_ai_rewind(),
