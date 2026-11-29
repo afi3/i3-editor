@@ -104,6 +104,7 @@ pub enum Command {
     AiCheckpoint,
     AiRewind,
     AiForgetApprovals,
+    AiCompactSession,
     AiApprovals,
     AiForgetApproval,
     AiExport,
@@ -344,6 +345,10 @@ impl Command {
             Command::AiForgetApprovals => {
                 ("ai_forget_approvals", "Forget remembered AI tool approvals")
             }
+            Command::AiCompactSession => (
+                "ai_compact_session",
+                "Archive and compact the AI session log",
+            ),
             Command::AiApprovals => ("ai_approvals", "List remembered AI tool approvals"),
             Command::AiForgetApproval => {
                 ("ai_forget_approval", "Remove one remembered AI approval")
@@ -410,6 +415,7 @@ impl Command {
             | Command::AiCheckpoint
             | Command::AiRewind
             | Command::AiForgetApprovals
+            | Command::AiCompactSession
             | Command::AiApprovals
             | Command::AiForgetApproval
             | Command::AiExport
@@ -681,6 +687,7 @@ impl Command {
             Command::AiCheckpoint,
             Command::AiRewind,
             Command::AiForgetApprovals,
+            Command::AiCompactSession,
             Command::AiApprovals,
             Command::AiForgetApproval,
             Command::AiExport,
@@ -868,6 +875,7 @@ mod tests {
             Command::AiCheckpoint,
             Command::AiRewind,
             Command::AiForgetApprovals,
+            Command::AiCompactSession,
             Command::AiApprovals,
             Command::AiForgetApproval,
             Command::AiExport,

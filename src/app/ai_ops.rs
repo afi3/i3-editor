@@ -2557,9 +2557,10 @@ impl App {
     pub(crate) fn cleanup_ai_storage(&mut self) {
         match crate::ai::storage::cleanup_now() {
             Ok(report) => self.notify(format!(
-                "AI cleanup: {} spill file(s), {} corrupt session(s), {} KiB freed",
+                "AI cleanup: {} spill file(s), {} corrupt session(s), {} archive(s), {} KiB freed",
                 report.spill_files,
                 report.corrupt_files,
+                report.archive_files,
                 report.bytes / 1024
             )),
             Err(error) => self.notify(format!("AI cleanup failed: {error}")),
@@ -2614,6 +2615,36 @@ impl App {
             self.state.ai.session_grants.insert(key);
         }
         self.allow_ai_tool();
+    }
+
+    pub(crate) fn rotate_ai_session(&mut self) {
+        if !self.state.config.ai.persist_history {
+            self.notify("enable persist_history to rotate the AI session");
+            return;
+        }
+        if self.ai_turn_active() {
+            self.notify("finish or cancel the active AI turn first");
+            return;
+        }
+        self.sync_ai_session();
+        let root = self.state.explorer.root.clone();
+        let result = match self.ai_session.as_mut() {
+            Some(session) => session.rotate(&root),
+            None => Err("AI session is unavailable".to_string()),
+        };
+        match result {
+            Ok(archive) => {
+                self.ai_session_appended = self.state.ai.conversation.len();
+                self.state
+                    .ai
+                    .entries
+                    .push(format!("[session] archived to {}", archive.display()));
+                self.save_ai_history();
+                self.notify("AI session archived and compacted");
+            }
+            Err(error) => self.notify(format!("AI session not rotated: {error}")),
+        }
+        self.dirty = true;
     }
 
     pub(crate) fn list_ai_approvals(&mut self) {

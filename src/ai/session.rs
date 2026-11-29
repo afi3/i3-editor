@@ -141,18 +141,22 @@ fn create_header(path: &Path, root: &Path) -> Result<(), String> {
     let mut file = options
         .open(path)
         .map_err(|error| format!("session header: {error}"))?;
-    let header = json!({
-        "type": "session",
-        "version": VERSION,
-        "id": unique_id(),
-        "timestamp": unix_seconds(),
-        "cwd": root.display().to_string()
-    });
+    let header = header_value(root);
     let line = serde_json::to_string(&header).map_err(|error| error.to_string())?;
     file.write_all(line.as_bytes())
         .and_then(|_| file.write_all(b"\n"))
         .and_then(|_| file.sync_data())
         .map_err(|error| format!("session header: {error}"))
+}
+
+fn header_value(root: &Path) -> Value {
+    json!({
+        "type": "session",
+        "version": VERSION,
+        "id": unique_id(),
+        "timestamp": unix_seconds(),
+        "cwd": root.display().to_string()
+    })
 }
 
 fn read_entries(path: &Path) -> Result<Vec<RawEntry>, String> {
@@ -359,6 +363,56 @@ impl Session {
             .collect())
     }
 
+    /// Rotate the active session into a one-snapshot file and archive the old
+    /// append-only log, including branches and labels. The active conversation
+    /// is preserved.
+    pub fn rotate(&mut self, root: &Path) -> Result<PathBuf, String> {
+        let entries = read_entries(&self.path)?;
+        let Some(leaf) = entries.last().map(|entry| entry.id.clone()) else {
+            return Err("no session entries to rotate".to_string());
+        };
+        let messages = replay(&path_entries(&entries, &leaf));
+        let millis = unix_millis();
+        let mut archive = self
+            .path
+            .with_file_name(format!("session-{millis}.jsonl.archive"));
+        let mut suffix = 1u32;
+        while archive.exists() {
+            archive = self
+                .path
+                .with_file_name(format!("session-{millis}-{suffix}.jsonl.archive"));
+            suffix = suffix.saturating_add(1);
+        }
+        let temp = self.path.with_extension("jsonl.rotate");
+        let snapshot = json!({
+            "type": "snapshot",
+            "id": "00000001",
+            "parentId": null,
+            "messages": messages
+        });
+        let content = format!(
+            "{}
+{}
+",
+            serde_json::to_string(&header_value(root)).map_err(|error| error.to_string())?,
+            serde_json::to_string(&snapshot).map_err(|error| error.to_string())?
+        );
+        crate::editor::document::write_atomic(&temp, content.as_bytes())
+            .map_err(|error| format!("write rotated session: {error}"))?;
+        if let Err(error) = fs::rename(&self.path, &archive) {
+            let _ = fs::remove_file(&temp);
+            return Err(format!("archive session: {error}"));
+        }
+        if let Err(error) = fs::rename(&temp, &self.path) {
+            let _ = fs::rename(&archive, &self.path);
+            let _ = fs::remove_file(&temp);
+            return Err(format!("install rotated session: {error}"));
+        }
+        self.last_id = Some("00000001".to_string());
+        self.next_id = 2;
+        Ok(archive)
+    }
+
     pub fn label_current(&mut self, text: &str) -> Result<(), String> {
         let entries = read_entries(&self.path)?;
         let Some(target) = entries
@@ -496,6 +550,13 @@ fn unique_id() -> String {
         .map(|duration| duration.as_nanos())
         .unwrap_or_default();
     format!("{nanos:032x}")
+}
+
+fn unix_millis() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis())
+        .unwrap_or_default()
 }
 
 fn unix_seconds() -> u64 {
@@ -669,6 +730,34 @@ mod tests {
             .find(|entry| entry.id == root)
             .expect("root");
         assert!(entry.label.is_none());
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn rotation_archives_the_old_log_and_keeps_the_active_conversation() {
+        let dir = temp_dir("rotate");
+        let path = dir.join(FILE);
+        let mut session = open_at(&path, &dir).expect("open");
+        session
+            .append_message(&json!({"role":"user","content":"root"}))
+            .expect("root");
+        session
+            .append_message(&json!({"role":"assistant","content":"answer"}))
+            .expect("answer");
+        let archive = session.rotate(&dir).expect("rotate");
+        assert!(archive.is_file(), "{}", archive.display());
+        let loaded = load_at(&path, &dir).expect("load").expect("session");
+        assert_eq!(loaded.messages.len(), 2);
+        assert_eq!(loaded.messages[0]["content"], "root");
+        assert_eq!(loaded.messages[1]["content"], "answer");
+
+        let mut session = loaded.session;
+        session
+            .append_message(&json!({"role":"user","content":"after"}))
+            .expect("after");
+        let loaded = load_at(&path, &dir).expect("load").expect("session");
+        assert_eq!(loaded.messages.len(), 3);
+        assert_eq!(loaded.messages[2]["content"], "after");
         fs::remove_dir_all(dir).ok();
     }
 

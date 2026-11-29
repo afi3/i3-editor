@@ -90,6 +90,7 @@ impl App {
             | Command::AiCheckpoint
             | Command::AiRewind
             | Command::AiForgetApprovals
+            | Command::AiCompactSession
             | Command::AiApprovals
             | Command::AiForgetApproval
             | Command::AiExport
@@ -147,6 +148,7 @@ impl App {
             Command::AiCheckpoint => self.set_ai_checkpoint(),
             Command::AiRewind => self.open_ai_rewind(),
             Command::AiForgetApprovals => self.forget_ai_approvals(),
+            Command::AiCompactSession => self.rotate_ai_session(),
             Command::AiApprovals => self.list_ai_approvals(),
             Command::AiForgetApproval => self.open_ai_forget_approval(),
             Command::AiExport => self.export_ai_session(),

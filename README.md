@@ -889,7 +889,10 @@ unavailable server or timeout does not block the turn.
 - `ai_branches` lists persisted message entries as `<id> <role>: <preview>`.
   Selecting one moves the active leaf to that entry and restores the
   conversation up to it; the next message appends after it, so the old
-  continuation stays in the file but is no longer active. If messages are
+  continuation stays in the file but is no longer active. `ai_compact_session`
+  archives the current log to `session-<timestamp>.jsonl.archive`, rewrites the
+  active session as one snapshot, and keeps the conversation; `ai_cleanup`
+  removes archives older than 30 days. If messages are
   abandoned, one non-streaming summary request runs first; its result is
   appended as a user `<branch_summary>` at the fork. A failed summary still
   forks, without the note. Dangling tool calls on the selected path are closed
