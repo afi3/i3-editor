@@ -46,10 +46,48 @@ struct Hook {
 
 pub const SERVER: &str = "plugin";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolTier {
+    Read,
+    Write,
+    Exec,
+}
+
+impl ToolTier {
+    fn parse(value: Option<&str>) -> Result<Self, &'static str> {
+        match value
+            .unwrap_or("write")
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "read" | "read-only" => Ok(Self::Read),
+            "write" => Ok(Self::Write),
+            "exec" | "destructive" => Ok(Self::Exec),
+            _ => Err("tool tier must be read, write, or exec"),
+        }
+    }
+
+    pub fn capability(self) -> &'static str {
+        match self {
+            Self::Read => "read-only",
+            Self::Write => "write",
+            Self::Exec => "destructive",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolOutcome {
+    pub text: String,
+    pub is_error: bool,
+}
+
 struct ToolEntry {
     name: String,
     description: String,
     schema: serde_json::Value,
+    tier: ToolTier,
     plugin: String,
     id: usize,
 }
@@ -201,6 +239,15 @@ impl Plugins {
         }
     }
 
+    pub fn tool_capability(&self, name: &str) -> Option<&'static str> {
+        let registry = self.registry.borrow();
+        registry
+            .tools
+            .iter()
+            .find(|tool| tool.name == name && !registry.disabled.contains(&tool.plugin))
+            .map(|tool| tool.tier.capability())
+    }
+
     pub fn tool_definitions(&self) -> Vec<(String, String, serde_json::Value)> {
         let registry = self.registry.borrow();
         registry
@@ -221,7 +268,7 @@ impl Plugins {
         &mut self,
         name: &str,
         arguments: &serde_json::Value,
-    ) -> Result<String, String> {
+    ) -> Result<ToolOutcome, String> {
         self.last_status = None;
         let entry = {
             let registry = self.registry.borrow();
@@ -255,23 +302,37 @@ impl Plugins {
             return Err(format!("{plugin}: cannot set instruction hook"));
         }
         self.depth += 1;
-        let result = (|| -> mlua::Result<String> {
+        let result = (|| -> mlua::Result<ToolOutcome> {
             set_context(&self.lua, &Snapshot::default())?;
             let callbacks: Table = self.lua.globals().get("__i3_callbacks")?;
             let function: Function = callbacks.get(id)?;
             let value: Value = function.call(json_to_lua(&self.lua, arguments)?)?;
             match value {
-                Value::String(text) => Ok(text.to_str()?.to_string()),
-                Value::Nil => Ok(String::new()),
+                Value::String(text) => Ok(ToolOutcome {
+                    text: text.to_str()?.to_string(),
+                    is_error: false,
+                }),
+                Value::Nil => Ok(ToolOutcome {
+                    text: String::new(),
+                    is_error: false,
+                }),
+                Value::Table(table) => {
+                    let content: String = table.get("content")?;
+                    let is_error: bool = table.get("is_error").unwrap_or(false);
+                    Ok(ToolOutcome {
+                        text: content,
+                        is_error,
+                    })
+                }
                 _ => Err(mlua::Error::runtime(
-                    "plugin tool must return a string or nil",
+                    "plugin tool must return a string, nil, or {content, is_error}",
                 )),
             }
         })();
         self.depth -= 1;
         self.lua.remove_global_hook();
         match result {
-            Ok(text) => Ok(text),
+            Ok(outcome) => Ok(outcome),
             Err(error) => {
                 self.record_error(&plugin, &error.to_string());
                 Err(format!("{plugin}: {error}"))
@@ -731,7 +792,14 @@ fn install_api(
         tools.set(
             "register",
             lua.create_function(
-                move |lua, (name, description, schema, function): (String, String, String, Function)| {
+                move |lua,
+                      (name, description, schema, function, tier): (
+                    String,
+                    String,
+                    String,
+                    Function,
+                    Option<String>,
+                )| {
                     let name = name.trim().to_string();
                     if name.is_empty()
                         || name.len() > 64
@@ -748,6 +816,7 @@ fn install_api(
                     if !schema.is_object() {
                         return Err(mlua::Error::runtime("tool schema must be a JSON object"));
                     }
+                    let tier = ToolTier::parse(tier.as_deref()).map_err(mlua::Error::runtime)?;
                     let callbacks: Table = lua.globals().get("__i3_callbacks")?;
                     let id = callbacks.raw_len() + 1;
                     callbacks.set(id, function)?;
@@ -762,6 +831,7 @@ fn install_api(
                         name,
                         description,
                         schema,
+                        tier,
                         plugin: owner.clone(),
                         id,
                     });
@@ -1149,12 +1219,11 @@ end)
         assert_eq!(definitions[0].0, "echo");
         assert_eq!(definitions[0].1, "Echo text");
         assert_eq!(definitions[0].2["required"][0], "text");
-        assert_eq!(
-            plugins
-                .invoke_tool("echo", &serde_json::json!({"text": "hello"}))
-                .expect("invoke"),
-            "hello"
-        );
+        let outcome = plugins
+            .invoke_tool("echo", &serde_json::json!({"text": "hello"}))
+            .expect("invoke");
+        assert_eq!(outcome.text, "hello");
+        assert!(!outcome.is_error);
         assert!(
             plugins
                 .invoke_tool("missing", &serde_json::json!({}))

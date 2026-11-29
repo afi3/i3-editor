@@ -328,9 +328,11 @@ command ids, key combos, event hooks, and statusline hooks in a shared
 sets a per-call `__i3_ctx` snapshot (`path`, language, cursor, selections, and
 an optional JSON `event` payload) that the read-only `editor` table reads.
 Plugin tools registered through `tools.register` join the model tool registry as
-`plugin__<name>`, are validated with the same argument-schema subset, and run
-through the write-tier approval before invoking the Lua callback with a JSON
-argument table. `editor.event()` exposes the payload for the harness events `session_start`,
+`plugin__<name>`, are validated with the same argument-schema subset, and carry
+a plugin-declared read/write/exec tier (default write) through the approval
+resolver. The Lua callback receives a JSON argument table and may return a
+string, nil, or `{content, is_error}`; the outcome feeds the normal tool result
+path. `editor.event()` exposes the payload for the harness events `session_start`,
 `turn_start`, `turn_end`, `tool_call`, and `tool_result`. A `tool_call` hook
 that returns a non-empty string vetoes the call before execution, after any
 user approval;

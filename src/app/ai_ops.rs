@@ -1798,7 +1798,12 @@ impl App {
             return crate::native::capability(tool).to_string();
         }
         if server == crate::plugins::SERVER {
-            return "write".to_string();
+            return self
+                .plugins
+                .as_ref()
+                .and_then(|plugins| plugins.tool_capability(tool))
+                .unwrap_or("write")
+                .to_string();
         }
         self.mcp
             .as_ref()
@@ -2772,12 +2777,12 @@ impl App {
                 None => Err("Lua plugins are unavailable".to_string()),
             };
             match result {
-                Ok(text) => self.finish_ai_tool(
+                Ok(outcome) => self.finish_ai_tool(
                     &call.id,
                     crate::plugins::SERVER,
                     &call.tool,
-                    &[ToolContent::Text(text)],
-                    false,
+                    &[ToolContent::Text(outcome.text)],
+                    outcome.is_error,
                 ),
                 Err(error) => self.finish_ai_tool(
                     &call.id,
