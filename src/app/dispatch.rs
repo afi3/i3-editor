@@ -93,6 +93,7 @@ impl App {
             | Command::AiNote
             | Command::AiRoles
             | Command::AiSessionInfo
+            | Command::AiFind
             | Command::AiLabel
             | Command::AiCheckpoint
             | Command::AiRewind
@@ -160,6 +161,7 @@ impl App {
             Command::AiNote => self.open_ai_note(),
             Command::AiRoles => self.open_ai_roles(),
             Command::AiSessionInfo => self.open_ai_session_info(),
+            Command::AiFind => self.open_ai_find(),
             Command::AiLabel => self.open_ai_label(),
             Command::AiCheckpoint => self.set_ai_checkpoint(),
             Command::AiRewind => self.open_ai_rewind(),

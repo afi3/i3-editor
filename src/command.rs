@@ -107,6 +107,7 @@ pub enum Command {
     AiNote,
     AiRoles,
     AiSessionInfo,
+    AiFind,
     AiLabel,
     AiCheckpoint,
     AiRewind,
@@ -364,6 +365,7 @@ impl Command {
             Command::AiNote => ("ai_note", "Add a workspace memory note"),
             Command::AiRoles => ("ai_roles", "Show AI provider roles"),
             Command::AiSessionInfo => ("ai_session_info", "Show AI session storage statistics"),
+            Command::AiFind => ("ai_find", "Search the AI conversation"),
             Command::AiLabel => ("ai_label", "Label the current conversation entry"),
             Command::AiCheckpoint => ("ai_checkpoint", "Mark a conversation checkpoint"),
             Command::AiRewind => ("ai_rewind", "Rewind to the checkpoint with a report"),
@@ -448,6 +450,7 @@ impl Command {
             | Command::AiNote
             | Command::AiRoles
             | Command::AiSessionInfo
+            | Command::AiFind
             | Command::AiLabel
             | Command::AiCheckpoint
             | Command::AiRewind
@@ -729,6 +732,7 @@ impl Command {
             Command::AiNote,
             Command::AiRoles,
             Command::AiSessionInfo,
+            Command::AiFind,
             Command::AiLabel,
             Command::AiCheckpoint,
             Command::AiRewind,
@@ -926,6 +930,7 @@ mod tests {
             Command::AiNote,
             Command::AiRoles,
             Command::AiSessionInfo,
+            Command::AiFind,
             Command::AiLabel,
             Command::AiCheckpoint,
             Command::AiRewind,

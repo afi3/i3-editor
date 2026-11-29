@@ -2938,6 +2938,31 @@ fn plugin_argument_rewrites_apply_before_approval_and_storage() {
 }
 
 #[test]
+fn transcript_search_finds_conversation_matches() {
+    let (mut app, dir) = fixture("x\n");
+    app.state.ai.conversation = vec![
+        json!({"role": "user", "content": "find the needle here"}),
+        json!({"role": "assistant", "content": "nothing"}),
+    ];
+    app.dispatch(Command::AiFind).expect("find prompt");
+    let InputMode::Prompt(prompt) = &mut app.state.mode else {
+        panic!("find prompt missing")
+    };
+    prompt.set_input("needle");
+    app.submit_prompt().expect("search");
+    let lines = app
+        .state
+        .rules_view
+        .as_ref()
+        .expect("search overlay")
+        .lines
+        .join("\n");
+    assert!(lines.contains("matches: 1"), "{lines}");
+    assert!(lines.contains("#0 [user] find the needle here"), "{lines}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn session_info_overlay_reports_storage_state() {
     let (mut app, dir) = fixture("x\n");
     app.dispatch(Command::AiSessionInfo).expect("session info");

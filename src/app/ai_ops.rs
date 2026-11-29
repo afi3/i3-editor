@@ -878,6 +878,50 @@ impl App {
         self.dirty = true;
     }
 
+    pub(crate) fn open_ai_find(&mut self) {
+        self.state.mode = InputMode::Prompt(PromptState::new(PromptKind::AiFind));
+        self.dirty = true;
+    }
+
+    pub(crate) fn submit_ai_find(&mut self, prompt: PromptState) {
+        let query = prompt.fields.first().cloned().unwrap_or_default();
+        let query = query.trim().to_lowercase();
+        if query.is_empty() {
+            self.notify("search query is empty");
+            return;
+        }
+        let mut lines = vec![format!("query: {query}")];
+        let mut matches = 0;
+        for (index, message) in self.state.ai.conversation.iter().enumerate() {
+            let text = message_search_text(message);
+            if !text.to_lowercase().contains(&query) {
+                continue;
+            }
+            matches += 1;
+            let role = message
+                .get("role")
+                .and_then(Value::as_str)
+                .unwrap_or("message");
+            let snippet = text
+                .replace(['\n', '\r', '\t'], " ")
+                .chars()
+                .take(160)
+                .collect::<String>();
+            lines.push(format!("#{index} [{role}] {snippet}"));
+            if matches >= 100 {
+                lines.push("[truncated at 100 matches]".to_string());
+                break;
+            }
+        }
+        lines.insert(1, format!("matches: {matches}"));
+        lines.push(String::new());
+        lines.push("Esc or q closes this overlay".to_string());
+        self.state.help = None;
+        self.state.trace_view = None;
+        self.state.rules_view = Some(HelpView { lines, scroll: 0 });
+        self.dirty = true;
+    }
+
     pub(crate) fn open_ai_note(&mut self) {
         self.state.mode = InputMode::Prompt(PromptState::new(PromptKind::AiNote));
         self.dirty = true;
@@ -4770,6 +4814,32 @@ pub(crate) fn idle_compact_due(messages: &[Value], config: &crate::config::AiCon
         >= config
             .max_context_tokens
             .saturating_mul(IDLE_COMPACT_PERCENT)
+}
+
+pub(crate) fn message_search_text(message: &Value) -> String {
+    let mut text = match message.get("content") {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Array(parts)) => parts
+            .iter()
+            .filter_map(|part| part.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join(" "),
+        _ => String::new(),
+    };
+    if let Some(calls) = message.get("tool_calls").and_then(Value::as_array) {
+        for call in calls {
+            let name = call
+                .pointer("/function/name")
+                .and_then(Value::as_str)
+                .unwrap_or("tool");
+            let arguments = call
+                .pointer("/function/arguments")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            text.push_str(&format!(" {name} {arguments}"));
+        }
+    }
+    text
 }
 
 pub(crate) fn batch_prompts(arguments: &Value) -> Result<Vec<String>, String> {

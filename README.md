@@ -620,7 +620,8 @@ is unavailable; MCP servers are not sandboxed by this option.
 - The transcript scrolls with `Up`/`Down`, `PageUp`/`PageDown`, `Home`/`End`,
   and the mouse wheel over the panel; `Ctrl+Left`/`Ctrl+Right` (or a horizontal
   wheel) scroll it sideways. New output follows the newest line until you scroll
-  away; `End` resumes following.
+  away; `End` resumes following. `ai_find` searches the conversation text and
+  tool-call arguments, showing up to 100 role-tagged snippets in an overlay.
 - `select_ai_provider` switches between `[ai.providers.*]` blocks and records
   `active_provider`. `ai_add_provider` writes a new block from five fields
   (name, base URL, model, API-key env var, optional API key) and activates it;
