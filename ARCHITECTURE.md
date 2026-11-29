@@ -334,9 +334,10 @@ resolver. The Lua callback receives a JSON argument table and may return a
 string, nil, or `{content, is_error}`; the outcome feeds the normal tool result
 path. `editor.event()` exposes the payload for the harness events `session_start`,
 `turn_start`, `turn_end`, `tool_call`, and `tool_result`. A `tool_call` hook
-that returns a non-empty string vetoes the call before execution, after any
-user approval;
-other returns are observational. A per-call instruction hook aborts past the
+that returns a non-empty string or `{block="reason"}` vetoes the call before
+approval; `{arguments={...}}` replaces the arguments before approval, before
+the next hook, and before schema validation, and the stored assistant tool call
+is rewritten to match. Other returns are observational. A per-call instruction hook aborts past the
 time budget, a depth counter stops re-entrancy, and repeated errors disable a
 plugin. Reloading replaces both the Lua state and the registry, which unregisters
 everything atomically. The watcher watches the plugin directory next to

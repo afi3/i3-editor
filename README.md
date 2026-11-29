@@ -1011,6 +1011,9 @@ events.on("tool_call", function()        -- harness events expose editor.event()
   if event.tool == "native__edit_file" then
     return "edits are disabled by this plugin"
   end
+  if event.tool == "native__read_file" then
+    return { arguments = { path = "README.md" } }
+  end
   marker = event.tool .. ":" .. event.arguments.path
 end)
 
@@ -1040,10 +1043,13 @@ end, "read")
   events. Harness events are `session_start` (`cwd`, `model`), `turn_start`
   (`round`, `model`), `turn_end` (`round`, `stop`, `tool_calls`), `tool_call`
   (`id`, `server`, `tool`, `capability`, `arguments`), and `tool_result`
-  (`id`, `server`, `tool`, `error`, `chars`). Returning a non-empty string from
-  `tool_call` vetoes that call before execution (after any user approval); `nil` or an empty
-  string allows it. Other hooks are observational, and the panel still owns
-  user denial and policy blocks.
+  (`id`, `server`, `tool`, `error`, `chars`). Returning a non-empty string or
+  `{block="reason"}` from `tool_call` vetoes that call before approval; `nil`
+  or an empty string allows it. Returning `{arguments={...}}` rewrites the
+  arguments before approval, before the next `tool_call` hook sees them, and
+  before schema validation; the stored assistant tool call is updated too.
+  Other hooks are observational, and the panel still owns user denial and
+  policy blocks.
 - Plugin commands appear in the command palette; `keymap.set` adds a binding
   without touching `config.toml`.
 - Callbacks run on the UI thread with an instruction budget (`[lua]

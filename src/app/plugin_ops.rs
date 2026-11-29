@@ -84,10 +84,15 @@ impl App {
         self.refresh_plugin_status();
     }
 
-    /// Fire tool-call hooks and return a veto reason. The payload is the same
-    /// table exposed to `tool_result`.
-    pub(crate) fn plugin_tool_call(&mut self, call: &crate::state::AiToolCall) -> Option<String> {
-        self.plugins.as_ref()?;
+    /// Fire tool-call hooks before approval, so a veto or rewritten arguments
+    /// are what the approval target and executor see.
+    pub(crate) fn plugin_tool_call(
+        &mut self,
+        call: &crate::state::AiToolCall,
+    ) -> crate::plugins::ToolCallHook {
+        if self.plugins.is_none() {
+            return crate::plugins::ToolCallHook::default();
+        }
         let mut snapshot = self.plugin_snapshot();
         snapshot.event = Some(serde_json::json!({
             "id": call.id,
@@ -96,13 +101,14 @@ impl App {
             "capability": call.capability,
             "arguments": call.arguments,
         }));
-        let veto = self
+        let hook = self
             .plugins
             .as_mut()
-            .and_then(|plugins| plugins.fire_tool_call(&snapshot));
+            .expect("checked plugins")
+            .fire_tool_call(&snapshot);
         self.drain_plugin_warnings();
         self.refresh_plugin_status();
-        veto
+        hook
     }
 
     pub(crate) fn run_plugin_command(&mut self, name: &str) -> bool {

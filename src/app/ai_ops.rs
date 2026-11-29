@@ -2338,7 +2338,23 @@ impl App {
         }
     }
 
-    fn finish_ai_reply(&mut self, reply: crate::ai::Reply, streamed: bool) {
+    fn rewrite_tool_call_arguments(&mut self, id: &str, arguments: &Value) {
+        let Some(message) = self.state.ai.conversation.last_mut() else {
+            return;
+        };
+        let Some(calls) = message.get_mut("tool_calls").and_then(Value::as_array_mut) else {
+            return;
+        };
+        for call in calls {
+            if call.get("id").and_then(Value::as_str) == Some(id)
+                && let Some(function) = call.get_mut("function")
+            {
+                function["arguments"] = Value::String(arguments.to_string());
+            }
+        }
+    }
+
+    pub(crate) fn finish_ai_reply(&mut self, reply: crate::ai::Reply, streamed: bool) {
         self.state.ai.prompt_tokens = self
             .state
             .ai
@@ -2412,16 +2428,58 @@ impl App {
                 continue;
             };
             let capability = self.ai_tool_capability(&server, &tool);
-            if let Some(schema) = self.ai_tool_schema(&server, &tool)
-                && let Err(error) = crate::ai::tool_args::validate(&schema, &call.arguments)
+            let mut queued = AiToolCall {
+                id: call.id.clone(),
+                server: server.clone(),
+                tool: tool.clone(),
+                capability: capability.clone(),
+                arguments: call.arguments.clone(),
+            };
+            let hook = self.plugin_tool_call(&queued);
+            if let Some(reason) = hook.veto.filter(|reason| !reason.trim().is_empty()) {
+                super::audit::blocked(
+                    &self.state,
+                    &queued.id,
+                    &queued.server,
+                    &queued.tool,
+                    &queued.arguments,
+                    &format!("plugin: {reason}"),
+                );
+                let content = format!("Tool call blocked by plugin: {reason}");
+                self.state
+                    .ai
+                    .entries
+                    .push(format!("[blocked] {server}/{tool} by plugin: {reason}"));
+                self.state.ai.conversation.push(json!({
+                    "role": "tool",
+                    "tool_call_id": queued.id.clone(),
+                    "content": content,
+                    "is_error": true
+                }));
+                self.plugin_tool_result(
+                    &queued.id,
+                    &queued.server,
+                    &queued.tool,
+                    true,
+                    content.chars().count(),
+                );
+                handled_results += 1;
+                continue;
+            }
+            if let Some(arguments) = hook.arguments {
+                queued.arguments = arguments;
+                self.rewrite_tool_call_arguments(&queued.id, &queued.arguments);
+            }
+            if let Some(schema) = self.ai_tool_schema(&queued.server, &queued.tool)
+                && let Err(error) = crate::ai::tool_args::validate(&schema, &queued.arguments)
             {
                 let content = format!("Invalid tool arguments: {error}");
                 super::audit::blocked(
                     &self.state,
-                    &call.id,
-                    &server,
-                    &tool,
-                    &call.arguments,
+                    &queued.id,
+                    &queued.server,
+                    &queued.tool,
+                    &queued.arguments,
                     "invalid arguments",
                 );
                 self.state
@@ -2430,23 +2488,29 @@ impl App {
                     .push(format!("[error] {server}/{tool}: {content}"));
                 self.state.ai.conversation.push(json!({
                     "role": "tool",
-                    "tool_call_id": call.id.clone(),
+                    "tool_call_id": queued.id.clone(),
                     "content": content,
                     "is_error": true
                 }));
-                self.plugin_tool_result(&call.id, &server, &tool, true, content.chars().count());
+                self.plugin_tool_result(
+                    &queued.id,
+                    &queued.server,
+                    &queued.tool,
+                    true,
+                    content.chars().count(),
+                );
                 handled_results += 1;
                 continue;
             }
             self.state.ai.entries.push(format!(
                 "[tool] {server}/{tool} [{capability}] {}",
-                serde_json::to_string(&call.arguments).unwrap_or_default()
+                serde_json::to_string(&queued.arguments).unwrap_or_default()
             ));
             if server == crate::native::SERVER && (tool == "edit_file" || tool == "write_file") {
                 let preview = if tool == "edit_file" {
-                    crate::native::preview_edit(&self.state.explorer.root, &call.arguments)
+                    crate::native::preview_edit(&self.state.explorer.root, &queued.arguments)
                 } else {
-                    crate::native::preview_write(&self.state.explorer.root, &call.arguments)
+                    crate::native::preview_write(&self.state.explorer.root, &queued.arguments)
                 };
                 match preview {
                     Ok(diff) => {
@@ -2463,7 +2527,7 @@ impl App {
                 }
             }
             if server == crate::native::SERVER && tool == "verify" {
-                let name = call.arguments.get("name").and_then(Value::as_str);
+                let name = queued.arguments.get("name").and_then(Value::as_str);
                 match name.and_then(|name| self.state.config.ai.verify.get(name)) {
                     Some(spec) => self.state.ai.entries.push(format!(
                         "[verify] {} {}",
@@ -2477,13 +2541,7 @@ impl App {
                         .push("[verify] unknown command name".to_string()),
                 }
             }
-            self.state.ai.pending.push_back(AiToolCall {
-                id: call.id,
-                server,
-                tool,
-                capability,
-                arguments: call.arguments,
-            });
+            self.state.ai.pending.push_back(queued);
         }
         self.plugin_turn_end("reply", tool_calls);
         if self.state.ai.pending.is_empty() {
@@ -2919,31 +2977,6 @@ impl App {
             ));
             if self.background_agent {
                 self.stop_background_with_error("background agent tool call blocked by plan mode");
-            } else {
-                self.state.ai.busy = false;
-            }
-            self.save_ai_history();
-            return;
-        }
-        if let Some(reason) = self.plugin_tool_call(&call) {
-            super::audit::blocked(
-                &self.state,
-                &call.id,
-                &call.server,
-                &call.tool,
-                &call.arguments,
-                &format!("plugin: {reason}"),
-            );
-            let content = format!("Tool call blocked by plugin: {reason}");
-            self.close_pending_ai_tools(&content, "plugin policy");
-            self.state.ai.entries.push(format!(
-                "[blocked] {}/{} by plugin: {reason}",
-                call.server, call.tool
-            ));
-            if self.background_agent {
-                self.stop_background_with_error(
-                    "background agent tool call was blocked by a plugin",
-                );
             } else {
                 self.state.ai.busy = false;
             }

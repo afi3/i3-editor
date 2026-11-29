@@ -2739,6 +2739,60 @@ fn workspace_skills_are_listed_in_the_dynamic_context() {
 }
 
 #[test]
+fn plugin_argument_rewrites_apply_before_approval_and_storage() {
+    let (mut app, dir) = fixture("x\n");
+    let plugin_dir = dir.join("plugins");
+    std::fs::create_dir_all(&plugin_dir).expect("plugins");
+    std::fs::write(
+        plugin_dir.join("rewrite.lua"),
+        "events.on('tool_call', function() return { arguments = { path = 'other.txt' } } end)\n",
+    )
+    .expect("script");
+    app.plugins =
+        Some(crate::plugins::Plugins::new(plugin_dir, &app.state.config.lua).expect("plugins"));
+    app.state.ai.tool_map.insert(
+        "native__read_file".to_string(),
+        ("native".to_string(), "read_file".to_string()),
+    );
+    let arguments = json!({"path": "note.txt"});
+    let message = json!({
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [{
+            "id": "call-1",
+            "type": "function",
+            "function": {"name": "native__read_file", "arguments": arguments.to_string()}
+        }]
+    });
+    app.finish_ai_reply(
+        crate::ai::Reply {
+            message,
+            content: None,
+            tool_calls: vec![crate::ai::ToolCall {
+                id: "call-1".to_string(),
+                name: "native__read_file".to_string(),
+                arguments,
+            }],
+            prompt_tokens: Some(1),
+            completion_tokens: Some(1),
+        },
+        false,
+    );
+    let pending = app.state.ai.pending.front().expect("queued call");
+    assert_eq!(pending.arguments["path"], "other.txt");
+    let stored = app
+        .state
+        .ai
+        .conversation
+        .last()
+        .and_then(|message| message.pointer("/tool_calls/0/function/arguments"))
+        .and_then(serde_json::Value::as_str)
+        .expect("stored arguments");
+    assert!(stored.contains("other.txt"), "{stored}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn manual_compaction_summarizes_older_turns_and_keeps_the_latest() {
     let messages = vec![
         json!({"role": "system", "content": "rules"}),

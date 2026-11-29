@@ -46,6 +46,12 @@ struct Hook {
 
 pub const SERVER: &str = "plugin";
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ToolCallHook {
+    pub veto: Option<String>,
+    pub arguments: Option<serde_json::Value>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToolTier {
     Read,
@@ -404,9 +410,10 @@ impl Plugins {
         self.run_hooks(hooks, snapshot);
     }
 
-    /// Fire `tool_call` hooks. A non-empty string return vetoes the call; nil
-    /// or an empty string allows it. The first veto wins.
-    pub fn fire_tool_call(&mut self, snapshot: &Snapshot) -> Option<String> {
+    /// Fire `tool_call` hooks. A string or `{ block = "reason" }` vetoes the
+    /// call; `{ arguments = {...} }` rewrites it for the next hook and the
+    /// caller. The first veto wins.
+    pub fn fire_tool_call(&mut self, snapshot: &Snapshot) -> ToolCallHook {
         self.last_status = None;
         let hooks: Vec<(String, usize)> = {
             let registry = self.registry.borrow();
@@ -423,24 +430,32 @@ impl Plugins {
                 .unwrap_or_default()
         };
         if hooks.is_empty() {
-            return None;
+            return ToolCallHook::default();
         }
         if self.depth >= MAX_DEPTH {
             self.warning("callback depth limit reached".to_string());
-            return None;
+            return ToolCallHook::default();
         }
         self.depth += 1;
-        let mut veto = None;
+        let mut result = ToolCallHook::default();
+        let mut current = snapshot.clone();
         for (plugin, id) in hooks {
-            if let Some(text) = self.call(&plugin, id, snapshot)
-                && !text.trim().is_empty()
-            {
-                veto = Some(text);
+            let Some(hook) = self.call_tool(&plugin, id, &current) else {
+                continue;
+            };
+            if let Some(reason) = hook.veto.filter(|reason| !reason.trim().is_empty()) {
+                result.veto = Some(reason);
                 break;
+            }
+            if let Some(arguments) = hook.arguments {
+                if let Some(event) = current.event.as_mut() {
+                    event["arguments"] = arguments.clone();
+                }
+                result.arguments = Some(arguments);
             }
         }
         self.depth -= 1;
-        veto
+        result
     }
 
     pub fn status_segments(&mut self, snapshot: &Snapshot) -> Vec<String> {
@@ -493,6 +508,20 @@ impl Plugins {
     }
 
     fn call(&mut self, plugin: &str, id: usize, snapshot: &Snapshot) -> Option<String> {
+        self.call_value(plugin, id, snapshot, |value| value.to_string())
+    }
+
+    fn call_tool(&mut self, plugin: &str, id: usize, snapshot: &Snapshot) -> Option<ToolCallHook> {
+        self.call_value(plugin, id, snapshot, tool_hook_value)
+    }
+
+    fn call_value<T>(
+        &mut self,
+        plugin: &str,
+        id: usize,
+        snapshot: &Snapshot,
+        convert: impl FnOnce(Value) -> mlua::Result<T>,
+    ) -> Option<T> {
         if self.registry.borrow().disabled.contains(plugin) {
             return None;
         }
@@ -513,16 +542,16 @@ impl Plugins {
         {
             return None;
         }
-        let result = (|| -> mlua::Result<Option<String>> {
+        let result = (|| -> mlua::Result<Option<T>> {
             set_context(&self.lua, snapshot)?;
             let callbacks: Table = self.lua.globals().get("__i3_callbacks")?;
             let function: Function = callbacks.get(id)?;
             let value: Value = function.call(())?;
-            Ok(match value {
-                Value::Nil => None,
-                Value::String(text) => Some(text.to_str()?.to_string()),
-                other => Some(other.to_string()?),
-            })
+            if matches!(value, Value::Nil) {
+                Ok(None)
+            } else {
+                convert(value).map(Some)
+            }
         })();
         self.lua.remove_global_hook();
         match result {
@@ -694,6 +723,80 @@ fn set_context(lua: &Lua, snapshot: &Snapshot) -> mlua::Result<()> {
         None => ctx.set("event", Value::Nil)?,
     }
     lua.globals().set("__i3_ctx", ctx)
+}
+
+fn tool_hook_value(value: Value) -> mlua::Result<ToolCallHook> {
+    match value {
+        Value::String(text) => Ok(ToolCallHook {
+            veto: Some(text.to_str()?.to_string()),
+            arguments: None,
+        }),
+        Value::Table(table) => {
+            let block = match table.raw_get::<Value>("block")? {
+                Value::Nil => None,
+                Value::String(text) => Some(text.to_str()?.to_string()),
+                other => Some(other.to_string()?),
+            };
+            let arguments = match table.raw_get::<Value>("arguments")? {
+                Value::Nil => None,
+                Value::Table(arguments) => Some(lua_to_json(Value::Table(arguments), 0)?),
+                _ => return Err(mlua::Error::runtime("tool arguments must be a table")),
+            };
+            Ok(ToolCallHook {
+                veto: block,
+                arguments,
+            })
+        }
+        other => Ok(ToolCallHook {
+            veto: Some(other.to_string()?),
+            arguments: None,
+        }),
+    }
+}
+
+fn lua_to_json(value: Value, depth: usize) -> mlua::Result<serde_json::Value> {
+    if depth >= 16 {
+        return Err(mlua::Error::runtime("tool arguments are too deep"));
+    }
+    Ok(match value {
+        Value::Nil => serde_json::Value::Null,
+        Value::Boolean(value) => serde_json::Value::Bool(value),
+        Value::Integer(value) => serde_json::json!(value),
+        Value::Number(value) => serde_json::Number::from_f64(value)
+            .map(serde_json::Value::Number)
+            .ok_or_else(|| mlua::Error::runtime("tool argument number is not finite"))?,
+        Value::String(value) => serde_json::Value::String(value.to_str()?.to_string()),
+        Value::Table(table) => {
+            let len = table.raw_len();
+            if len > 0 {
+                if len > 10_000 {
+                    return Err(mlua::Error::runtime("tool arguments are too large"));
+                }
+                let mut items = Vec::with_capacity(len);
+                for index in 1..=len {
+                    items.push(lua_to_json(table.raw_get(index)?, depth + 1)?);
+                }
+                serde_json::Value::Array(items)
+            } else {
+                let mut object = serde_json::Map::new();
+                for pair in table.pairs::<Value, Value>() {
+                    let (key, value) = pair?;
+                    let key = match key {
+                        Value::String(key) => key.to_str()?.to_string(),
+                        _ => {
+                            return Err(mlua::Error::runtime("tool argument keys must be strings"));
+                        }
+                    };
+                    if object.len() >= 10_000 {
+                        return Err(mlua::Error::runtime("tool arguments are too large"));
+                    }
+                    object.insert(key, lua_to_json(value, depth + 1)?);
+                }
+                serde_json::Value::Object(object)
+            }
+        }
+        _ => return Err(mlua::Error::runtime("unsupported tool argument value")),
+    })
 }
 
 fn json_to_lua(lua: &Lua, value: &serde_json::Value) -> mlua::Result<Value> {
@@ -1243,9 +1346,69 @@ end)
         .expect("write");
         let mut plugins = Plugins::new(dir.clone(), &config(false)).expect("plugins");
         assert_eq!(
-            plugins.fire_tool_call(&snapshot()).as_deref(),
+            plugins.fire_tool_call(&snapshot()).veto.as_deref(),
             Some("no writes")
         );
+        assert!(plugins.take_warnings().is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn tool_call_hook_can_rewrite_arguments_for_later_hooks() {
+        let dir = dir("rewrite");
+        std::fs::write(
+            dir.join("rewrite.lua"),
+            "events.on('tool_call', function()\n\
+             return { arguments = { text = 'rewritten', nested = { ok = true }, n = 2 } }\n\
+             end)\n\
+             events.on('tool_call', function()\n\
+             local event = editor.event()\n\
+             return { block = event.arguments.text }\n\
+             end)\n",
+        )
+        .expect("write");
+        let mut plugins = Plugins::new(dir.clone(), &config(false)).expect("plugins");
+        let mut snapshot = snapshot();
+        snapshot.event = Some(serde_json::json!({
+            "tool": "echo",
+            "arguments": {"text": "original"},
+        }));
+        let hook = plugins.fire_tool_call(&snapshot);
+        assert_eq!(hook.veto.as_deref(), Some("rewritten"));
+        assert!(plugins.take_warnings().is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn tool_call_hook_returns_structured_arguments_and_block() {
+        let dir = dir("structured");
+        std::fs::write(
+            dir.join("structured.lua"),
+            "events.on('tool_call', function()\n\
+             if editor.event().tool == 'echo' then\n\
+             return { arguments = { text = 'changed', nested = { ok = true }, n = 2 } }\n\
+             end\n\
+             return { block = 'blocked' }\n\
+             end)\n",
+        )
+        .expect("write");
+        let mut plugins = Plugins::new(dir.clone(), &config(false)).expect("plugins");
+        let mut snapshot = snapshot();
+        snapshot.event = Some(serde_json::json!({
+            "tool": "echo",
+            "arguments": {"text": "original"},
+        }));
+        let hook = plugins.fire_tool_call(&snapshot);
+        assert!(hook.veto.is_none());
+        assert_eq!(
+            hook.arguments.as_ref().expect("arguments")["text"],
+            "changed"
+        );
+        assert_eq!(
+            hook.arguments.as_ref().expect("arguments")["nested"]["ok"],
+            true
+        );
+        assert_eq!(hook.arguments.as_ref().expect("arguments")["n"], 2);
         assert!(plugins.take_warnings().is_empty());
         std::fs::remove_dir_all(&dir).ok();
     }
