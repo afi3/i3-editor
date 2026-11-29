@@ -28,6 +28,12 @@ pub struct Loaded {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchHit {
+    pub source: String,
+    pub role: String,
+    pub snippet: String,
+}
+
 pub struct SessionInfo {
     pub path: PathBuf,
     pub entries: usize,
@@ -114,6 +120,124 @@ pub fn open(root: &Path) -> Result<Session, String> {
     let path = session_path(root).ok_or_else(|| "config directory is unavailable".to_string())?;
     migrate_legacy(&path);
     open_at(&path, root)
+}
+
+pub fn search(root: &Path, query: &str) -> Result<Vec<SearchHit>, String> {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return Err("search query is empty".to_string());
+    }
+    let mut paths = Vec::new();
+    if let Some(path) = session_path(root).filter(|path| path.is_file()) {
+        paths.push(path);
+    }
+    for archive in archives(root)? {
+        paths.push(archive.path);
+    }
+    let mut hits = Vec::new();
+    for path in paths {
+        let source = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string());
+        for mut hit in search_file(&path, &query)? {
+            hit.source = source.clone();
+            hits.push(hit);
+            if hits.len() >= 100 {
+                return Ok(hits);
+            }
+        }
+    }
+    Ok(hits)
+}
+
+pub(crate) fn search_file(path: &Path, query: &str) -> Result<Vec<SearchHit>, String> {
+    let entries = read_entries(path)?;
+    let mut hits = Vec::new();
+    for entry in entries {
+        let (role, text) = match entry.kind.as_str() {
+            "message" => {
+                let Some(message) = entry.message.as_ref() else {
+                    continue;
+                };
+                (
+                    message
+                        .get("role")
+                        .and_then(Value::as_str)
+                        .unwrap_or("message")
+                        .to_string(),
+                    message_text(message),
+                )
+            }
+            "compaction" => ("compaction".to_string(), entry.summary.unwrap_or_default()),
+            "snapshot" => {
+                for message in entry.messages.unwrap_or_default() {
+                    let role = message
+                        .get("role")
+                        .and_then(Value::as_str)
+                        .unwrap_or("message")
+                        .to_string();
+                    let text = message_text(&message);
+                    if text.to_lowercase().contains(query) {
+                        hits.push(SearchHit {
+                            source: String::new(),
+                            role,
+                            snippet: snippet_text(&text),
+                        });
+                        if hits.len() >= 100 {
+                            return Ok(hits);
+                        }
+                    }
+                }
+                continue;
+            }
+            _ => continue,
+        };
+        if text.to_lowercase().contains(query) {
+            hits.push(SearchHit {
+                source: String::new(),
+                role,
+                snippet: snippet_text(&text),
+            });
+            if hits.len() >= 100 {
+                return Ok(hits);
+            }
+        }
+    }
+    Ok(hits)
+}
+
+pub(crate) fn message_text(message: &Value) -> String {
+    let mut text = match message.get("content") {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Array(parts)) => parts
+            .iter()
+            .filter_map(|part| part.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join(" "),
+        _ => String::new(),
+    };
+    if let Some(calls) = message.get("tool_calls").and_then(Value::as_array) {
+        for call in calls {
+            let name = call
+                .pointer("/function/name")
+                .and_then(Value::as_str)
+                .unwrap_or("tool");
+            let arguments = call
+                .pointer("/function/arguments")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            text.push_str(&format!(" {name} {arguments}"));
+        }
+    }
+    text
+}
+
+pub(crate) fn snippet_text(text: &str) -> String {
+    text.replace(['\n', '\r', '\t'], " ")
+        .chars()
+        .take(160)
+        .collect()
 }
 
 pub fn archives(root: &Path) -> Result<Vec<ArchiveEntry>, String> {
@@ -945,6 +1069,26 @@ mod tests {
         let loaded = load_at(&path, &dir).expect("load").expect("session");
         assert_eq!(loaded.messages.len(), 3);
         assert_eq!(loaded.messages[2]["content"], "after");
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn search_file_finds_message_text_and_tool_arguments() {
+        let dir = temp_dir("search");
+        let path = dir.join(FILE);
+        let mut session = open_at(&path, &dir).expect("open");
+        session
+            .append_message(&json!({"role":"user","content":"find the needle"}))
+            .expect("message");
+        session
+            .append_message(&json!({"role":"assistant","content":null,"tool_calls":[{"id":"1","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"needle.rs\"}"}}]}))
+            .expect("call");
+        let hits = search_file(&path, "needle").expect("search");
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].role, "user");
+        assert!(hits[0].snippet.contains("needle"));
+        assert_eq!(hits[1].role, "assistant");
+        assert!(hits[1].snippet.contains("needle.rs"));
         fs::remove_dir_all(dir).ok();
     }
 

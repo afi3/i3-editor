@@ -66,6 +66,7 @@ pub enum PromptKind {
     AiImport,
     AiExport,
     AiFind,
+    AiFindSessions,
     AiNote,
     AiLabel,
     AiRewind,
@@ -145,6 +146,7 @@ impl PromptKind {
                 | PromptKind::AiImport
                 | PromptKind::AiExport
                 | PromptKind::AiFind
+                | PromptKind::AiFindSessions
                 | PromptKind::AiNote
                 | PromptKind::AiLabel
                 | PromptKind::AiRewind
@@ -242,6 +244,7 @@ impl PromptKind {
             PromptKind::AiImport => "Import AI Session",
             PromptKind::AiExport => "Export AI Session",
             PromptKind::AiFind => "Search AI Conversation",
+            PromptKind::AiFindSessions => "Search Saved Sessions",
             PromptKind::AiNote => "Workspace Memory Note",
             PromptKind::AiLabel => "Conversation Label",
             PromptKind::AiRewind => "Checkpoint Report",

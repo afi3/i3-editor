@@ -895,7 +895,7 @@ impl App {
         let mut lines = vec![format!("query: {query}")];
         let mut matches = 0;
         for (index, message) in self.state.ai.conversation.iter().enumerate() {
-            let text = message_search_text(message);
+            let text = crate::ai::session::message_text(message);
             if !text.to_lowercase().contains(&query) {
                 continue;
             }
@@ -904,11 +904,7 @@ impl App {
                 .get("role")
                 .and_then(Value::as_str)
                 .unwrap_or("message");
-            let snippet = text
-                .replace(['\n', '\r', '\t'], " ")
-                .chars()
-                .take(160)
-                .collect::<String>();
+            let snippet = crate::ai::session::snippet_text(&text);
             lines.push(format!("#{index} [{role}] {snippet}"));
             if matches >= 100 {
                 lines.push("[truncated at 100 matches]".to_string());
@@ -916,6 +912,42 @@ impl App {
             }
         }
         lines.insert(1, format!("matches: {matches}"));
+        lines.push(String::new());
+        lines.push("Esc or q closes this overlay".to_string());
+        self.state.help = None;
+        self.state.trace_view = None;
+        self.state.rules_view = Some(HelpView { lines, scroll: 0 });
+        self.dirty = true;
+    }
+
+    pub(crate) fn open_ai_find_sessions(&mut self) {
+        self.state.mode = InputMode::Prompt(PromptState::new(PromptKind::AiFindSessions));
+        self.dirty = true;
+    }
+
+    pub(crate) fn submit_ai_find_sessions(&mut self, prompt: PromptState) {
+        let query = prompt.fields.first().cloned().unwrap_or_default();
+        if query.trim().is_empty() {
+            self.notify("search query is empty");
+            return;
+        }
+        self.sync_ai_session();
+        let root = self.state.explorer.root.clone();
+        let hits = match crate::ai::session::search(&root, query.trim()) {
+            Ok(hits) => hits,
+            Err(error) => {
+                self.notify(format!("AI sessions not searched: {error}"));
+                return;
+            }
+        };
+        let mut lines = vec![format!("query: {}", query.trim())];
+        lines.push(format!("matches: {}", hits.len()));
+        if hits.is_empty() {
+            lines.push("no matches in saved sessions".to_string());
+        }
+        for hit in hits {
+            lines.push(format!("[{}] [{}] {}", hit.source, hit.role, hit.snippet));
+        }
         lines.push(String::new());
         lines.push("Esc or q closes this overlay".to_string());
         self.state.help = None;
@@ -5011,32 +5043,6 @@ pub(crate) fn idle_compact_due(messages: &[Value], config: &crate::config::AiCon
         >= config
             .max_context_tokens
             .saturating_mul(IDLE_COMPACT_PERCENT)
-}
-
-pub(crate) fn message_search_text(message: &Value) -> String {
-    let mut text = match message.get("content") {
-        Some(Value::String(text)) => text.clone(),
-        Some(Value::Array(parts)) => parts
-            .iter()
-            .filter_map(|part| part.get("text").and_then(Value::as_str))
-            .collect::<Vec<_>>()
-            .join(" "),
-        _ => String::new(),
-    };
-    if let Some(calls) = message.get("tool_calls").and_then(Value::as_array) {
-        for call in calls {
-            let name = call
-                .pointer("/function/name")
-                .and_then(Value::as_str)
-                .unwrap_or("tool");
-            let arguments = call
-                .pointer("/function/arguments")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            text.push_str(&format!(" {name} {arguments}"));
-        }
-    }
-    text
 }
 
 pub(crate) fn batch_prompts(arguments: &Value) -> Result<Vec<String>, String> {

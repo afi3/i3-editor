@@ -342,6 +342,10 @@ impl App {
             self.submit_ai_find(prompt);
             return Ok(());
         }
+        if prompt.kind == PromptKind::AiFindSessions {
+            self.submit_ai_find_sessions(prompt);
+            return Ok(());
+        }
         if prompt.kind == PromptKind::AiLabel {
             self.submit_ai_label(prompt);
             return Ok(());

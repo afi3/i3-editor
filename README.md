@@ -624,6 +624,8 @@ is unavailable; MCP servers are not sandboxed by this option.
   wheel) scroll it sideways. New output follows the newest line until you scroll
   away; `End` resumes following. `ai_find` searches the conversation text and
   tool-call arguments, showing up to 100 role-tagged snippets in an overlay.
+  `ai_find_sessions` searches the active JSONL plus all session archives the
+  same way and shows the source file for each hit.
 - `select_ai_provider` switches between `[ai.providers.*]` blocks and records
   `active_provider`. `ai_add_provider` writes a new block from five fields
   (name, base URL, model, API-key env var, optional API key) and activates it;
