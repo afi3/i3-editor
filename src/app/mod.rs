@@ -164,6 +164,7 @@ pub(crate) enum LspToolKind {
     WorkspaceSymbols,
     CodeActions,
     WorkspaceDiagnostics,
+    ApplyCodeAction,
 }
 
 pub(crate) struct LspToolWait {
@@ -171,6 +172,7 @@ pub(crate) struct LspToolWait {
     pub revision: u64,
     pub kind: LspToolKind,
     pub path: PathBuf,
+    pub action_title: Option<String>,
     pub started: Instant,
 }
 

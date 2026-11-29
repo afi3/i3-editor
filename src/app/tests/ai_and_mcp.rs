@@ -2827,7 +2827,22 @@ fn lsp_ai_tools_return_hover_and_definition_text() {
                 }])),
                 Some("textDocument/codeAction") => Some(json!([
                     {"title": "Add guard", "kind": "quickfix"},
-                    {"title": "Extract function", "kind": "refactor.extract"}
+                    {"title": "Extract function", "kind": "refactor.extract"},
+                    {
+                        "title": "Make public",
+                        "kind": "quickfix",
+                        "edit": {
+                            "changes": {
+                                uri.clone(): [{
+                                    "range": {
+                                        "start": {"line": 0, "character": 0},
+                                        "end": {"line": 0, "character": 2}
+                                    },
+                                    "newText": "pub fn"
+                                }]
+                            }
+                        }
+                    }
                 ])),
                 Some("workspace/diagnostic") => Some(json!({
                     "items": [{

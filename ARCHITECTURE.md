@@ -541,9 +541,10 @@ and partial streams never fall back. `native/lsp_hover`, `native/lsp_definition`
 `native/lsp_workspace_diagnostics` resolve an open document and queue one server
 request; symbols uses `textDocument/documentSymbol` without a position, while
 workspace symbols sends `workspace/symbol` through the active document's
-server; code actions sends `textDocument/codeAction` and returns titles/kinds
-without applying edits; workspace diagnostics sends `workspace/diagnostic` and
-returns path/severity lines; `pump_lsp` intercepts the matching event before the UI handlers,
+server; code actions sends `textDocument/codeAction` and returns titles/kinds,
+and apply-code-action applies a matching inline `changes` edit only to the
+approved file; workspace diagnostics sends `workspace/diagnostic` and returns
+path/severity lines; `pump_lsp` intercepts the matching event before the UI handlers,
 finishes the waiting AI tool, and a five-second expiry closes the call as an
 error.
 `native/memory_read` reads the workspace `MEMORY.md`; `native/memory_write`

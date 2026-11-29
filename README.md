@@ -850,7 +850,9 @@ The harness also exposes built-in tools, independent of MCP:
   {"query": "..."}` searches the whole project through the active document's
   language server and returns the same outline format.
   `native/lsp_code_actions` lists available quick fixes and refactors as
-  `title [kind]`; it does not apply them. `native/lsp_workspace_diagnostics`
+  `title [kind]`. `native/lsp_apply_code_action` applies an inline edit for an
+  exact title; it is destructive-tier, only edits the approved document, and
+  rejects command-only or multi-file actions. `native/lsp_workspace_diagnostics`
   pulls project diagnostics through the active document's server and prints
   `path:line:column severity: message`, capped at 500 lines. Hover returns text (or `no hover information`); definition-like tools return
   `path:line:column`; references and implementation return up to 100 locations

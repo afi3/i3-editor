@@ -145,6 +145,9 @@ impl App {
                     revision,
                     actions,
                 } => {
+                    if self.finish_native_lsp_apply_code_action(document, revision, &actions) {
+                        continue;
+                    }
                     self.finish_native_lsp_code_actions(document, revision, &actions);
                 }
                 Event::WorkspaceDiagnostics { reports } => {
@@ -258,6 +261,42 @@ impl App {
             None => "no definition found".to_string(),
         };
         self.finish_native_lsp(output, false);
+    }
+
+    fn finish_native_lsp_apply_code_action(
+        &mut self,
+        document: DocumentId,
+        revision: u64,
+        actions: &[crate::lsp::CodeActionInfo],
+    ) -> bool {
+        let Some(wait) = self.native_lsp.as_ref() else {
+            return false;
+        };
+        if wait.kind != super::LspToolKind::ApplyCodeAction
+            || wait.document != document
+            || wait.revision != revision
+        {
+            return false;
+        }
+        let Some(title) = wait.action_title.clone() else {
+            self.finish_native_lsp("code action title is missing".to_string(), true);
+            return true;
+        };
+        let Some(action) = actions.iter().find(|action| action.title == title) else {
+            self.finish_native_lsp(format!("code action '{title}' is no longer offered"), true);
+            return true;
+        };
+        let Some(edit) = action.edit_json.as_deref() else {
+            self.finish_native_lsp(format!("code action '{title}' has no inline edit"), true);
+            return true;
+        };
+        let root = self.state.explorer.root.clone();
+        let allowed = wait.path.clone();
+        match apply_workspace_edit(&root, &allowed, edit) {
+            Ok(output) => self.finish_native_lsp(output, false),
+            Err(error) => self.finish_native_lsp(error, true),
+        }
+        true
     }
 
     fn finish_native_lsp_workspace_diagnostics(
@@ -871,4 +910,121 @@ fn collect_symbols(symbols: &[crate::lsp::SymbolNode], depth: usize, lines: &mut
         ));
         collect_symbols(&symbol.children, depth + 1, lines);
     }
+}
+
+fn apply_workspace_edit(
+    root: &std::path::Path,
+    allowed: &std::path::Path,
+    raw: &str,
+) -> Result<String, String> {
+    let edit: serde_json::Value =
+        serde_json::from_str(raw).map_err(|error| format!("code action edit: {error}"))?;
+    if edit.get("documentChanges").is_some() {
+        return Err("code action documentChanges are not supported".to_string());
+    }
+    let changes = edit
+        .get("changes")
+        .and_then(serde_json::Value::as_object)
+        .ok_or_else(|| "code action edit has no changes".to_string())?;
+    let root_canonical = root
+        .canonicalize()
+        .map_err(|error| format!("workspace root: {error}"))?;
+    let allowed = allowed
+        .canonicalize()
+        .map_err(|error| format!("code action path: {error}"))?;
+    if !allowed.starts_with(&root_canonical) {
+        return Err("code action path is outside the workspace".to_string());
+    }
+    let mut writes = Vec::new();
+    for (uri, edits) in changes {
+        let Some(path) = crate::lsp::path_from_uri(uri) else {
+            return Err(format!("invalid code action URI {uri}"));
+        };
+        let path = path
+            .canonicalize()
+            .map_err(|error| format!("code action path: {error}"))?;
+        if path != allowed {
+            return Err("code action edits a file outside the approved target".to_string());
+        }
+        let text = std::fs::read_to_string(&path)
+            .map_err(|error| format!("read {}: {error}", path.display()))?;
+        let Some(edits) = edits.as_array() else {
+            return Err("code action edits must be an array".to_string());
+        };
+        let mut replacements = Vec::new();
+        for edit in edits {
+            let start = edit.get("range").and_then(|range| range.get("start"));
+            let end = edit.get("range").and_then(|range| range.get("end"));
+            let Some(new_text) = edit.get("newText").and_then(serde_json::Value::as_str) else {
+                return Err("code action edit has no newText".to_string());
+            };
+            let Some(start) = start.and_then(|position| edit_offset(&text, position)) else {
+                return Err("code action edit has an invalid start position".to_string());
+            };
+            let Some(end) = end.and_then(|position| edit_offset(&text, position)) else {
+                return Err("code action edit has an invalid end position".to_string());
+            };
+            if start > end {
+                return Err("code action edit range is reversed".to_string());
+            }
+            replacements.push((start, end, new_text.to_string()));
+        }
+        replacements.sort_by_key(|left| std::cmp::Reverse(left.0));
+        let mut limit = text.len();
+        let mut result = text.clone();
+        for (start, end, new_text) in replacements {
+            if end > limit {
+                return Err("code action edits overlap".to_string());
+            }
+            result.replace_range(start..end, &new_text);
+            limit = start;
+        }
+        writes.push((path, result));
+    }
+    if writes.is_empty() {
+        return Err("code action edit has no changes".to_string());
+    }
+    let mut files = Vec::new();
+    for (path, text) in writes {
+        crate::editor::document::write_atomic(&path, text.as_bytes())
+            .map_err(|error| format!("write {}: {error}", path.display()))?;
+        files.push(
+            path.strip_prefix(root)
+                .unwrap_or(&path)
+                .display()
+                .to_string(),
+        );
+    }
+    Ok(format!("applied code action to {}", files.join(", ")))
+}
+
+fn edit_offset(text: &str, position: &serde_json::Value) -> Option<usize> {
+    let line = position.get("line")?.as_u64()? as usize;
+    let character = position.get("character")?.as_u64()? as usize;
+    let mut line_start = 0;
+    let mut current = 0;
+    for (index, ch) in text.char_indices() {
+        if current == line {
+            break;
+        }
+        if ch == '\n' {
+            current += 1;
+            line_start = index + 1;
+        }
+    }
+    if current != line {
+        return None;
+    }
+    let line_end = text[line_start..]
+        .find('\n')
+        .map(|offset| line_start + offset)
+        .unwrap_or(text.len());
+    let line_text = &text[line_start..line_end];
+    let char_index = crate::lsp::utf16_to_char(line_text, character);
+    let byte = line_text
+        .char_indices()
+        .nth(char_index)
+        .map(|(index, _)| index)
+        .unwrap_or(line_text.len());
+    Some(line_start + byte)
 }

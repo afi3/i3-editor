@@ -64,6 +64,7 @@ pub fn description(tool: &str) -> &'static str {
         "lsp_workspace_symbols" => "Search project symbols through the language server",
         "lsp_code_actions" => "List language-server code actions for an open file position",
         "lsp_workspace_diagnostics" => "Pull workspace diagnostics through the language server",
+        "lsp_apply_code_action" => "Apply an inline code-action edit for an open file position",
         "mcp_resources" => "List resources from a trusted MCP server",
         "mcp_resource_templates" => "List resource templates from a trusted MCP server",
         "mcp_resource" => "Read one MCP resource by URI",
@@ -102,6 +103,7 @@ pub fn tools() -> Vec<(&'static str, Value)> {
         ("lsp_workspace_symbols", lsp_workspace_symbols_schema()),
         ("lsp_code_actions", lsp_position_schema()),
         ("lsp_workspace_diagnostics", lsp_workspace_symbols_schema()),
+        ("lsp_apply_code_action", lsp_apply_code_action_schema()),
         ("mcp_resources", mcp_server_schema()),
         ("mcp_resource", mcp_resource_schema()),
         ("mcp_resource_templates", mcp_server_schema()),
@@ -252,6 +254,19 @@ fn lsp_diagnostics_schema() -> Value {
         "properties": {
             "path": {"type": "string", "description": "Optional open document path"}
         }
+    })
+}
+
+fn lsp_apply_code_action_schema() -> Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": {
+            "path": {"type": "string", "description": "Open document path relative to the workspace root"},
+            "line": {"type": "integer", "description": "1-based line"},
+            "column": {"type": "integer", "description": "1-based character column"},
+            "title": {"type": "string", "description": "Exact title from lsp_code_actions"}
+        },
+        "required": ["path", "line", "column", "title"]
     })
 }
 

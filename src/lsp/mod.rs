@@ -62,6 +62,8 @@ pub struct SymbolNode {
 pub struct CodeActionInfo {
     pub title: String,
     pub kind: String,
+    /// Serialized `WorkspaceEdit` when the action carries an inline edit.
+    pub edit_json: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1356,6 +1358,7 @@ fn parse_code_actions(result: Option<&Value>) -> Vec<CodeActionInfo> {
                     .and_then(Value::as_str)
                     .unwrap_or("action")
                     .to_string(),
+                edit_json: item.get("edit").map(Value::to_string),
             })
         })
         .take(100)
