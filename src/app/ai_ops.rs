@@ -1933,27 +1933,48 @@ impl App {
             .iter()
             .map(|attachment| attachment_path(&attachment.path).to_string())
             .collect();
-        for path in extract_mentions(question) {
-            if !seen.insert(path.clone()) {
+        for spec in extract_mentions(question) {
+            let path = spec.path;
+            let label = match spec.lines {
+                Some((start, end)) => format!("{path}:{start}-{end}"),
+                None => path.clone(),
+            };
+            if !seen.insert(label.clone()) {
                 continue;
             }
             match crate::native::read_source(&self.state.explorer.root, &path) {
                 Ok(text) => {
-                    let text =
-                        crate::ai::truncate_text(&text, self.state.config.ai.max_tool_output_chars);
+                    let selected = if let Some((start, end)) = spec.lines {
+                        let lines = text.lines().collect::<Vec<_>>();
+                        if start > lines.len() {
+                            self.state.ai.entries.push(format!(
+                                "[mention] {label}: start line {start} exceeds {}",
+                                lines.len()
+                            ));
+                            continue;
+                        }
+                        let end = end.min(lines.len());
+                        lines[start - 1..end].join("\n")
+                    } else {
+                        text
+                    };
+                    let text = crate::ai::truncate_text(
+                        &selected,
+                        self.state.config.ai.max_tool_output_chars,
+                    );
                     if text.is_empty() {
                         self.state
                             .ai
                             .entries
-                            .push(format!("[mention] {path}: empty file"));
+                            .push(format!("[mention] {label}: empty selection"));
                         continue;
                     }
                     self.state
                         .ai
                         .entries
-                        .push(format!("[context] mentioned {path}"));
+                        .push(format!("[context] mentioned {label}"));
                     attached.push(crate::state::AiAttachment {
-                        path: format!("{path} (mention)"),
+                        path: format!("{label} (mention)"),
                         text,
                     });
                 }
@@ -1961,9 +1982,10 @@ impl App {
                     .state
                     .ai
                     .entries
-                    .push(format!("[mention] {path}: {error}")),
+                    .push(format!("[mention] {label}: {error}")),
             }
         }
+
         attached
     }
 
@@ -5187,11 +5209,27 @@ pub(crate) fn manual_compaction_dropped(
     crate::ai::trim_plan(messages, &[], &compact).dropped
 }
 
+fn parse_mention_range(suffix: &str) -> Option<(usize, usize)> {
+    let (start, end) = match suffix.split_once('-') {
+        Some((start, end)) => (start, end),
+        None => (suffix, suffix),
+    };
+    let start = start.parse::<usize>().ok()?;
+    let end = end.parse::<usize>().ok()?;
+    (start >= 1 && end >= start).then_some((start, end))
+}
+
 fn attachment_path(label: &str) -> &str {
     label.split(" (").next().unwrap_or(label)
 }
 
-pub(crate) fn extract_mentions(text: &str) -> Vec<String> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MentionSpec {
+    pub path: String,
+    pub lines: Option<(usize, usize)>,
+}
+
+pub(crate) fn extract_mentions(text: &str) -> Vec<MentionSpec> {
     let mut mentions = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     for (index, _) in text.match_indices('@') {
@@ -5218,8 +5256,19 @@ pub(crate) fn extract_mentions(text: &str) -> Vec<String> {
         if path.is_empty() || path == "@" {
             continue;
         }
-        if seen.insert(path.to_string()) {
-            mentions.push(path.to_string());
+        let (path, lines) = match path.rsplit_once(':') {
+            Some((base, suffix)) if !base.is_empty() => match parse_mention_range(suffix) {
+                Some((start, end)) => (base.to_string(), Some((start, end))),
+                None => (path.to_string(), None),
+            },
+            _ => (path.to_string(), None),
+        };
+        let key = match lines {
+            Some((start, end)) => format!("{path}:{start}-{end}"),
+            None => path.clone(),
+        };
+        if seen.insert(key) {
+            mentions.push(MentionSpec { path, lines });
         }
     }
     mentions

@@ -3490,12 +3490,27 @@ fn at_mentions_attach_workspace_files_and_ignore_email() {
         crate::app::ai_ops::extract_mentions(
             "read @notes.txt and a@example.com, then @missing.txt."
         ),
-        vec!["notes.txt".to_string(), "missing.txt".to_string()]
+        vec![
+            crate::app::ai_ops::MentionSpec {
+                path: "notes.txt".to_string(),
+                lines: None,
+            },
+            crate::app::ai_ops::MentionSpec {
+                path: "missing.txt".to_string(),
+                lines: None,
+            },
+        ]
     );
     let attachments = app.mention_attachments("read @notes.txt @notes.txt", &[]);
     assert_eq!(attachments.len(), 1, "duplicates collapse");
     assert_eq!(attachments[0].path, "notes.txt (mention)");
     assert_eq!(attachments[0].text, "mention body");
+
+    std::fs::write(dir.join("lines.txt"), "one\ntwo\nthree\n").expect("lines");
+    let ranged = app.mention_attachments("read @lines.txt:2-3", &[]);
+    assert_eq!(ranged.len(), 1);
+    assert_eq!(ranged[0].path, "lines.txt:2-3 (mention)");
+    assert_eq!(ranged[0].text, "two\nthree");
 
     let missing = app.mention_attachments("read @missing.txt", &[]);
     assert!(missing.is_empty());

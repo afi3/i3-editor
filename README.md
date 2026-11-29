@@ -646,8 +646,9 @@ is unavailable; MCP servers are not sandboxed by this option.
   the selected text, and `ai_clear_context` drops pending attachments. Attached
   context is prefixed to the next user message as explicit `<context>` blocks
   and is consumed by that turn. Typing `@src/main.rs` in a question attaches
-  that workspace file inline, up to eight mentions per turn; missing paths are
-  reported in the transcript, duplicates collapse, and emails are ignored.
+  that workspace file inline, up to eight mentions per turn; `@src/main.rs:10-20`
+  or `:10` attaches only those 1-based lines. Missing paths are reported in the
+  transcript, duplicates collapse, and emails are ignored.
 - With `auto_context = true`, `ai_index_project` must have built the path index.
   On submit, the harness attaches matching indexed files by path/name terms,
   up to `auto_context_files` and `auto_context_chars`; explicit attachments

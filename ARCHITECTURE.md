@@ -483,7 +483,8 @@ definitions to `read-only`, and `allow_ai_tool` rejects any non-read-only call
 before it can prompt or run.
 Explicit `@path` mentions in a question become `<context>` attachments through
 the same workspace-bound reader, capped at eight and at
-`max_tool_output_chars` each; automatic context then stays off for that turn.
+`max_tool_output_chars` each; a `:start-end` or `:line` suffix selects 1-based
+lines before truncation. Automatic context then stays off for that turn.
 Tool definitions are filtered by the `[ai]` allow/deny policy, and tool
 annotations drive the read-only/write/destructive label in the confirmation.
 `ai::approval` maps capabilities to read/write/exec tiers; `[ai] approval_mode`
