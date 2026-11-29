@@ -11,7 +11,7 @@ use std::thread;
 
 use serde_json::{Value, json};
 
-use super::{Reply, ToolCall, parse_reply, prepare_request};
+use super::{ApiFormat, Reply, ToolCall, parse_anthropic_reply, parse_reply, prepare_request};
 
 #[derive(Debug)]
 pub enum StreamEvent {
@@ -122,6 +122,7 @@ fn run(
     child_slot: &Mutex<Option<Child>>,
     attempt: usize,
 ) {
+    let format = super::api_format(config);
     let (stdout, stderr_thread, _body_file) = match open_stream(config, messages, tools, child_slot)
     {
         Ok(stream) => stream,
@@ -130,7 +131,7 @@ fn run(
             return;
         }
     };
-    let body = match consume_stream(stdout, cancel, child_slot, sender) {
+    let body = match consume_stream(stdout, cancel, child_slot, sender, format) {
         Ok(body) => body,
         Err(error) => {
             let _ = sender.send(StreamEvent::Error(error));
@@ -153,7 +154,7 @@ fn run(
             attempt,
             cancel,
             true,
-            body.accumulator.content.is_empty(),
+            body.parser.content_empty(),
             || {
                 run(
                     config,
@@ -190,7 +191,7 @@ fn run(
             attempt,
             cancel,
             retryable,
-            body.accumulator.content.is_empty(),
+            body.parser.content_empty(),
             || {
                 run(
                     config,
@@ -211,10 +212,14 @@ fn run(
         )));
         return;
     }
+    if let Some(error) = body.sse_error.clone() {
+        let _ = sender.send(StreamEvent::Error(error));
+        return;
+    }
     if body.saw_sse && !body.done {
         // A clean close without `[DONE]` means the reply was cut short; taking
         // it as final would persist a truncated answer.
-        let empty = body.accumulator.content.is_empty();
+        let empty = body.parser.content_empty();
         if retry_stream(config, attempt, cancel, true, empty, || {
             run(
                 config,
@@ -235,8 +240,8 @@ fn run(
     }
     if body.saw_sse
         && body.parse_failures > 0
-        && body.accumulator.content.is_empty()
-        && body.accumulator.calls.is_empty()
+        && body.parser.content_empty()
+        && body.parser.calls_empty()
     {
         let _ = sender.send(StreamEvent::Error(format!(
             "AI stream had {} malformed event(s) and no usable reply",
@@ -245,9 +250,14 @@ fn run(
         return;
     }
     let reply = if body.saw_sse {
-        body.accumulator.finish()
+        body.parser.finish()
     } else {
-        parse_reply(body.raw.trim()).map_err(|error| error.message)
+        match format {
+            ApiFormat::OpenAi => parse_reply(body.raw.trim()).map_err(|error| error.message),
+            ApiFormat::Anthropic => {
+                parse_anthropic_reply(body.raw.trim()).map_err(|error| error.message)
+            }
+        }
     };
     match reply {
         Ok(reply) => {
@@ -333,7 +343,7 @@ fn spawn_curl(curl_config: &str) -> Result<Child, String> {
 }
 
 struct StreamBody {
-    accumulator: Accumulator,
+    parser: StreamParser,
     raw: String,
     saw_sse: bool,
     status: u16,
@@ -388,7 +398,7 @@ fn read_line_bounded(
 /// and dispatched when a line that is not `data:` arrives (the blank line).
 fn handle_payload(
     data: &str,
-    accumulator: &mut Accumulator,
+    parser: &mut StreamParser,
     done: &mut bool,
     sse_error: &mut Option<String>,
     parse_failures: &mut usize,
@@ -407,7 +417,8 @@ fn handle_payload(
     {
         *sse_error = Some(message.to_string());
     }
-    let (text, tools) = accumulator.push(&value);
+    let (text, tools) = parser.push(&value);
+    *done |= parser.done();
     if let Some(delta) = text
         && sender.send(StreamEvent::Delta(delta)).is_err()
     {
@@ -426,8 +437,9 @@ fn consume_stream(
     cancel: &AtomicBool,
     child_slot: &Mutex<Option<Child>>,
     sender: &mpsc::Sender<StreamEvent>,
+    format: ApiFormat,
 ) -> Result<StreamBody, String> {
-    let mut accumulator = Accumulator::default();
+    let mut parser = StreamParser::new(format);
     let mut raw = String::new();
     let mut saw_sse = false;
     let mut done = false;
@@ -451,7 +463,7 @@ fn consume_stream(
             if let Some(data) = data_buffer.take() {
                 handle_payload(
                     &data,
-                    &mut accumulator,
+                    &mut parser,
                     &mut done,
                     &mut sse_error,
                     &mut parse_failures,
@@ -481,7 +493,7 @@ fn consume_stream(
         if let Some(data) = data_buffer.take() {
             handle_payload(
                 &data,
-                &mut accumulator,
+                &mut parser,
                 &mut done,
                 &mut sse_error,
                 &mut parse_failures,
@@ -494,7 +506,7 @@ fn consume_stream(
         }
     }
     Ok(StreamBody {
-        accumulator,
+        parser,
         raw,
         saw_sse,
         status,
@@ -616,6 +628,238 @@ impl Accumulator {
             completion_tokens: self.completion_tokens,
         })
     }
+
+    fn content_empty(&self) -> bool {
+        self.content.is_empty()
+    }
+
+    fn calls_empty(&self) -> bool {
+        self.calls.is_empty()
+    }
+
+    fn done(&self) -> bool {
+        false
+    }
+}
+
+#[derive(Default)]
+struct AnthropicAccumulator {
+    content: String,
+    calls: BTreeMap<usize, PartialCall>,
+    prompt_tokens: Option<u64>,
+    completion_tokens: Option<u64>,
+    done: bool,
+}
+
+impl AnthropicAccumulator {
+    fn push(&mut self, value: &Value) -> (Option<String>, Vec<StreamEvent>) {
+        let mut text = None;
+        let mut tools = Vec::new();
+        match value
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+        {
+            "message_start" => {
+                if let Some(prompt) = value
+                    .pointer("/message/usage/input_tokens")
+                    .and_then(Value::as_u64)
+                {
+                    self.prompt_tokens = Some(prompt);
+                }
+            }
+            "content_block_start" => {
+                let index = value.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                let block = value.get("content_block").unwrap_or(&Value::Null);
+                match block
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                {
+                    "text" => {
+                        if let Some(piece) = block.get("text").and_then(Value::as_str) {
+                            self.content.push_str(piece);
+                            if !piece.is_empty() {
+                                text = Some(piece.to_string());
+                            }
+                        }
+                    }
+                    "tool_use" => {
+                        let entry = self.calls.entry(index).or_default();
+                        if let Some(id) = block.get("id").and_then(Value::as_str) {
+                            entry.id.push_str(id);
+                        }
+                        if let Some(name) = block.get("name").and_then(Value::as_str) {
+                            entry.name.push_str(name);
+                        }
+                        tools.push(StreamEvent::ToolCallDelta {
+                            index,
+                            name: entry.name.clone(),
+                            arguments: entry.arguments.clone(),
+                        });
+                    }
+                    _ => {}
+                }
+            }
+            "content_block_delta" => {
+                let index = value.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                let delta = value.get("delta").unwrap_or(&Value::Null);
+                match delta
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                {
+                    "text_delta" => {
+                        if let Some(piece) = delta.get("text").and_then(Value::as_str) {
+                            self.content.push_str(piece);
+                            if !piece.is_empty() {
+                                text = Some(piece.to_string());
+                            }
+                        }
+                    }
+                    "input_json_delta" => {
+                        if let Some(piece) = delta.get("partial_json").and_then(Value::as_str) {
+                            let entry = self.calls.entry(index).or_default();
+                            entry.arguments.push_str(piece);
+                            tools.push(StreamEvent::ToolCallDelta {
+                                index,
+                                name: entry.name.clone(),
+                                arguments: entry.arguments.clone(),
+                            });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            "message_delta" => {
+                if let Some(completion) = value
+                    .pointer("/usage/output_tokens")
+                    .and_then(Value::as_u64)
+                {
+                    self.completion_tokens = Some(completion);
+                }
+            }
+            "message_stop" => self.done = true,
+            _ => {}
+        }
+        (text, tools)
+    }
+
+    fn finish(self) -> Result<Reply, String> {
+        let content = (!self.content.is_empty()).then_some(self.content);
+        let mut tool_calls = Vec::new();
+        for (index, call) in self.calls {
+            let arguments = if call.arguments.trim().is_empty() {
+                json!({})
+            } else {
+                serde_json::from_str::<Value>(&call.arguments)
+                    .map_err(|error| format!("tool arguments for {}: {error}", call.name))?
+            };
+            let id = if call.id.is_empty() {
+                format!("anthropic-call-{index}")
+            } else {
+                call.id
+            };
+            tool_calls.push(ToolCall {
+                id,
+                name: call.name,
+                arguments,
+            });
+        }
+        if content.is_none() && tool_calls.is_empty() {
+            return Err("AI response has neither content nor tool calls".to_string());
+        }
+        let message = json!({
+            "role": "assistant",
+            "content": content,
+            "tool_calls": tool_calls.iter().map(|call| {
+                json!({
+                    "id": call.id,
+                    "type": "function",
+                    "function": {
+                        "name": call.name,
+                        "arguments": call.arguments.to_string()
+                    }
+                })
+            }).collect::<Vec<_>>()
+        });
+        Ok(Reply {
+            message,
+            content,
+            tool_calls,
+            prompt_tokens: self.prompt_tokens,
+            completion_tokens: self.completion_tokens,
+        })
+    }
+
+    fn content_empty(&self) -> bool {
+        self.content.is_empty()
+    }
+
+    fn calls_empty(&self) -> bool {
+        self.calls.is_empty()
+    }
+
+    fn done(&self) -> bool {
+        self.done
+    }
+}
+
+enum StreamParser {
+    OpenAi(Accumulator),
+    Anthropic(AnthropicAccumulator),
+}
+
+impl StreamParser {
+    fn new(format: ApiFormat) -> Self {
+        match format {
+            ApiFormat::OpenAi => Self::OpenAi(Accumulator::default()),
+            ApiFormat::Anthropic => Self::Anthropic(AnthropicAccumulator::default()),
+        }
+    }
+
+    fn push(&mut self, value: &Value) -> (Option<String>, Vec<StreamEvent>) {
+        match self {
+            Self::OpenAi(accumulator) => accumulator.push(value),
+            Self::Anthropic(accumulator) => accumulator.push(value),
+        }
+    }
+
+    fn finish(self) -> Result<Reply, String> {
+        match self {
+            Self::OpenAi(accumulator) => accumulator.finish(),
+            Self::Anthropic(accumulator) => accumulator.finish(),
+        }
+    }
+
+    fn content_empty(&self) -> bool {
+        match self {
+            Self::OpenAi(accumulator) => accumulator.content_empty(),
+            Self::Anthropic(accumulator) => accumulator.content_empty(),
+        }
+    }
+
+    fn calls_empty(&self) -> bool {
+        match self {
+            Self::OpenAi(accumulator) => accumulator.calls_empty(),
+            Self::Anthropic(accumulator) => accumulator.calls_empty(),
+        }
+    }
+
+    fn done(&self) -> bool {
+        match self {
+            Self::OpenAi(accumulator) => accumulator.done(),
+            Self::Anthropic(accumulator) => accumulator.done(),
+        }
+    }
+
+    #[cfg(test)]
+    fn content_text(&self) -> &str {
+        match self {
+            Self::OpenAi(accumulator) => &accumulator.content,
+            Self::Anthropic(accumulator) => &accumulator.content,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -624,12 +868,17 @@ mod tests {
     use std::io::Cursor;
 
     fn consume(raw: &str) -> StreamBody {
+        consume_with(raw, ApiFormat::OpenAi)
+    }
+
+    fn consume_with(raw: &str, format: ApiFormat) -> StreamBody {
         let (sender, _receiver) = mpsc::channel::<StreamEvent>();
         consume_stream(
             Cursor::new(raw.as_bytes().to_vec()),
             &AtomicBool::new(false),
             &Mutex::new(None),
             &sender,
+            format,
         )
         .expect("stream body")
     }
@@ -639,7 +888,7 @@ mod tests {
         let body = consume("data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n");
         assert!(body.saw_sse);
         assert!(!body.done, "a missing [DONE] must be visible");
-        assert_eq!(body.accumulator.content, "hi");
+        assert_eq!(body.parser.content_text(), "hi");
     }
 
     #[test]
@@ -656,8 +905,31 @@ mod tests {
             "data: {\"choices\":[{\"delta\":\ndata: {\"content\":\"joined\"}}]}\n\ndata: [DONE]\n\n",
         );
         assert_eq!(body.parse_failures, 0);
-        assert_eq!(body.accumulator.content, "joined");
+        assert_eq!(body.parser.content_text(), "joined");
         assert!(body.done);
+    }
+
+    #[test]
+    fn anthropic_stream_accumulates_text_tools_and_usage() {
+        let raw = concat!(
+            "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":7}}}\n\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}\n\n",
+            "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"read\",\"input\":{}}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"path\\\":\\\"a.rs\\\"}\"}}\n\n",
+            "data: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":3}}\n\n",
+            "data: {\"type\":\"message_stop\"}\n\n"
+        );
+        let body = consume_with(raw, ApiFormat::Anthropic);
+        assert!(body.done);
+        assert_eq!(body.parse_failures, 0);
+        let reply = body.parser.finish().expect("reply");
+        assert_eq!(reply.content.as_deref(), Some("hi"));
+        assert_eq!(reply.tool_calls.len(), 1);
+        assert_eq!(reply.tool_calls[0].name, "read");
+        assert_eq!(reply.tool_calls[0].arguments["path"], "a.rs");
+        assert_eq!(reply.prompt_tokens, Some(7));
+        assert_eq!(reply.completion_tokens, Some(3));
     }
 
     #[test]

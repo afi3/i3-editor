@@ -531,6 +531,8 @@ and only edits files through confirmed native tools.
 [ai]
 base_url = "https://openrouter.ai/api/v1"
 model = "openai/gpt-4o-mini"
+api_format = "openai"            # openai (/chat/completions) or anthropic (/messages)
+max_output_tokens = 4096         # Anthropic max_tokens; ignored by OpenAI
 api_key_env = "OPENROUTER_API_KEY"
 api_key = ""                     # optional local override; prefer the env var
 timeout_secs = 60
@@ -541,6 +543,8 @@ agent_auto_queue = false         # queue pending objectives after ai_queue_objec
 background_auto_tools = []       # empty keeps write confirmation; e.g. ["native/edit_file"]
 approval_mode = "always-ask"     # always-ask | write | yolo
 restricted_folders = []          # tools touching these paths always prompt
+subagent_max_rounds = 6          # native/task subagent model rounds
+subagent_max_tokens = 0          # 0 = unlimited; actual prompt+completion tokens
 keyring_service = ""             # optional OS keyring service
 keyring_account = ""
 
@@ -556,6 +560,13 @@ keyring_account = ""
 # base_url = "http://127.0.0.1:11434/v1"
 # model = "qwen2.5-coder"
 # api_key_env = ""
+#
+# [ai.providers.anthropic]
+# base_url = "https://api.anthropic.com/v1"
+# model = "claude-sonnet-4-5"
+# api_format = "anthropic"
+# max_output_tokens = 4096
+# api_key_env = "ANTHROPIC_API_KEY"
 input_cost_per_million = 0.0     # optional USD pricing for the title cost meter
 output_cost_per_million = 0.0
 max_context_tokens = 16000       # prompt budget; old turns are dropped
@@ -700,6 +711,13 @@ is unavailable; MCP servers are not sandboxed by this option.
   `openai/gpt-4o-mini`) with `OPENROUTER_API_KEY`. Put the key in the
   environment for normal use; `api_key` is available only as an explicit local
   config override and is not written by the editor.
+- `api_format = "anthropic"` speaks the Anthropic Messages wire format:
+  `/messages`, `x-api-key` plus `anthropic-version`, a top-level `system`
+  string, `tool_use`/`tool_result` content blocks, and `max_tokens` from
+  `max_output_tokens`. Streaming parses `message_start`/`content_block_delta`/
+  `message_delta`/`message_stop`. The default `openai` dialect keeps
+  `/chat/completions`, bearer auth, OpenAI tool calls, and `[DONE]` streaming.
+  A named provider may override `api_format` and `max_output_tokens`.
 
 ### Workspace skills
 
@@ -735,6 +753,12 @@ The harness also exposes built-in tools, independent of MCP:
 - `native/read_output {"id": "...", "start_line": 1, "end_line": 400}` reads a
   spilled tool result by the id in its truncation marker. Ids are hex-only;
   path-like values are rejected, and the file lives under the config directory.
+- `native/task {"prompt": "..."}` runs a read-only subagent with its own
+  conversation, `native__read_file`/`native__search`/`native__read_output`
+  tools, and the `subagent_max_rounds`/`subagent_max_tokens` budget. It cannot
+  edit, run commands, call MCP, or recurse. The parent receives one text report;
+  the prompt must be self-contained because the subagent does not see the
+  parent conversation.
 - `native/edit_file` takes `path`, the `snapshot`, and an `edits` array of
   `{line, hash, text}`. Every line hash and the snapshot are validated before
   one atomic write; edits apply from bottom to top. Empty `text` deletes the

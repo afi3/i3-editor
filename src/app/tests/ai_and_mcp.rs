@@ -2489,6 +2489,20 @@ fn model_trace_records_latency_usage_and_lists_in_overlay() {
 }
 
 #[test]
+fn the_task_tool_is_offered_to_the_parent_with_an_exec_tier() {
+    let (mut app, dir) = fixture("x\n");
+    let tools = app.ai_tool_definitions();
+    assert!(
+        tools
+            .iter()
+            .any(|tool| tool["function"]["name"] == "native__task"),
+        "{tools:?}"
+    );
+    assert_eq!(crate::native::capability("task"), "destructive");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn workspace_skills_are_listed_in_the_dynamic_context() {
     let (mut app, dir) = fixture("x\n");
     let skill = dir.join("skills/review");

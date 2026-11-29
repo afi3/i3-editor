@@ -139,9 +139,13 @@ impl Default for VerifyConfig {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub struct AiConfig {
-    /// OpenAI-compatible API root, without `/chat/completions`.
+    /// API root, without the dialect's path suffix.
     pub base_url: String,
     pub model: String,
+    /// `openai` for `/chat/completions` or `anthropic` for `/messages`.
+    pub api_format: String,
+    /// Anthropic requires `max_tokens`; ignored by the OpenAI dialect.
+    pub max_output_tokens: usize,
     /// Environment variable holding the API key; empty means unauthenticated.
     pub api_key_env: String,
     /// Optional direct key for local configs; prefer `api_key_env`.
@@ -217,6 +221,10 @@ pub struct AiConfig {
     pub approval_mode: String,
     /// Paths whose tools always prompt, even under a grant or a wider mode.
     pub restricted_folders: Vec<String>,
+    /// Maximum model rounds for one `native/task` subagent.
+    pub subagent_max_rounds: usize,
+    /// Stop a subagent after this many actual tokens; 0 is unlimited.
+    pub subagent_max_tokens: usize,
     /// Named API providers; `active_provider` selects the one whose values are
     /// copied over the fields above at load time.
     pub providers: std::collections::BTreeMap<String, ProviderConfig>,
@@ -230,6 +238,10 @@ pub struct AiConfig {
 pub struct ProviderConfig {
     pub base_url: String,
     pub model: String,
+    /// Empty keeps the top-level `api_format`.
+    pub api_format: String,
+    /// Zero keeps the top-level `max_output_tokens`.
+    pub max_output_tokens: usize,
     pub api_key_env: String,
     pub api_key: String,
     pub keyring_service: String,
@@ -241,6 +253,8 @@ impl Default for AiConfig {
         Self {
             base_url: "https://openrouter.ai/api/v1".to_string(),
             model: "openai/gpt-4o-mini".to_string(),
+            api_format: "openai".to_string(),
+            max_output_tokens: 4_096,
             api_key_env: "OPENROUTER_API_KEY".to_string(),
             api_key: String::new(),
             timeout_secs: 60,
@@ -279,6 +293,8 @@ impl Default for AiConfig {
             background_auto_tools: Vec::new(),
             approval_mode: "always-ask".to_string(),
             restricted_folders: Vec::new(),
+            subagent_max_rounds: 6,
+            subagent_max_tokens: 0,
             providers: BTreeMap::new(),
             active_provider: String::new(),
         }
@@ -295,6 +311,12 @@ impl AiConfig {
         self.active_provider = name.to_string();
         self.base_url = provider.base_url;
         self.model = provider.model;
+        if !provider.api_format.trim().is_empty() {
+            self.api_format = provider.api_format;
+        }
+        if provider.max_output_tokens > 0 {
+            self.max_output_tokens = provider.max_output_tokens;
+        }
         self.api_key_env = provider.api_key_env;
         self.api_key = provider.api_key;
         self.keyring_service = provider.keyring_service;
@@ -900,6 +922,19 @@ pub fn load_from(path: &Path) -> (AppConfig, Vec<String>) {
         .ai
         .restricted_folders
         .retain(|folder| !folder.trim().is_empty());
+    let api_format = config.ai.api_format.trim().to_ascii_lowercase();
+    if matches!(api_format.as_str(), "openai" | "anthropic") {
+        config.ai.api_format = api_format;
+    } else {
+        warnings.push(format!(
+            "ai.api_format [{}] is not openai or anthropic; using openai",
+            config.ai.api_format
+        ));
+        config.ai.api_format = "openai".to_string();
+    }
+    config.ai.max_output_tokens = config.ai.max_output_tokens.clamp(1, 65_536);
+    config.ai.subagent_max_rounds = config.ai.subagent_max_rounds.clamp(1, 32);
+    config.ai.subagent_max_tokens = config.ai.subagent_max_tokens.min(1_000_000_000);
     config.ai.semantic_top_k = config.ai.semantic_top_k.clamp(1, 50);
     config.ai.semantic_max_chars = config.ai.semantic_max_chars.clamp(500, 100_000);
     let active = config.ai.active_provider.trim().to_string();
@@ -960,6 +995,8 @@ const AI_KEYS: &[&str] = &[
     "embedding_model",
     "base_url",
     "model",
+    "api_format",
+    "max_output_tokens",
     "api_key_env",
     "api_key",
     "timeout_secs",
@@ -992,6 +1029,8 @@ const AI_KEYS: &[&str] = &[
     "background_auto_tools",
     "approval_mode",
     "restricted_folders",
+    "subagent_max_rounds",
+    "subagent_max_tokens",
 ];
 const LUA_KEYS: &[&str] = &["enabled", "allow_file", "allow_process", "time_budget_ms"];
 const KEYS_KEYS: &[&str] = &["preset", "global", "editing", "explorer"];
@@ -1744,6 +1783,44 @@ mod strict_tests {
             !warnings
                 .iter()
                 .any(|warning| warning.contains("approval_mode"))
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn api_format_and_subagent_limits_are_validated() {
+        let dir = config_dir("dialect");
+        let path = dir.join("config.toml");
+        std::fs::write(
+            &path,
+            "[ai]\napi_format = \"wat\"\nmax_output_tokens = 0\nsubagent_max_rounds = 99\nsubagent_max_tokens = 2000000000\n",
+        )
+        .expect("write");
+        let (config, warnings) = load_from(&path);
+        assert_eq!(config.ai.api_format, "openai");
+        assert_eq!(config.ai.max_output_tokens, 1);
+        assert_eq!(config.ai.subagent_max_rounds, 32);
+        assert_eq!(config.ai.subagent_max_tokens, 1_000_000_000);
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.contains("api_format")),
+            "{warnings:?}"
+        );
+
+        std::fs::write(
+            &path,
+            "[ai]\napi_format = \"anthropic\"\nmax_output_tokens = 2048\nsubagent_max_rounds = 3\n",
+        )
+        .expect("write");
+        let (config, warnings) = load_from(&path);
+        assert_eq!(config.ai.api_format, "anthropic");
+        assert_eq!(config.ai.max_output_tokens, 2_048);
+        assert_eq!(config.ai.subagent_max_rounds, 3);
+        assert!(
+            !warnings
+                .iter()
+                .any(|warning| warning.contains("api_format"))
         );
         std::fs::remove_dir_all(&dir).ok();
     }

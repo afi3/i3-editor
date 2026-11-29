@@ -83,6 +83,7 @@ impl App {
             native_check: None,
             native_check_output: None,
             native_verify: None,
+            native_subagent: None,
             native_diagnostics: None,
             native_undo: Vec::new(),
             mcp_trusted: std::collections::HashSet::new(),
@@ -227,6 +228,7 @@ pub struct App {
     pub(crate) native_check: Option<crate::native::CheckTask>,
     pub(crate) native_check_output: Option<String>,
     pub(crate) native_verify: Option<crate::native::VerifyTask>,
+    pub(crate) native_subagent: Option<crate::ai::subagent::SubagentTask>,
     pub(crate) native_diagnostics: Option<DiagnosticWait>,
     pub(crate) native_undo: Vec<crate::native::UndoState>,
     /// Trusted MCP server config hashes for this session.
@@ -403,6 +405,7 @@ impl App {
             native_check: None,
             native_check_output: None,
             native_verify: None,
+            native_subagent: None,
             native_diagnostics: None,
             native_undo: Vec::new(),
             mcp_trusted,
@@ -553,6 +556,7 @@ impl App {
             self.pump_semantic();
             self.pump_native_check();
             self.pump_native_verify();
+            self.pump_native_subagent();
             self.pump_sampling();
             self.pump_lsp_install();
             self.refresh_git_if_due();
@@ -666,6 +670,7 @@ impl App {
             || self.ai_stream.is_some()
             || self.sampling_task.is_some()
             || self.native_verify.is_some()
+            || self.native_subagent.is_some()
             || self.git_command.is_some()
             || self.mcp.as_ref().is_some_and(|mcp| mcp.has_backlog())
         {

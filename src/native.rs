@@ -31,7 +31,7 @@ pub const CHECK_TIMEOUT: Duration = Duration::from_secs(20);
 pub fn capability(tool: &str) -> &'static str {
     match tool {
         "read_file" | "search" | "read_output" => "read-only",
-        "edit_file" | "write_file" | "verify" => "destructive",
+        "edit_file" | "write_file" | "verify" | "task" => "destructive",
         _ => "unknown",
     }
 }
@@ -43,6 +43,7 @@ pub fn description(tool: &str) -> &'static str {
         "write_file" => "Create or replace a file with explicit content",
         "search" => "Search project files with ignore and regex",
         "read_output" => "Read a spilled tool output by its id",
+        "task" => "Run a read-only subagent with its own conversation and budget",
         "verify" => "Run a configured verification command by name",
         _ => "Native tool",
     }
@@ -55,6 +56,7 @@ pub fn tools() -> Vec<(&'static str, Value)> {
         ("write_file", write_file_schema()),
         ("search", search_schema()),
         ("read_output", read_output_schema()),
+        ("task", task_schema()),
     ]
 }
 
@@ -144,6 +146,19 @@ fn read_output_schema() -> Value {
             "end_line": {"type": "integer", "description": "Last 1-based line, inclusive"}
         },
         "required": ["id"]
+    })
+}
+
+fn task_schema() -> Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": {
+            "prompt": {
+                "type": "string",
+                "description": "Self-contained research task; the subagent cannot see this conversation"
+            }
+        },
+        "required": ["prompt"]
     })
 }
 

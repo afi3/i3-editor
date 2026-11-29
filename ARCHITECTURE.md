@@ -460,6 +460,17 @@ exec. Every call closes with exactly one tool result, and MCP results carry the
 AI call id so a late result cannot satisfy a newer call. Results above
 `max_tool_output_chars` are written under the config `ai_output/` directory and
 replaced with a preview plus an id; `native/read_output` reads them by id.
+`ai::request_body` selects the wire dialect from `[ai] api_format`: OpenAI
+keeps `/chat/completions`, bearer auth, OpenAI tool definitions, and `[DONE]`
+SSE; Anthropic uses `/messages`, `x-api-key` plus `anthropic-version`, a
+top-level system string, `tool_use`/`tool_result` content blocks,
+`max_tokens`, and its `message_start`/`content_block_delta`/`message_stop` SSE
+events. Replies are normalized back to the OpenAI-shaped `Reply` so the
+conversation, session log, and provider switching stay dialect-independent.
+`native/task` spawns `ai::subagent::SubagentTask` on a worker thread with a
+fresh conversation, read-only native tools, and its own round/token budget; the
+parent receives one text result through the same `waiting` call id path as
+verify/check.
 With `persist_history`, the conversation is an append-only
 `<config>/i3-editor/ai_session.jsonl`: each entry has an id and parent id, load
 walks back from the last entry to rebuild the active branch, a compaction entry

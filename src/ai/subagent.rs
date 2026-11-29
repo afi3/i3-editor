@@ -1,0 +1,335 @@
+//! Read-only subagent used by the `native/task` tool.
+//!
+//! The subagent has its own conversation, its own tool list (read_file,
+//! search, read_output), and its own round/token budget. It never touches the
+//! editor UI; the parent receives one text result when it finishes.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use crate::config::AiConfig;
+
+const MAX_ROUNDS: usize = 32;
+
+const SUBAGENT_PROMPT: &str = "\
+You are a read-only research subagent. Inspect the workspace with the provided
+read-only tools and return a concise report for the parent agent. Do not edit
+files, run commands, or claim that a tool ran unless its result is present.
+Prefer reading exact paths and searching with focused regexes.";
+
+pub struct SubagentTask {
+    receiver: Receiver<Result<String, String>>,
+    cancel: Arc<AtomicBool>,
+}
+
+#[derive(Debug)]
+pub struct SubagentResult {
+    pub success: bool,
+    pub output: String,
+}
+
+impl SubagentTask {
+    pub fn spawn(root: PathBuf, config: AiConfig, context: String, prompt: String) -> Self {
+        let (sender, receiver) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&cancel);
+        let fallback = sender.clone();
+        if let Err(error) = thread::Builder::new()
+            .name("i3-ai-subagent".to_string())
+            .spawn(move || {
+                let result = run(&root, &config, &context, &prompt, &flag);
+                let _ = sender.send(result);
+            })
+        {
+            let _ = fallback.send(Err(format!("subagent worker could not start: {error}")));
+        }
+        Self { receiver, cancel }
+    }
+
+    pub fn try_recv(&self) -> Option<SubagentResult> {
+        match self.receiver.try_recv() {
+            Ok(result) => Some(match result {
+                Ok(output) => SubagentResult {
+                    success: true,
+                    output,
+                },
+                Err(error) => SubagentResult {
+                    success: false,
+                    output: error,
+                },
+            }),
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(mpsc::TryRecvError::Disconnected) => Some(SubagentResult {
+                success: false,
+                output: "subagent worker stopped".to_string(),
+            }),
+        }
+    }
+
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Drop for SubagentTask {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+fn run(
+    root: &Path,
+    config: &AiConfig,
+    context: &str,
+    prompt: &str,
+    cancel: &AtomicBool,
+) -> Result<String, String> {
+    let tools = tool_definitions();
+    let mut system = SUBAGENT_PROMPT.to_string();
+    if !context.trim().is_empty() {
+        system.push_str("\n\n");
+        system.push_str(context);
+    }
+    let mut messages = vec![
+        json!({"role": "system", "content": system}),
+        json!({"role": "user", "content": prompt}),
+    ];
+    let rounds = config.subagent_max_rounds.clamp(1, MAX_ROUNDS);
+    let max_tokens = config.subagent_max_tokens;
+    let mut tokens = 0u64;
+    let mut last_text = String::new();
+
+    for _ in 0..rounds {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("subagent cancelled".to_string());
+        }
+        let task = crate::ai::spawn_chat(config.clone(), messages.clone(), tools.clone());
+        let reply = loop {
+            if cancel.load(Ordering::Relaxed) {
+                task.cancel();
+                return Err("subagent cancelled".to_string());
+            }
+            if let Some(result) = crate::ai::poll_task(&task) {
+                break result?;
+            }
+            thread::sleep(Duration::from_millis(20));
+        };
+        tokens = tokens
+            .saturating_add(reply.prompt_tokens.unwrap_or(0))
+            .saturating_add(reply.completion_tokens.unwrap_or(0));
+        if let Some(content) = reply.content.as_deref().filter(|text| !text.is_empty()) {
+            last_text = content.to_string();
+        }
+        messages.push(reply.message.clone());
+        if reply.tool_calls.is_empty() {
+            return Ok(finish_text(&last_text, "subagent finished"));
+        }
+        if max_tokens > 0 && tokens >= max_tokens as u64 {
+            return Ok(format!(
+                "{}\n\n[subagent token budget reached: {tokens}/{max_tokens}]",
+                finish_text(&last_text, "subagent stopped")
+            ));
+        }
+        for call in reply.tool_calls {
+            let content = execute(
+                root,
+                config.max_tool_output_chars,
+                &call.name,
+                &call.arguments,
+            );
+            messages.push(json!({
+                "role": "tool",
+                "tool_call_id": call.id,
+                "content": content
+            }));
+        }
+    }
+    Ok(format!(
+        "{}\n\n[subagent stopped after {rounds} rounds]",
+        finish_text(&last_text, "subagent stopped")
+    ))
+}
+
+fn finish_text(text: &str, fallback: &str) -> String {
+    if text.trim().is_empty() {
+        fallback.to_string()
+    } else {
+        text.to_string()
+    }
+}
+
+fn tool_definitions() -> Vec<Value> {
+    crate::native::tools()
+        .into_iter()
+        .filter(|(name, _)| crate::native::capability(name) == "read-only")
+        .map(|(name, schema)| {
+            json!({
+                "type": "function",
+                "function": {
+                    "name": format!("native__{name}"),
+                    "description": crate::native::description(name),
+                    "parameters": schema
+                }
+            })
+        })
+        .collect()
+}
+
+fn execute(root: &Path, max_chars: usize, name: &str, arguments: &Value) -> String {
+    let result = match name {
+        "native__read_file" => crate::native::read_file(root, arguments),
+        "native__search" => crate::native::search(root, arguments),
+        "native__read_output" => crate::native::read_output(arguments),
+        _ => Err(format!("tool '{name}' is not available to a subagent")),
+    };
+    match result {
+        Ok(text) => limit_output(&text, max_chars, None),
+        Err(error) => format!("Tool error: {error}"),
+    }
+}
+
+fn limit_output(text: &str, max_chars: usize, spill_dir: Option<&Path>) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    let spill = match spill_dir {
+        Some(dir) => crate::native::spill_to(dir, text),
+        None => crate::native::spill(text),
+    };
+    match spill {
+        Ok(spill) => {
+            let preview_chars = max_chars.saturating_sub(240).max(200);
+            let preview: String = text.chars().take(preview_chars).collect();
+            format!(
+                "{preview}\n[output truncated: {} chars total; full text is output id \"{}\". \
+                 Read it with native__read_output.]",
+                spill.chars, spill.id
+            )
+        }
+        Err(_) => crate::ai::truncate_text(text, max_chars),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("i3-subagent-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        dir
+    }
+
+    #[test]
+    fn only_read_only_native_tools_are_offered() {
+        let names: Vec<String> = tool_definitions()
+            .iter()
+            .filter_map(|tool| tool.pointer("/function/name").and_then(Value::as_str))
+            .map(str::to_string)
+            .collect();
+        assert!(
+            names.contains(&"native__read_file".to_string()),
+            "{names:?}"
+        );
+        assert!(names.contains(&"native__search".to_string()), "{names:?}");
+        assert!(
+            names.contains(&"native__read_output".to_string()),
+            "{names:?}"
+        );
+        assert!(
+            !names.contains(&"native__edit_file".to_string()),
+            "{names:?}"
+        );
+        assert!(!names.contains(&"native__task".to_string()), "{names:?}");
+    }
+
+    #[test]
+    fn read_file_is_bounded_to_the_workspace_root() {
+        let dir = temp_dir("read");
+        std::fs::write(dir.join("a.rs"), "fn main() {}\n").expect("file");
+        let text = execute(&dir, 10_000, "native__read_file", &json!({"path": "a.rs"}));
+        assert!(text.contains("fn main"), "{text}");
+        let outside = execute(
+            &dir,
+            10_000,
+            "native__read_file",
+            &json!({"path": "../escape"}),
+        );
+        assert!(outside.contains("Tool error"), "{outside}");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn subagent_executes_a_read_tool_and_returns_the_report() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{Arc, Mutex};
+
+        let dir = temp_dir("loop");
+        std::fs::write(dir.join("a.rs"), "fn main() {}\n").expect("file");
+        let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+        let address = listener.local_addr().expect("address");
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let captured = Arc::clone(&requests);
+        let server = std::thread::spawn(move || {
+            let bodies = [
+                r#"{"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"native__read_file","arguments":"{\"path\":\"a.rs\"}"}}]}}]}"#,
+                r#"{"choices":[{"message":{"role":"assistant","content":"found main"}}]}"#,
+            ];
+            for body in bodies {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                let mut request = [0u8; 16384];
+                let read = stream.read(&mut request).unwrap_or(0);
+                captured
+                    .lock()
+                    .expect("requests")
+                    .push(String::from_utf8_lossy(&request[..read]).into_owned());
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        let config = crate::ai::test_config(format!("http://{address}/v1"));
+        let output = run(&dir, &config, "rules", "inspect", &AtomicBool::new(false)).expect("run");
+        server.join().expect("server");
+        assert!(output.contains("found main"), "{output}");
+        let requests = requests.lock().expect("requests");
+        assert!(
+            requests[1].contains("fn main"),
+            "second request must contain the tool result: {}",
+            requests[1]
+        );
+        assert!(
+            requests[0].contains("rules"),
+            "system context must reach the subagent: {}",
+            requests[0]
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn oversized_output_points_at_a_readable_spill() {
+        let dir = temp_dir("spill");
+        let text = limit_output(&"x".repeat(5_000), 500, Some(&dir));
+        assert!(text.contains("output truncated"), "{text}");
+        let id = text
+            .split("output id \"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .expect("id");
+        let read = crate::native::read_output_from(&dir, &json!({"id": id})).expect("read output");
+        assert!(read.contains(&"x".repeat(100)), "{read}");
+        std::fs::remove_dir_all(dir).ok();
+    }
+}

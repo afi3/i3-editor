@@ -320,6 +320,9 @@ impl App {
         if let Some(task) = self.native_verify.take() {
             task.cancel();
         }
+        if let Some(task) = self.native_subagent.take() {
+            task.cancel();
+        }
         self.native_check_output = None;
         self.native_diagnostics = None;
         if let Some(waiting) = self.state.ai.waiting.take() {
@@ -1990,6 +1993,47 @@ impl App {
     fn allow_native_tool(&mut self, call: AiToolCall) {
         super::audit::decision(&self.state, &call, "allowed");
         let root = self.state.explorer.root.clone();
+        if call.tool == "task" {
+            let prompt = call
+                .arguments
+                .get("prompt")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            if prompt.is_empty() {
+                self.finish_ai_tool(
+                    &call.id,
+                    crate::native::SERVER,
+                    "task",
+                    &[ToolContent::Text(
+                        "prompt must be a non-empty string".to_string(),
+                    )],
+                    true,
+                );
+                return;
+            }
+            self.state.ai.waiting = Some(AiWaiting {
+                id: call.id.clone(),
+                server: call.server.clone(),
+                tool: call.tool.clone(),
+                capability: call.capability.clone(),
+            });
+            let context = self.ai_workspace_context();
+            self.native_subagent = Some(crate::ai::subagent::SubagentTask::spawn(
+                root,
+                self.state.config.ai.clone(),
+                context,
+                prompt,
+            ));
+            self.state.ai.busy = true;
+            self.state
+                .ai
+                .entries
+                .push("[task] running read-only subagent...".to_string());
+            self.dirty = true;
+            return;
+        }
         if call.tool == "verify" {
             self.state.ai.waiting = Some(AiWaiting {
                 id: call.id.clone(),
@@ -2231,6 +2275,33 @@ impl App {
             crate::native::SERVER,
             &tool,
             &[ToolContent::Text(text)],
+            !result.success,
+        );
+        self.dirty = true;
+    }
+
+    pub(crate) fn pump_native_subagent(&mut self) {
+        let Some(task) = self.native_subagent.as_ref() else {
+            return;
+        };
+        let Some(result) = task.try_recv() else {
+            return;
+        };
+        self.native_subagent = None;
+        let Some(waiting) = self.state.ai.waiting.take() else {
+            return;
+        };
+        if waiting.tool != "task" {
+            self.state.ai.waiting = Some(waiting);
+            return;
+        }
+        let id = waiting.id.clone();
+        self.state.ai.waiting = Some(waiting);
+        self.finish_ai_tool(
+            &id,
+            crate::native::SERVER,
+            "task",
+            &[ToolContent::Text(result.output)],
             !result.success,
         );
         self.dirty = true;
