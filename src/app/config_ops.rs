@@ -116,22 +116,41 @@ impl App {
         Ok(())
     }
 
-    pub(crate) fn submit_ai_model(
-        &mut self,
-        prompt: crate::input::PromptState,
-    ) -> crate::error::Result<()> {
-        let model = prompt
-            .fields
-            .first()
-            .map_or("", String::as_str)
-            .trim()
-            .to_string();
+    /// Activate a provider and set the model it uses, saving both to
+    /// `config.toml`. An empty provider name targets the top-level `[ai]`.
+    pub(crate) fn select_ai_model(&mut self, provider: &str, model: &str) {
+        let model = model.trim();
         if model.is_empty() {
             self.notify("model cannot be empty");
-            return Ok(());
+            return;
         }
-        self.persist_ai_setting("model", &model, "AI model");
-        Ok(())
+        if provider.is_empty() {
+            self.state.config.ai.model = model.to_string();
+            let saved = self.state.config_path.clone().map_or(Ok(()), |path| {
+                crate::config::persist_ai_value_at(&path, "model", model)
+            });
+            return match saved {
+                Ok(()) => self.notify(format!("AI model: {model}")),
+                Err(error) => {
+                    self.notify(format!("AI model: {model}; config.toml not saved: {error}"))
+                }
+            };
+        }
+        let Some(provider_config) = self.state.config.ai.providers.get_mut(provider) else {
+            self.notify(format!("unknown AI provider [{provider}]"));
+            return;
+        };
+        provider_config.model = model.to_string();
+        self.state.config.ai.activate(provider);
+        let saved = self.state.config_path.clone().map_or(Ok(()), |path| {
+            crate::config::persist_provider_model_at(&path, provider, model)
+        });
+        match saved {
+            Ok(()) => self.notify(format!("AI model: {provider} ({model})")),
+            Err(error) => self.notify(format!(
+                "AI model: {provider} ({model}); config.toml not saved: {error}"
+            )),
+        }
     }
 
     pub(crate) fn submit_ai_key(

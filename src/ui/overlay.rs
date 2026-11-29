@@ -135,6 +135,10 @@ fn find_rows(state: &AppState, prompt: &PromptState) -> Option<(usize, Vec<(usiz
 }
 
 pub fn render_prompt(frame: &mut Frame, state: &AppState, prompt: &PromptState) {
+    if prompt.kind == PromptKind::AiModel {
+        render_model_picker(frame, state, prompt);
+        return;
+    }
     let screen = frame.area();
     let width = ((u32::from(screen.width) * 70 / 100) as u16).clamp(30, 100);
     let width = width.min(screen.width.max(1));
@@ -322,6 +326,233 @@ fn render_candidates(
                 );
             }
         }
+    }
+}
+
+/// Two columns for `PromptKind::AiModel`: providers on the left, the models
+/// each one offers on the right. The single input line filters the right
+/// column; a filter that matches nothing applies as a new model on Enter.
+fn render_model_picker(frame: &mut Frame, state: &AppState, prompt: &PromptState) {
+    let screen = frame.area();
+    let width = ((u32::from(screen.width) * 78 / 100) as u16)
+        .clamp(50, 120)
+        .min(screen.width.max(1));
+    let rows = prompt
+        .model_providers
+        .len()
+        .max(prompt.filtered.len())
+        .clamp(1, 14) as u16;
+    let height = (rows + 4).min(screen.height.max(1));
+    let x = screen.x + screen.width.saturating_sub(width) / 2;
+    let y = screen.y + screen.height.saturating_sub(height) / 2;
+    let area = Rect::new(x, y, width, height);
+    frame.render_widget(Clear, area);
+    let theme = state.theme;
+    frame.buffer_mut().set_style(area, theme.base());
+    let active = prompt
+        .model_providers
+        .get(prompt.provider_selected)
+        .map(|provider| provider.label().to_string())
+        .unwrap_or_default();
+    let title = format!(" Models · {active}  ←/→ provider, ↑/↓ model, Enter, Esc ");
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(theme.prompt_border))
+        .style(theme.base())
+        .title(title);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.width < 16 || inner.height < 4 {
+        return;
+    }
+
+    let tab_width = state.config.editor.tab_size.max(1);
+    let label_width = prompt
+        .model_providers
+        .iter()
+        .map(|provider| textutil::cells(provider.label(), tab_width, 0))
+        .max()
+        .unwrap_or(4);
+    let count_width = prompt
+        .model_providers
+        .iter()
+        .map(|provider| provider.models.len().to_string().len() as u16)
+        .max()
+        .unwrap_or(1);
+    let left_width = label_width
+        .saturating_add(count_width)
+        .saturating_add(4)
+        .clamp(8, 40)
+        .min(inner.width / 2)
+        .min(inner.width.saturating_sub(1));
+    let right_x = inner.x + left_width + 1;
+    let right_width = inner.width.saturating_sub(left_width + 1);
+    let list_top = inner.y + 2;
+    let visible = inner.height.saturating_sub(2) as usize;
+    if visible == 0 || right_width == 0 {
+        return;
+    }
+
+    let mut cursor = None;
+    {
+        let buffer = frame.buffer_mut();
+        let left_blank = " ".repeat(left_width as usize);
+        let right_blank = " ".repeat(right_width as usize);
+        // Filter input.
+        buffer.set_stringn(
+            inner.x,
+            inner.y,
+            "> ",
+            2,
+            Style::default().bg(theme.background).fg(theme.gutter),
+        );
+        let input_width = inner.width.saturating_sub(2);
+        let shown = textutil::clip(prompt.input(), 0, input_width, tab_width);
+        buffer.set_stringn(
+            inner.x + 2,
+            inner.y,
+            &shown,
+            input_width as usize,
+            theme.base(),
+        );
+        if input_width > 0 {
+            let prefix = textutil::cells_prefix(prompt.input(), prompt.cursor, tab_width);
+            let cursor_x = inner
+                .x
+                .saturating_add(2)
+                .saturating_add(prefix.min(input_width.saturating_sub(1)));
+            cursor = Some((cursor_x, inner.y));
+        }
+        // Header rule and the column divider.
+        buffer.set_stringn(
+            inner.x,
+            inner.y + 1,
+            "─".repeat(inner.width as usize),
+            inner.width as usize,
+            Style::default().fg(theme.border_inactive),
+        );
+        for row in list_top..inner.y + inner.height {
+            buffer.set_stringn(
+                inner.x + left_width,
+                row,
+                "│",
+                1,
+                Style::default().fg(theme.border_inactive),
+            );
+        }
+
+        let provider_start = if prompt.provider_selected >= visible {
+            prompt.provider_selected + 1 - visible
+        } else {
+            0
+        };
+        for (offset, (index, provider)) in prompt
+            .model_providers
+            .iter()
+            .enumerate()
+            .skip(provider_start)
+            .take(visible)
+            .enumerate()
+        {
+            let row = list_top + offset as u16;
+            let selected = index == prompt.provider_selected;
+            let is_active = provider.name == state.config.ai.active_provider;
+            let row_style = if selected {
+                theme.selection_style()
+            } else {
+                theme.base()
+            };
+            buffer.set_stringn(inner.x, row, &left_blank, left_width as usize, row_style);
+            let marker = if selected {
+                ">"
+            } else if is_active {
+                "●"
+            } else {
+                " "
+            };
+            let marker_style = if is_active && !selected {
+                Style::default().fg(theme.explorer_dir)
+            } else {
+                row_style
+            };
+            buffer.set_stringn(inner.x, row, marker, 1, marker_style);
+            let count = provider.models.len().to_string();
+            let count_cells = textutil::cells(&count, tab_width, 0);
+            let count_x = inner.x + left_width.saturating_sub(count_cells + 1);
+            let label_cells = left_width.saturating_sub(count_cells + 2) as usize;
+            buffer.set_stringn(inner.x + 2, row, provider.label(), label_cells, row_style);
+            buffer.set_stringn(
+                count_x,
+                row,
+                &count,
+                count_cells as usize,
+                if selected {
+                    row_style
+                } else {
+                    Style::default().fg(theme.gutter)
+                },
+            );
+        }
+
+        let models = prompt.visible();
+        if models.is_empty() {
+            let hint = if prompt.input().trim().is_empty() {
+                "no models; type one".to_string()
+            } else {
+                format!("Enter uses \"{}\"", prompt.input().trim())
+            };
+            buffer.set_stringn(
+                right_x,
+                list_top,
+                &hint,
+                right_width as usize,
+                Style::default().fg(theme.gutter),
+            );
+        } else {
+            let start = if prompt.selected >= visible {
+                prompt.selected + 1 - visible
+            } else {
+                0
+            };
+            let current_model = prompt
+                .model_providers
+                .get(prompt.provider_selected)
+                .map(|provider| provider.model.as_str())
+                .unwrap_or("");
+            for (offset, model) in models.iter().skip(start).take(visible).enumerate() {
+                let row = list_top + offset as u16;
+                let selected = start + offset == prompt.selected;
+                let row_style = if selected {
+                    theme.selection_style()
+                } else {
+                    theme.base()
+                };
+                buffer.set_stringn(right_x, row, &right_blank, right_width as usize, row_style);
+                let marker = if selected {
+                    ">"
+                } else if *model == current_model {
+                    "●"
+                } else {
+                    " "
+                };
+                let marker_style = if *model == current_model && !selected {
+                    Style::default().fg(theme.explorer_dir)
+                } else {
+                    row_style
+                };
+                buffer.set_stringn(right_x, row, marker, 1, marker_style);
+                buffer.set_stringn(
+                    right_x + 2,
+                    row,
+                    model,
+                    right_width.saturating_sub(2) as usize,
+                    row_style,
+                );
+            }
+        }
+    }
+    if let Some((x, y)) = cursor {
+        frame.set_cursor_position((x, y));
     }
 }
 
@@ -670,7 +901,6 @@ fn field_label(prompt: &PromptState, index: usize) -> String {
         (PromptKind::AiProviderAdd, 2) => "Model: ".to_string(),
         (PromptKind::AiProviderAdd, 3) => "API key env: ".to_string(),
         (PromptKind::AiProviderAdd, _) => "API key: ".to_string(),
-        (PromptKind::AiModel, _) => "Model: ".to_string(),
         (PromptKind::AiKey, _) => "Env var: ".to_string(),
         (PromptKind::McpPromptArgs, index) => format!(
             "{}: ",

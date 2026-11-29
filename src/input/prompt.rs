@@ -339,6 +339,7 @@ impl PromptKind {
                 | PromptKind::LargeFile
                 | PromptKind::SelectWorkspace
                 | PromptKind::AiProvider
+                | PromptKind::AiModel
                 | PromptKind::McpSubscriptions
                 | PromptKind::McpTrust
                 | PromptKind::McpTools
@@ -372,6 +373,27 @@ pub struct PromptHistory {
     pub index: Option<usize>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModelPickerProvider {
+    /// Registry key under `[ai.providers.<name>]`; empty means the top-level
+    /// `[ai]` settings.
+    pub name: String,
+    /// The provider's configured model, marked in the right column.
+    pub model: String,
+    /// Models the provider offers in the right column.
+    pub models: Vec<String>,
+}
+
+impl ModelPickerProvider {
+    pub fn label(&self) -> &str {
+        if self.name.is_empty() {
+            "(default)"
+        } else {
+            &self.name
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PromptState {
     pub kind: PromptKind,
@@ -381,6 +403,10 @@ pub struct PromptState {
     pub candidates: Vec<String>,
     pub filtered: Vec<usize>,
     pub selected: usize,
+    /// Left column of the `PromptKind::AiModel` picker.
+    pub model_providers: Vec<ModelPickerProvider>,
+    /// Provider row selected in the left column.
+    pub provider_selected: usize,
     pub target: Option<PathBuf>,
     pub document: Option<DocumentId>,
     pub history: Box<PromptHistory>,
@@ -407,6 +433,8 @@ impl PromptState {
             candidates: Vec::new(),
             filtered: Vec::new(),
             selected: 0,
+            model_providers: Vec::new(),
+            provider_selected: 0,
             target: None,
             document: None,
             history: Box::default(),
@@ -514,6 +542,51 @@ impl PromptState {
     pub fn selected_candidate(&self) -> Option<&str> {
         let index = self.filtered.get(self.selected)?;
         self.candidates.get(*index).map(String::as_str)
+    }
+
+    /// Fill the two-column AI model picker. `active` is the provider row shown
+    /// first; the model column starts at that provider's configured model.
+    pub fn set_model_providers(&mut self, providers: Vec<ModelPickerProvider>, active: usize) {
+        self.model_providers = providers;
+        self.provider_selected = active.min(self.model_providers.len().saturating_sub(1));
+        self.load_provider_models();
+    }
+
+    /// Point the right column at the selected provider and preselect its
+    /// configured model, keeping any filter the user typed.
+    fn load_provider_models(&mut self) {
+        let provider = self.model_providers.get(self.provider_selected).cloned();
+        self.candidates = provider
+            .as_ref()
+            .map(|provider| provider.models.clone())
+            .unwrap_or_default();
+        self.selected = 0;
+        self.keep_selection = false;
+        self.refilter();
+        if let Some(model) = provider
+            .map(|provider| provider.model)
+            .filter(|model| !model.trim().is_empty())
+        {
+            self.select_candidate(&model);
+        }
+    }
+
+    /// Switch the provider column, loading that provider's models.
+    pub fn move_model_provider(&mut self, delta: isize) {
+        if self.model_providers.len() < 2 {
+            return;
+        }
+        let last = (self.model_providers.len() - 1) as isize;
+        let next = (self.provider_selected as isize + delta).clamp(0, last) as usize;
+        if next == self.provider_selected {
+            return;
+        }
+        self.provider_selected = next;
+        self.load_provider_models();
+    }
+
+    pub fn selected_model_provider(&self) -> Option<&ModelPickerProvider> {
+        self.model_providers.get(self.provider_selected)
     }
 
     pub fn move_selection(&mut self, delta: isize) {

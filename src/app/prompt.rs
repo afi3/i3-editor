@@ -99,10 +99,13 @@ impl App {
             return false;
         };
         let lists = prompt.kind.lists_candidates();
+        let model_picker = prompt.kind == PromptKind::AiModel;
         let mut edited = false;
         match combo.code {
             KeyCode::Up if lists => prompt.move_selection(-1),
             KeyCode::Down if lists => prompt.move_selection(1),
+            KeyCode::Left if model_picker => prompt.move_model_provider(-1),
+            KeyCode::Right if model_picker => prompt.move_model_provider(1),
             KeyCode::Left => prompt.cursor_left(),
             KeyCode::Right => prompt.cursor_right(),
             KeyCode::Home => prompt.cursor = 0,
@@ -276,6 +279,30 @@ impl App {
         }
     }
 
+    /// Apply the two-column model picker: the provider row on the left and the
+    /// highlighted model (or the typed filter, when nothing matches) on the
+    /// right become the active provider and model.
+    fn submit_ai_model_picker(&mut self, prompt: PromptState) -> Result<()> {
+        let Some(provider) = prompt.selected_model_provider().cloned() else {
+            return Ok(());
+        };
+        let typed = prompt
+            .fields
+            .first()
+            .map(|value| value.trim())
+            .unwrap_or("");
+        let model = match prompt.selected_candidate() {
+            Some(model) => model.to_string(),
+            None if !typed.is_empty() => typed.to_string(),
+            None => {
+                self.notify("model cannot be empty");
+                return Ok(());
+            }
+        };
+        self.select_ai_model(&provider.name, &model);
+        Ok(())
+    }
+
     fn submit_workspace_choice(&mut self, candidate: Option<&str>) -> Result<()> {
         let index = candidate
             .and_then(|candidate| candidate.split_whitespace().next())
@@ -362,7 +389,7 @@ impl App {
             return self.submit_ai_provider_add(prompt);
         }
         if prompt.kind == PromptKind::AiModel {
-            return self.submit_ai_model(prompt);
+            return self.submit_ai_model_picker(prompt);
         }
         if prompt.kind == PromptKind::AiKey {
             return self.submit_ai_key(prompt);
@@ -713,6 +740,48 @@ impl App {
         );
     }
 
+    /// Providers on the left, their models on the right. Without named
+    /// providers the top-level `[ai]` settings become one `(default)` row, so
+    /// `ai_set_model` still works on a legacy config.
+    fn fill_model_picker(&mut self, prompt: &mut PromptState) -> bool {
+        let mut providers: Vec<crate::input::ModelPickerProvider> = {
+            let ai = &self.state.config.ai;
+            ai.providers
+                .iter()
+                .map(|(name, provider)| {
+                    let mut models = provider.models.clone();
+                    let current = provider.model.trim();
+                    if !current.is_empty() && !models.iter().any(|model| model == current) {
+                        models.insert(0, current.to_string());
+                    }
+                    crate::input::ModelPickerProvider {
+                        name: name.clone(),
+                        model: current.to_string(),
+                        models,
+                    }
+                })
+                .collect()
+        };
+        if providers.is_empty() {
+            let model = self.state.config.ai.model.trim().to_string();
+            if model.is_empty() {
+                self.notify("no [ai.providers.*] entries in config.toml");
+                return false;
+            }
+            providers.push(crate::input::ModelPickerProvider {
+                name: String::new(),
+                model: model.clone(),
+                models: vec![model],
+            });
+        }
+        let active = providers
+            .iter()
+            .position(|provider| provider.name == self.state.config.ai.active_provider)
+            .unwrap_or(0);
+        prompt.set_model_providers(providers, active);
+        true
+    }
+
     fn fill_search_prompt(&self, kind: PromptKind, prompt: &mut PromptState) {
         prompt.history.entries = self.search_history.list(kind).to_vec();
         let query = if matches!(kind, PromptKind::FindInFiles | PromptKind::ReplaceInFiles) {
@@ -754,7 +823,7 @@ impl App {
                 ];
                 prompt.active = 0;
             }
-            PromptKind::AiModel => prompt.set_input(self.state.config.ai.model.clone()),
+            PromptKind::AiModel => return self.fill_model_picker(prompt),
             PromptKind::AiKey => prompt.set_input(self.state.config.ai.api_key_env.clone()),
             PromptKind::McpSubscriptions => self.fill_subscription_candidates(prompt),
             PromptKind::Messages => {

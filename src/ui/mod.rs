@@ -816,6 +816,48 @@ mod tests {
     }
 
     #[test]
+    fn model_picker_renders_providers_left_and_models_right() {
+        use crate::input::{ModelPickerProvider, PromptKind, PromptState};
+
+        let (mut state, dir) = state("x\n");
+        state.config.ai.active_provider = "alpha".to_string();
+        let mut prompt = PromptState::new(PromptKind::AiModel);
+        prompt.set_model_providers(
+            vec![
+                ModelPickerProvider {
+                    name: "alpha".to_string(),
+                    model: "a-1".to_string(),
+                    models: vec!["a-1".to_string(), "a-2".to_string()],
+                },
+                ModelPickerProvider {
+                    name: "beta".to_string(),
+                    model: "b-1".to_string(),
+                    models: vec!["b-1".to_string()],
+                },
+            ],
+            0,
+        );
+        state.mode = InputMode::Prompt(prompt);
+        let screen = draw(&mut state, 100, 24);
+        assert!(screen.contains("alpha"), "{screen}");
+        assert!(
+            screen.contains("beta"),
+            "providers fill the left column: {screen}"
+        );
+        assert!(screen.contains("a-1"), "{screen}");
+        assert!(screen.contains("a-2"), "{screen}");
+        assert!(
+            screen.contains("> a-1"),
+            "the highlighted model is marked: {screen}"
+        );
+        assert!(
+            !screen.contains("b-1"),
+            "the unselected provider's models stay hidden: {screen}"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn hunk_picker_renders_the_selected_hunk() {
         use crate::git::Hunk;
         use crate::state::HunkPicker;

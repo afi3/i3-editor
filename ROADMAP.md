@@ -14,7 +14,8 @@ implemented and verified before the next one started.
   verification, MCP subscriptions, and macOS/Linux keyring support. Maturity
   work after `v0.2.2` ships as `v0.2.3`, `v0.2.4`, and so on; `v0.2.4` is the
   AI panel follow-up, and `v0.2.5` fixes the explorer watcher panic on paths
-  outside the workspace root. No `v0.3.0` is planned. Supported run targets are
+  outside the workspace root. `v0.2.6` turns `ai_set_model` into a provider and
+  model picker. No `v0.3.0` is planned. Supported run targets are
   macOS and Linux.
 
 ## Phase 1 — Terminal foundation and pane skeleton: done
@@ -1361,3 +1362,36 @@ watcher: events outside the workspace root could panic the editor through
 - [x] `cargo fmt --check` -> clean.
 - [x] The tagged release installs and reports `i3-editor 0.2.5`; the aarch64
       macOS asset passes its SHA-256 and `install.sh --version 0.2.5` installs it.
+
+## Release v0.2.6 — shipped
+
+Shipped as `v0.2.6` on 2026-11-29. A patch release that turns `ai_set_model`
+into a two-column picker: providers on the left, each provider's models on the
+right. No new dependency; `config.toml` gains an optional per-provider
+`models` list.
+
+### Shipped scope
+
+- **Two-column model picker** (2026-11-29). `ai_set_model` lists providers on
+  the left and each `[ai.providers.*]` block's `models` on the right (the
+  configured `model` is always listed). Left/Right switch provider, Up/Down
+  switch model, typing filters the model column, and Enter applies the
+  highlighted model — or the typed text when nothing matches — then activates
+  that provider and saves both to `config.toml`. With no named providers the
+  top-level `[ai]` settings show as one `(default)` row. The selected row is
+  marked with `>` and the configured model with `●`. Covered by
+  `the_model_picker_lists_each_providers_models_and_switches_provider`,
+  `the_model_picker_falls_back_to_the_top_level_settings`, and
+  `model_picker_renders_providers_left_and_models_right`.
+
+### Delivery checklist
+
+- [x] Full suite, fmt, and clippy pass.
+- [x] README, ROADMAP, and the docs page updated for this release.
+- [x] Version `0.2.6` and tag `v0.2.6` point at the release commit.
+
+### Acceptance
+
+- [x] `cargo test` -> 752 passed, 1 ignored (745 lib, 6 CLI, 1 PTY).
+- [x] `cargo clippy --all-targets --all-features --locked` -> 0 warnings.
+- [x] `cargo fmt --check` -> clean.

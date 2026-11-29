@@ -70,6 +70,91 @@ fn the_provider_picker_without_a_registry_reports_it() {
 }
 
 #[test]
+fn the_model_picker_lists_each_providers_models_and_switches_provider() {
+    let (mut app, dir) = fixture("x\n");
+    let path = dir.join("config.toml");
+    std::fs::write(
+        &path,
+        "[ai]\nactive_provider = \"alpha\"\n\n\
+         [ai.providers.alpha]\nbase_url = \"https://alpha.test/v1\"\n\
+         model = \"a-1\"\nmodels = [\"a-1\", \"a-2\"]\n\n\
+         [ai.providers.beta]\nbase_url = \"https://beta.test/v1\"\n\
+         model = \"b-1\"\nmodels = [\"b-1\", \"b-2\"]\n",
+    )
+    .expect("write");
+    app.state.config_path = Some(path.clone());
+    app.reload_config();
+
+    app.dispatch(Command::AiSetModel).expect("model picker");
+    let InputMode::Prompt(prompt) = &mut app.state.mode else {
+        panic!("model picker missing")
+    };
+    assert_eq!(prompt.kind, crate::input::PromptKind::AiModel);
+    assert_eq!(
+        prompt
+            .model_providers
+            .iter()
+            .map(|provider| provider.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["alpha", "beta"],
+        "providers fill the left column"
+    );
+    assert_eq!(
+        prompt.provider_selected, 0,
+        "the active provider is current"
+    );
+    assert_eq!(prompt.candidates, vec!["a-1", "a-2"]);
+    assert_eq!(prompt.selected_candidate(), Some("a-1"));
+
+    prompt.move_model_provider(1);
+    assert_eq!(prompt.provider_selected, 1);
+    assert_eq!(prompt.candidates, vec!["b-1", "b-2"]);
+    assert_eq!(prompt.selected_candidate(), Some("b-1"));
+    prompt.move_selection(1);
+    app.submit_prompt().expect("select model");
+
+    assert_eq!(app.state.config.ai.active_provider, "beta");
+    assert_eq!(app.state.config.ai.model, "b-2");
+    let text = std::fs::read_to_string(&path).expect("read");
+    let toml: toml::Value = toml::from_str(&text).expect("valid toml");
+    assert_eq!(toml["ai"]["active_provider"].as_str(), Some("beta"));
+    assert_eq!(
+        toml["ai"]["providers"]["beta"]["model"].as_str(),
+        Some("b-2"),
+        "the chosen model is saved in its provider block"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_model_picker_falls_back_to_the_top_level_settings() {
+    let (mut app, dir) = fixture("x\n");
+    let path = dir.join("config.toml");
+    std::fs::write(&path, "[ai]\nmodel = \"old\"\n").expect("write");
+    app.state.config_path = Some(path.clone());
+
+    app.dispatch(Command::AiSetModel).expect("model picker");
+    let InputMode::Prompt(prompt) = &mut app.state.mode else {
+        panic!("model picker missing")
+    };
+    assert_eq!(prompt.model_providers.len(), 1);
+    assert!(
+        prompt.model_providers[0].name.is_empty(),
+        "the top-level settings show as the default row"
+    );
+    assert_eq!(prompt.selected_candidate(), Some("openai/gpt-4o-mini"));
+    prompt.fields[0] = "typed-model".to_string();
+    prompt.refilter();
+    app.submit_prompt().expect("set model");
+
+    assert_eq!(app.state.config.ai.model, "typed-model");
+    let text = std::fs::read_to_string(&path).expect("read");
+    let toml: toml::Value = toml::from_str(&text).expect("valid toml");
+    assert_eq!(toml["ai"]["model"].as_str(), Some("typed-model"));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn tab_inserts_spaces_up_to_the_next_stop() {
     let (mut app, dir) = fixture("x\n");
     app.state.config.editor.tab_size = 4;
@@ -515,8 +600,13 @@ fn the_palette_adds_an_ai_provider_and_changes_its_model_and_key_env() {
     let InputMode::Prompt(prompt) = &mut app.state.mode else {
         panic!("model prompt missing")
     };
-    assert_eq!(prompt.fields[0], "qwen", "prefilled with the current model");
+    assert_eq!(
+        prompt.selected_candidate(),
+        Some("qwen"),
+        "the provider's current model is preselected"
+    );
     prompt.fields[0] = "qwen2.5-coder".to_string();
+    prompt.refilter();
     app.submit_prompt().expect("set model");
     assert_eq!(app.state.config.ai.model, "qwen2.5-coder");
     let text = std::fs::read_to_string(&path).expect("read");

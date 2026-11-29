@@ -33,7 +33,7 @@ curl -fsSL https://raw.githubusercontent.com/afi3/i3-editor/main/install.sh \
 
 # pinned version
 curl -fsSL https://raw.githubusercontent.com/afi3/i3-editor/main/install.sh \
-  | sh -s -- --version 0.2.5
+  | sh -s -- --version 0.2.6
 
 # update an existing install (installer or the binary itself)
 i3-editor --update
@@ -562,6 +562,7 @@ keyring_account = ""
 # [ai.providers.openrouter]
 # base_url = "https://openrouter.ai/api/v1"
 # model = "anthropic/claude-sonnet-4"
+# models = ["anthropic/claude-sonnet-4", "openai/gpt-4o-mini"]  # model picker rows
 # api_key_env = "OPENROUTER_API_KEY"
 #
 # [ai.providers.local]
@@ -629,8 +630,15 @@ is unavailable; MCP servers are not sandboxed by this option.
 - `select_ai_provider` switches between `[ai.providers.*]` blocks and records
   `active_provider`. `ai_add_provider` writes a new block from five fields
   (name, base URL, model, API-key env var, optional API key) and activates it;
-  `ai_set_model` and `ai_set_key` change the active provider's model and key
-  environment variable. `fallback_providers` names `[ai.providers.*]` blocks to
+  `ai_set_model` opens a two-column picker: providers on the left, the models
+  each one offers on the right (a provider's `models` list, plus its `model`
+  when that entry is missing). Left/Right switch provider, Up/Down switch
+  model, and typing filters the model column; Enter applies the highlighted
+  model, or the typed text when nothing matches. Choosing a model also makes
+  that provider active and saves both to `config.toml`. Without
+  `[ai.providers.*]` the top-level `[ai]` settings appear as a single
+  `(default)` row. `ai_set_key` changes the active provider's key environment
+  variable. `fallback_providers` names `[ai.providers.*]` blocks to
   try in order after a request exhausts its retries; a fallback switches the
   running session only, and never runs after partial streamed output.
   `compaction_provider` selects a different provider for compaction and branch
@@ -1494,13 +1502,13 @@ cargo test
 cargo clippy --all-targets --all-features
 
 # 2. commit, then tag the same commit
-git tag -a v0.2.5 -m "v0.2.5"
+git tag -a v0.2.6 -m "v0.2.6"
 git push origin main
-git push origin v0.2.5
+git push origin v0.2.6
 
 # 3. the release workflow builds four targets and publishes assets:
 #    i3-editor-<target>.tar.gz + .sha256
-gh release view v0.2.5
+gh release view v0.2.6
 
 # 4. the docs page is deployed by .github/workflows/pages.yml whenever a push
 #    touches docs/. Pages uses GitHub Actions as its source (already enabled for

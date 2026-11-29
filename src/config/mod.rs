@@ -249,6 +249,9 @@ pub struct AiConfig {
 pub struct ProviderConfig {
     pub base_url: String,
     pub model: String,
+    /// Models offered in the model picker for this provider. The configured
+    /// `model` is listed even when it is missing here.
+    pub models: Vec<String>,
     /// Empty keeps the top-level `api_format`.
     pub api_format: String,
     /// Zero keeps the top-level `max_output_tokens`.
@@ -1046,6 +1049,15 @@ pub fn load_from(path: &Path) -> (AppConfig, Vec<String>) {
         }
     }
     let active = config.ai.active_provider.trim().to_string();
+    for provider in config.ai.providers.values_mut() {
+        let mut seen = std::collections::BTreeSet::new();
+        provider.models = provider
+            .models
+            .iter()
+            .map(|model| model.trim().to_string())
+            .filter(|model| !model.is_empty() && seen.insert(model.clone()))
+            .collect();
+    }
     if !active.is_empty() && !config.ai.activate(&active) {
         warnings.push(format!(
             "ai.active_provider [{active}] is not defined under [ai.providers]; \
@@ -1634,6 +1646,15 @@ pub fn persist_provider_at(
     } else {
         set_table_value(&text, &header, "api_key", api_key.trim())
     };
+    write_private(path, &set_active_provider(&text, name))
+}
+
+/// Record one provider's model and make that provider active, so the model the
+/// picker shows is the one the next load copies into the effective settings.
+pub fn persist_provider_model_at(path: &Path, name: &str, model: &str) -> std::io::Result<()> {
+    let text = read_for_update(path)?;
+    let header = format!("[ai.providers.{name}]");
+    let text = set_table_value(&text, &header, "model", model);
     write_private(path, &set_active_provider(&text, name))
 }
 
