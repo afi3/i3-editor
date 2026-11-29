@@ -482,9 +482,11 @@ across sessions, and the resolver matches every ancestor of a concrete path.
 `ai_approvals` lists remembered keys, `ai_forget_approval` removes one, and
 `ai_forget_approvals` clears the file. Restricted
 folders force a prompt even under a session or remembered grant, and unknown or
-unannotated tools default to exec. Tool arguments are checked against a required/type/enum/properties/items
-subset of the declared schema before queueing; a malformed call becomes one
-`tool` error result instead of reaching the executor. Every call closes with
+unannotated tools default to exec. Tool arguments are checked before queueing
+against the declared schema: required/type (including type lists), enum/const,
+oneOf/anyOf/allOf/not, string length/pattern, numeric bounds, array bounds and
+uniqueness, object property counts, and `additionalProperties`; a malformed
+call becomes one `tool` error result instead of reaching the executor. Every call closes with
 exactly one tool result; failures, denials, cancellations, invalid arguments,
 and repair placeholders carry `is_error` in the stored message. Anthropic maps
 that to `tool_result.is_error`; the OpenAI wire body strips it. MCP image content under

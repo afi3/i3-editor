@@ -1038,7 +1038,9 @@ end, "read")
   `{content="...", is_error=true}`. `tier` is `read`, `write` (default), or
   `exec`; read-only plugin tools can run under the `write` approval mode, while
   exec tools prompt like destructive native tools. Plugin tools use the
-  `plugin/<name>` allow/deny namespace and the same schema validation.
+  `plugin/<name>` allow/deny namespace and the same schema validation, including
+  `oneOf`/`anyOf`/`allOf`/`not`, `const`, string length/pattern, numeric and
+  array bounds, uniqueness, and `additionalProperties`.
 - `editor.event()` returns the harness payload table, or `nil` for editor
   events. Harness events are `session_start` (`cwd`, `model`), `turn_start`
   (`round`, `model`), `turn_end` (`round`, `stop`, `tool_calls`), `tool_call`
