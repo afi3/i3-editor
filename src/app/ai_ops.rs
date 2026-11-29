@@ -113,6 +113,7 @@ impl App {
         self.state.ai.rounds = 0;
         self.ai_compacted = false;
         self.ai_compact_dropped = None;
+        self.ai_compact_manual = false;
         self.state.ai.tool_map.clear();
         self.state.ai.attachments.clear();
         self.remove_ai_history();
@@ -355,6 +356,7 @@ impl App {
         }
         self.clear_ai_tool_previews();
         self.ai_compact_dropped = None;
+        self.ai_compact_manual = false;
         self.ai_compacted = false;
         self.remove_compacting_entry();
         if let Some(task) = self.ai_task.take() {
@@ -663,6 +665,7 @@ impl App {
         self.state.ai.rounds = 0;
         self.ai_compacted = false;
         self.ai_compact_dropped = None;
+        self.ai_compact_manual = false;
         self.state.ai.busy = false;
         // A successful fork appends after the selected entry; a fallback
         // truncation forces one snapshot entry on the next save.
@@ -770,6 +773,7 @@ impl App {
         self.ai_session_appended = 0;
         self.ai_compacted = false;
         self.ai_compact_dropped = None;
+        self.ai_compact_manual = false;
         self.load_ai_history();
         self.dirty = true;
     }
@@ -877,6 +881,7 @@ impl App {
         self.state.ai.rounds = 0;
         self.ai_compacted = false;
         self.ai_compact_dropped = None;
+        self.ai_compact_manual = false;
         self.state.ai.busy = false;
         self.state.ai.last_prompt_tokens = 0;
         // A successful fork appends the report after the checkpoint entry. A
@@ -1679,6 +1684,7 @@ impl App {
         self.state.ai.rounds = 0;
         self.ai_compacted = false;
         self.ai_compact_dropped = None;
+        self.ai_compact_manual = false;
         self.state
             .ai
             .conversation
@@ -2227,11 +2233,15 @@ impl App {
         }
     }
 
-    fn finish_ai_compaction(&mut self, result: Result<crate::ai::Reply, String>) {
+    pub(crate) fn finish_ai_compaction(&mut self, result: Result<crate::ai::Reply, String>) {
         self.remove_compacting_entry();
+        let manual = self.ai_compact_manual;
+        self.ai_compact_manual = false;
         let dropped = self.ai_compact_dropped.take().unwrap_or(0);
+        let mut compacted = false;
         match result {
             Ok(reply) => {
+                compacted = true;
                 self.state.ai.prompt_tokens = self
                     .state
                     .ai
@@ -2257,6 +2267,17 @@ impl App {
                     .entries
                     .push(format!("[compact] {error}; continuing without summary"));
             }
+        }
+        if manual {
+            self.state.ai.busy = false;
+            self.save_ai_history();
+            self.notify(if compacted {
+                "AI context compacted"
+            } else {
+                "AI context not compacted"
+            });
+            self.dirty = true;
+            return;
         }
         self.state.ai.busy = false;
         self.start_ai_request();
@@ -2694,6 +2715,41 @@ impl App {
             self.state.ai.session_grants.insert(key);
         }
         self.allow_ai_tool();
+    }
+
+    pub(crate) fn compact_ai_history(&mut self) {
+        if self.ai_turn_active() {
+            self.notify("finish or cancel the active AI turn first");
+            return;
+        }
+        let config = self.state.config.ai.clone();
+        let messages = self.ai_request_messages();
+        let dropped = manual_compaction_dropped(&messages, &config);
+        if dropped.is_empty() {
+            self.notify("nothing to compact");
+            return;
+        }
+        let summary =
+            crate::ai::compaction_messages(&dropped, config.max_tool_output_chars.max(2_000));
+        let stats = crate::ai::trim_stats(&summary, &[], &config);
+        self.ai_request_trace = Some(super::AiRequestTrace {
+            round: self.state.ai.rounds,
+            model: config.model.clone(),
+            started: std::time::Instant::now(),
+            original_messages: stats.original,
+            sent_messages: stats.sent,
+            estimated_tokens: stats.estimated_tokens,
+        });
+        self.ai_compact_dropped = Some(dropped.len());
+        self.ai_compact_manual = true;
+        self.ai_task = Some(crate::ai::spawn_chat(config, summary, Vec::new()));
+        self.ai_stream = None;
+        self.state.ai.busy = true;
+        self.state
+            .ai
+            .entries
+            .push("[assistant] compacting...".to_string());
+        self.dirty = true;
     }
 
     pub(crate) fn rotate_ai_session(&mut self) {
@@ -3948,6 +4004,16 @@ fn format_diagnostics(diagnostics: &[crate::lsp::Diagnostic]) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+pub(crate) fn manual_compaction_dropped(
+    messages: &[Value],
+    config: &crate::config::AiConfig,
+) -> Vec<Value> {
+    let mut compact = config.clone();
+    compact.max_history_turns = compact.max_history_turns.clamp(1, 2);
+    compact.max_context_tokens = 1;
+    crate::ai::trim_plan(messages, &[], &compact).dropped
 }
 
 fn attachment_path(label: &str) -> &str {

@@ -58,6 +58,7 @@ impl App {
             ai_request_trace: None,
             ai_compact_dropped: None,
             ai_compacted: false,
+            ai_compact_manual: false,
             ai_session: None,
             ai_session_appended: 0,
             approval_grants: std::collections::BTreeSet::new(),
@@ -197,6 +198,8 @@ pub struct App {
     pub(crate) ai_compact_dropped: Option<usize>,
     /// One compaction attempt per request chain, so a summary cannot loop.
     pub(crate) ai_compacted: bool,
+    /// Manual compaction summarizes and stops instead of continuing a turn.
+    pub(crate) ai_compact_manual: bool,
     /// Append-only session log; `None` until a message must be persisted.
     pub(crate) ai_session: Option<crate::ai::session::Session>,
     /// Number of conversation messages already present in the session log.
@@ -397,6 +400,7 @@ impl App {
             ai_request_trace: None,
             ai_compact_dropped: None,
             ai_compacted: false,
+            ai_compact_manual: false,
             ai_session: None,
             ai_session_appended: 0,
             approval_grants: std::collections::BTreeSet::new(),

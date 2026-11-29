@@ -657,9 +657,12 @@ is unavailable; MCP servers are not sandboxed by this option.
   blocked before approval. `ai_rules` reports the current mode.
 - With `compact_history = true` (the default), a request that would drop old
   turns first asks the model for a plain-text summary of exactly those turns,
-  replaces them with one leading system summary, and retries the request once.
-  The summary call counts toward session tokens/cost and appears in `ai_trace`
-  with stop `compact`; `false` drops old turns directly.
+  replaces them with one leading `<conversation_summary>` user context message,
+  and retries the request once. The summary call counts toward session
+  tokens/cost and appears in `ai_trace` with stop `compact`; `false` drops old
+  turns directly. `ai_compact_history` runs the same summary on demand over
+  every turn except the latest and stops without starting a model turn; it
+  requires an idle session.
 - Type a message and press `Enter` to send. Use `Shift+Enter`, `Alt+Enter`, or
   `Ctrl+J` for a newline; the input grows up to six wrapped rows. If trusted MCP
   servers are still reading their tool lists, the question waits and is sent

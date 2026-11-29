@@ -2739,6 +2739,64 @@ fn workspace_skills_are_listed_in_the_dynamic_context() {
 }
 
 #[test]
+fn manual_compaction_summarizes_older_turns_and_keeps_the_latest() {
+    let messages = vec![
+        json!({"role": "system", "content": "rules"}),
+        json!({"role": "user", "content": "old"}),
+        json!({"role": "assistant", "content": "old answer"}),
+        json!({"role": "user", "content": "new"}),
+        json!({"role": "assistant", "content": "new answer"}),
+    ];
+    let dropped = crate::app::ai_ops::manual_compaction_dropped(
+        &messages,
+        &crate::config::AiConfig::default(),
+    );
+    assert_eq!(dropped.len(), 2);
+    assert_eq!(dropped[0]["content"], "old");
+    assert_eq!(dropped[1]["content"], "old answer");
+
+    let (mut app, dir) = fixture("x\n");
+    app.state.ai.conversation = vec![
+        json!({"role": "user", "content": "old"}),
+        json!({"role": "assistant", "content": "old answer"}),
+        json!({"role": "user", "content": "new"}),
+        json!({"role": "assistant", "content": "new answer"}),
+    ];
+    app.ai_compact_dropped = Some(2);
+    app.ai_compact_manual = true;
+    app.state.ai.busy = true;
+    app.finish_ai_compaction(Ok(crate::ai::Reply {
+        message: json!({}),
+        content: Some("summary".to_string()),
+        tool_calls: Vec::new(),
+        prompt_tokens: Some(3),
+        completion_tokens: Some(1),
+    }));
+    assert!(
+        app.ai_task.is_none(),
+        "manual compaction must not start a request"
+    );
+    assert!(!app.state.ai.busy);
+    assert_eq!(app.state.ai.conversation.len(), 3);
+    assert!(
+        app.state.ai.conversation[0]["content"]
+            .as_str()
+            .is_some_and(|text| text.contains("summary")),
+        "{:?}",
+        app.state.ai.conversation
+    );
+
+    let (mut empty, empty_dir) = fixture("x\n");
+    empty
+        .dispatch(Command::AiCompactHistory)
+        .expect("compact command");
+    assert!(empty.ai_task.is_none());
+    assert!(empty.state.ui.message.contains("nothing to compact"));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::remove_dir_all(&empty_dir).ok();
+}
+
+#[test]
 fn at_mentions_attach_workspace_files_and_ignore_email() {
     let (mut app, dir) = fixture("x\n");
     std::fs::write(dir.join("notes.txt"), "mention body").expect("notes");

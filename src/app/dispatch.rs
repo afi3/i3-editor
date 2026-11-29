@@ -91,6 +91,7 @@ impl App {
             | Command::AiRewind
             | Command::AiForgetApprovals
             | Command::AiCompactSession
+            | Command::AiCompactHistory
             | Command::AiPlan
             | Command::AiApprovals
             | Command::AiForgetApproval
@@ -150,6 +151,7 @@ impl App {
             Command::AiRewind => self.open_ai_rewind(),
             Command::AiForgetApprovals => self.forget_ai_approvals(),
             Command::AiCompactSession => self.rotate_ai_session(),
+            Command::AiCompactHistory => self.compact_ai_history(),
             Command::AiPlan => self.toggle_ai_plan(),
             Command::AiApprovals => self.list_ai_approvals(),
             Command::AiForgetApproval => self.open_ai_forget_approval(),
