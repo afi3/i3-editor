@@ -838,13 +838,17 @@ The harness also exposes built-in tools, independent of MCP:
   or replaces that file atomically. Memory is capped at 16 KiB; write is
   write-tier and needs approval under `always-ask`. The read tool is available
   to the read-only subagent.
-- `native/task {"prompt": "..."}` runs a read-only subagent with its own
-  conversation, `native__read_file`/`native__search`/`native__read_output`/git
-  tools, and the `subagent_max_rounds`/`subagent_max_tokens` budget. It cannot
-  edit, run commands, call MCP, or recurse. The parent receives one text report;
-  the prompt must be self-contained because the subagent does not see the
-  parent conversation. The panel shows `[task] round n/m` and each tool the
-  subagent invokes while it runs.
+- `native/task {"prompt": "..."}` runs a subagent with its own conversation,
+  `native__read_file`/`native__search`/`native__read_output`/git tools, and the
+  `subagent_max_rounds`/`subagent_max_tokens` budget. With
+  `"allow_write": true`, the subagent also gets `native__write_file` and
+  `native__edit_file`; the task call remains destructive-tier and needs
+  approval, and edits bypass the editor undo history (watchers reload open
+  files). Without the flag it cannot edit. It cannot run commands, call MCP, or
+  recurse. The parent receives one text report; the prompt must be
+  self-contained because the subagent does not see the parent conversation. The
+  panel shows `[task] round n/m` and each tool the subagent invokes while it
+  runs.
 - `native/edit_file` takes `path`, the `snapshot`, and an `edits` array of
   `{line, hash, text}`. Every line hash and the snapshot are validated before
   one atomic write; edits apply from bottom to top. Empty `text` deletes the

@@ -66,7 +66,7 @@ pub fn description(tool: &str) -> &'static str {
         "mcp_prompt" => "Render one MCP prompt with optional arguments",
         "memory_read" => "Read the workspace MEMORY.md notes",
         "memory_write" => "Append to or replace the workspace MEMORY.md notes",
-        "task" => "Run a read-only subagent with its own conversation and budget",
+        "task" => "Run a subagent with its own conversation and budget",
         "verify" => "Run a configured verification command by name",
         _ => "Native tool",
     }
@@ -312,7 +312,11 @@ fn task_schema() -> Value {
         "properties": {
             "prompt": {
                 "type": "string",
-                "description": "Self-contained research task; the subagent cannot see this conversation"
+                "description": "Self-contained task; the subagent cannot see this conversation"
+            },
+            "allow_write": {
+                "type": "boolean",
+                "description": "Allow file creation and edits; the task call itself requires approval"
             }
         },
         "required": ["prompt"]

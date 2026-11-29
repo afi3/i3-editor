@@ -3332,6 +3332,11 @@ impl App {
                 .unwrap_or_default()
                 .trim()
                 .to_string();
+            let allow_write = call
+                .arguments
+                .get("allow_write")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             if prompt.is_empty() {
                 self.finish_ai_tool(
                     &call.id,
@@ -3357,12 +3362,14 @@ impl App {
                 context,
                 prompt,
                 self.state.config.git.binary.clone(),
+                allow_write,
             ));
             self.state.ai.busy = true;
-            self.state
-                .ai
-                .entries
-                .push("[task] running read-only subagent...".to_string());
+            self.state.ai.entries.push(if allow_write {
+                "[task] running write-enabled subagent...".to_string()
+            } else {
+                "[task] running read-only subagent...".to_string()
+            });
             self.dirty = true;
             return;
         }

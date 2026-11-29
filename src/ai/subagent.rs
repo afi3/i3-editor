@@ -1,8 +1,9 @@
-//! Read-only subagent used by the `native/task` tool.
+//! Subagent used by the `native/task` tool.
 //!
-//! The subagent has its own conversation, its own tool list (read_file,
-//! search, read_output), and its own round/token budget. It never touches the
-//! editor UI; the parent receives one text result when it finishes.
+//! The subagent has its own conversation, its own tool list, and its own
+//! round/token budget. It never touches the editor UI; the parent receives one
+//! text result when it finishes. The default tool list is read-only; the parent
+//! may explicitly approve `allow_write` for file creation and edits.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -22,6 +23,12 @@ You are a read-only research subagent. Inspect the workspace with the provided
 read-only tools and return a concise report for the parent agent. Do not edit
 files, run commands, or claim that a tool ran unless its result is present.
 Prefer reading exact paths and searching with focused regexes.";
+
+const WRITE_SUBAGENT_PROMPT: &str = "\
+You are a coding subagent with write access. Inspect first, keep changes scoped
+to the parent's request, and use native__write_file or native__edit_file only
+when the task requires it. Return a concise report of the files changed and
+anything the parent must verify. Never claim a tool ran without its result.";
 
 pub struct SubagentTask {
     receiver: Receiver<SubagentEvent>,
@@ -48,6 +55,7 @@ impl SubagentTask {
         context: String,
         prompt: String,
         git_binary: String,
+        allow_write: bool,
     ) -> Self {
         let (sender, receiver) = mpsc::channel::<SubagentEvent>();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -64,6 +72,7 @@ impl SubagentTask {
                     &prompt,
                     &flag,
                     &git_binary,
+                    allow_write,
                     &progress,
                 );
                 let done = match result {
@@ -109,6 +118,7 @@ impl Drop for SubagentTask {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run(
     root: &Path,
     config: &AiConfig,
@@ -116,10 +126,15 @@ fn run(
     prompt: &str,
     cancel: &AtomicBool,
     git_binary: &str,
+    allow_write: bool,
     progress: &mpsc::Sender<SubagentEvent>,
 ) -> Result<String, String> {
-    let tools = tool_definitions();
-    let mut system = SUBAGENT_PROMPT.to_string();
+    let tools = tool_definitions(allow_write);
+    let mut system = if allow_write {
+        WRITE_SUBAGENT_PROMPT.to_string()
+    } else {
+        SUBAGENT_PROMPT.to_string()
+    };
     if !context.trim().is_empty() {
         system.push_str("\n\n");
         system.push_str(context);
@@ -174,6 +189,7 @@ fn run(
                 root,
                 config.max_tool_output_chars,
                 git_binary,
+                allow_write,
                 &call.name,
                 &call.arguments,
             );
@@ -198,7 +214,7 @@ fn finish_text(text: &str, fallback: &str) -> String {
     }
 }
 
-fn tool_definitions() -> Vec<Value> {
+fn tool_definitions(allow_write: bool) -> Vec<Value> {
     crate::native::tools()
         .into_iter()
         .filter(|(name, _)| {
@@ -211,7 +227,7 @@ fn tool_definitions() -> Vec<Value> {
                     | "git_diff"
                     | "git_log"
                     | "memory_read"
-            )
+            ) || (allow_write && matches!(*name, "write_file" | "edit_file"))
         })
         .map(|(name, schema)| {
             json!({
@@ -230,6 +246,7 @@ fn execute(
     root: &Path,
     max_chars: usize,
     git_binary: &str,
+    allow_write: bool,
     name: &str,
     arguments: &Value,
 ) -> String {
@@ -241,6 +258,12 @@ fn execute(
         "native__git_diff" => crate::native::git_diff(git_binary, root, arguments),
         "native__git_log" => crate::native::git_log(git_binary, root, arguments),
         "native__memory_read" => crate::native::memory_read(root),
+        "native__write_file" if allow_write => {
+            crate::native::write_with_undo(root, arguments).map(|(text, _)| text)
+        }
+        "native__edit_file" if allow_write => {
+            crate::native::edit_with_undo(root, arguments).map(|(text, _)| text)
+        }
         _ => Err(format!("tool '{name}' is not available to a subagent")),
     };
     match result {
@@ -284,7 +307,7 @@ mod tests {
 
     #[test]
     fn only_read_only_native_tools_are_offered() {
-        let names: Vec<String> = tool_definitions()
+        let names: Vec<String> = tool_definitions(false)
             .iter()
             .filter_map(|tool| tool.pointer("/function/name").and_then(Value::as_str))
             .map(str::to_string)
@@ -306,6 +329,50 @@ mod tests {
     }
 
     #[test]
+    fn write_mode_offers_and_executes_file_writes() {
+        let dir = temp_dir("write");
+        let read_only: Vec<String> = tool_definitions(false)
+            .iter()
+            .filter_map(|tool| tool.pointer("/function/name").and_then(Value::as_str))
+            .map(str::to_string)
+            .collect();
+        let writable: Vec<String> = tool_definitions(true)
+            .iter()
+            .filter_map(|tool| tool.pointer("/function/name").and_then(Value::as_str))
+            .map(str::to_string)
+            .collect();
+        assert!(!read_only.contains(&"native__write_file".to_string()));
+        assert!(writable.contains(&"native__write_file".to_string()));
+        assert!(writable.contains(&"native__edit_file".to_string()));
+
+        let blocked = execute(
+            &dir,
+            10_000,
+            "git",
+            false,
+            "native__write_file",
+            &json!({"path": "blocked.rs", "content": "blocked\n"}),
+        );
+        assert!(blocked.contains("not available"), "{blocked}");
+        assert!(!dir.join("blocked.rs").exists());
+
+        let written = execute(
+            &dir,
+            10_000,
+            "git",
+            true,
+            "native__write_file",
+            &json!({"path": "new.rs", "content": "fn main() {}\n"}),
+        );
+        assert!(written.contains("created"), "{written}");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("new.rs")).expect("file"),
+            "fn main() {}\n"
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
     fn read_file_is_bounded_to_the_workspace_root() {
         let dir = temp_dir("read");
         std::fs::write(dir.join("a.rs"), "fn main() {}\n").expect("file");
@@ -313,6 +380,7 @@ mod tests {
             &dir,
             10_000,
             "git",
+            false,
             "native__read_file",
             &json!({"path": "a.rs"}),
         );
@@ -321,6 +389,7 @@ mod tests {
             &dir,
             10_000,
             "git",
+            false,
             "native__read_file",
             &json!({"path": "../escape"}),
         );
@@ -371,6 +440,7 @@ mod tests {
             "inspect",
             &AtomicBool::new(false),
             "git",
+            false,
             &progress,
         )
         .expect("run");
