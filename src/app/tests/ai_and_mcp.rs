@@ -2739,6 +2739,7 @@ fn workspace_skills_are_listed_in_the_dynamic_context() {
 }
 
 #[test]
+#[cfg(unix)]
 fn lsp_ai_tools_return_hover_and_definition_text() {
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixStream;
