@@ -2929,6 +2929,24 @@ fn plugin_argument_rewrites_apply_before_approval_and_storage() {
 }
 
 #[test]
+fn idle_compaction_requires_the_flag_and_context_pressure() {
+    let messages = vec![
+        json!({"role": "system", "content": "rules"}),
+        json!({"role": "user", "content": "x".repeat(400)}),
+        json!({"role": "assistant", "content": "y".repeat(400)}),
+    ];
+    let mut config = crate::config::AiConfig {
+        max_context_tokens: 100,
+        ..crate::config::AiConfig::default()
+    };
+    assert!(!crate::app::ai_ops::idle_compact_due(&messages, &config));
+    config.idle_compact = true;
+    assert!(crate::app::ai_ops::idle_compact_due(&messages, &config));
+    config.max_context_tokens = 100_000;
+    assert!(!crate::app::ai_ops::idle_compact_due(&messages, &config));
+}
+
+#[test]
 fn manual_compaction_summarizes_older_turns_and_keeps_the_latest() {
     let messages = vec![
         json!({"role": "system", "content": "rules"}),

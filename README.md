@@ -577,6 +577,7 @@ auto_context_files = 4
 auto_context_chars = 12000
 workspace_rules = true           # inject AGENTS.md/CLAUDE.md into the system prompt
 compact_history = true           # summarize dropped turns before a request
+idle_compact = false             # summarize after a turn above 75% of the budget
 workspace_memory = true          # inject MEMORY.md into the system prompt
 max_session_tokens = 0           # 0 = unlimited; stop before the next request
 max_session_cost_usd = 0.0       # 0 = unlimited; needs input/output pricing
@@ -662,7 +663,9 @@ is unavailable; MCP servers are not sandboxed by this option.
   tokens/cost and appears in `ai_trace` with stop `compact`; `false` drops old
   turns directly. `ai_compact_history` runs the same summary on demand over
   every turn except the latest and stops without starting a model turn; it
-  requires an idle session.
+  requires an idle session. With `idle_compact = true`, a completed turn whose
+  request context reaches 75% of `max_context_tokens` runs that summary
+  automatically and then stays idle; background objectives are skipped.
 - Type a message and press `Enter` to send. Use `Shift+Enter`, `Alt+Enter`, or
   `Ctrl+J` for a newline; the input grows up to six wrapped rows. If trusted MCP
   servers are still reading their tool lists, the question waits and is sent

@@ -168,6 +168,8 @@ pub struct AiConfig {
     pub workspace_rules: bool,
     /// Summarize dropped turns before a request when history overflows.
     pub compact_history: bool,
+    /// Run a summary automatically after a turn when context is near the cap.
+    pub idle_compact: bool,
     /// Inject the workspace's MEMORY.md into the system prompt.
     pub workspace_memory: bool,
     /// Named verification commands the model may run by name.
@@ -267,6 +269,7 @@ impl Default for AiConfig {
             auto_context_chars: 12_000,
             workspace_rules: true,
             compact_history: true,
+            idle_compact: false,
             workspace_memory: true,
             verify: BTreeMap::new(),
             verify_after_edit: false,
@@ -1046,6 +1049,7 @@ const AI_KEYS: &[&str] = &[
     "auto_context_chars",
     "workspace_rules",
     "compact_history",
+    "idle_compact",
     "workspace_memory",
     "verify",
     "max_session_tokens",
@@ -1887,6 +1891,16 @@ mod strict_tests {
             !warnings
                 .iter()
                 .any(|warning| warning.contains("api_format"))
+        );
+
+        std::fs::write(&path, "[ai]\nidle_compact = true\n").expect("write");
+        let (config, warnings) = load_from(&path);
+        assert!(config.ai.idle_compact);
+        assert!(
+            !warnings
+                .iter()
+                .any(|warning| warning.contains("idle_compact")),
+            "{warnings:?}"
         );
         std::fs::remove_dir_all(&dir).ok();
     }

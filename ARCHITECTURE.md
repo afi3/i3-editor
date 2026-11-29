@@ -454,7 +454,10 @@ request that would drop turns first runs one summary request over exactly those
 turns, replaces them with a leading **user** `<conversation_summary>` context
 message, and retries once; the summary usage counts toward the session budget.
 `ai_compact_history` reuses the same summary path on demand for all turns but
-the latest, then stops instead of issuing another model request.
+the latest, then stops instead of issuing another model request. With
+`[ai] idle_compact`, a completed foreground turn at 75% of
+`max_context_tokens` triggers that manual path automatically once; it never
+runs while a background objective is active.
 Each request starts with two system blocks. The first is the static prompt:
 workspace `SYSTEM.md`, else user `SYSTEM.md`, else the built-in harness prompt,
 with workspace/user `APPEND_SYSTEM.md` appended. The second is project context:

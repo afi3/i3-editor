@@ -12,6 +12,7 @@ use super::App;
 
 const MAX_ROUNDS: usize = 8;
 const MAX_MENTIONS: usize = 8;
+const IDLE_COMPACT_PERCENT: usize = 75;
 
 /// Fixed harness instructions; workspace rules are appended when enabled.
 const BASE_SYSTEM_PROMPT: &str = "\
@@ -2653,6 +2654,7 @@ impl App {
                 self.start_ai_request();
             } else {
                 self.finish_background();
+                self.maybe_idle_compact();
             }
         } else if self.background_agent {
             self.auto_allow_background_tool();
@@ -2875,6 +2877,29 @@ impl App {
             self.state.ai.session_grants.insert(key);
         }
         self.allow_ai_tool();
+    }
+
+    fn maybe_idle_compact(&mut self) {
+        let config = self.state.config.ai.clone();
+        if !config.idle_compact
+            || self.ai_turn_active()
+            || self.ai_compacted
+            || self.ai_compact_dropped.is_some()
+        {
+            return;
+        }
+        let messages = self.ai_request_messages();
+        if !idle_compact_due(&messages, &config)
+            || manual_compaction_dropped(&messages, &config).is_empty()
+        {
+            return;
+        }
+        self.ai_compacted = true;
+        self.state
+            .ai
+            .entries
+            .push("[compact] context pressure; compacting...".to_string());
+        self.compact_ai_history();
     }
 
     pub(crate) fn compact_ai_history(&mut self) {
@@ -4271,6 +4296,16 @@ fn format_diagnostics(diagnostics: &[crate::lsp::Diagnostic]) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+pub(crate) fn idle_compact_due(messages: &[Value], config: &crate::config::AiConfig) -> bool {
+    if !config.idle_compact {
+        return false;
+    }
+    crate::ai::context_tokens(messages).saturating_mul(100)
+        >= config
+            .max_context_tokens
+            .saturating_mul(IDLE_COMPACT_PERCENT)
 }
 
 pub(crate) fn manual_compaction_dropped(
