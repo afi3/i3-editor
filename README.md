@@ -992,11 +992,22 @@ statusline.register(function()
   local selections = editor.selections()
   return editor.language() .. ":" .. #selections
 end)
+
+tools.register("echo", "Echo text", [[
+  {"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}
+]], function(args)
+  return args.text
+end)
 ```
 
 - `editor.path()`, `editor.language()`, `editor.cursor()` (returns 0-based line
   and char column), and `editor.selections()` (always a list of
   `{start, end}` char ranges, including carets).
+- `tools.register(name, description, schema_json, handler)` adds an
+  LLM-callable tool as `plugin__<name>`. The schema is a JSON object; the
+  handler receives one arguments table and must return a string or nil.
+  Plugin tools use the `plugin/<name>` allow/deny namespace and the write-tier
+  approval (a prompt unless the active mode or a grant allows writes).
 - `editor.event()` returns the harness payload table, or `nil` for editor
   events. Harness events are `session_start` (`cwd`, `model`), `turn_start`
   (`round`, `model`), `turn_end` (`round`, `stop`, `tool_calls`), `tool_call`

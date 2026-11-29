@@ -1797,6 +1797,9 @@ impl App {
         if server == crate::native::SERVER {
             return crate::native::capability(tool).to_string();
         }
+        if server == crate::plugins::SERVER {
+            return "write".to_string();
+        }
         self.mcp
             .as_ref()
             .and_then(|mcp| mcp.tools(server))
@@ -1806,6 +1809,15 @@ impl App {
     }
 
     pub(crate) fn ai_tool_schema(&self, server: &str, tool: &str) -> Option<Value> {
+        if server == crate::plugins::SERVER {
+            return self.plugins.as_ref().and_then(|plugins| {
+                plugins
+                    .tool_definitions()
+                    .into_iter()
+                    .find(|(name, _, _)| name == tool)
+                    .map(|(_, _, schema)| schema)
+            });
+        }
         if server == crate::native::SERVER {
             return crate::native::tools()
                 .into_iter()
@@ -1852,6 +1864,26 @@ impl App {
                     "parameters": schema
                 }
             }));
+        }
+        if let Some(plugins) = self.plugins.as_ref() {
+            for (name, description, schema) in plugins.tool_definitions() {
+                if !tool_allowed(&self.state.config.ai, crate::plugins::SERVER, &name) {
+                    continue;
+                }
+                let api = format!("{}__{name}", crate::plugins::SERVER);
+                map.insert(
+                    api.clone(),
+                    (crate::plugins::SERVER.to_string(), name.clone()),
+                );
+                tools.push(json!({
+                    "type": "function",
+                    "function": {
+                        "name": api,
+                        "description": description,
+                        "parameters": schema
+                    }
+                }));
+            }
         }
         let verify_names: Vec<String> = self.state.config.ai.verify.keys().cloned().collect();
         if !verify_names.is_empty()
@@ -2724,6 +2756,37 @@ impl App {
         if call.server == crate::native::SERVER {
             self.state.ai.pending.pop_front();
             self.allow_native_tool(call);
+            return;
+        }
+        if call.server == crate::plugins::SERVER {
+            self.state.ai.pending.pop_front();
+            let waiting = AiWaiting {
+                id: call.id.clone(),
+                server: call.server.clone(),
+                tool: call.tool.clone(),
+                capability: call.capability.clone(),
+            };
+            self.state.ai.waiting = Some(waiting);
+            let result = match self.plugins.as_mut() {
+                Some(plugins) => plugins.invoke_tool(&call.tool, &call.arguments),
+                None => Err("Lua plugins are unavailable".to_string()),
+            };
+            match result {
+                Ok(text) => self.finish_ai_tool(
+                    &call.id,
+                    crate::plugins::SERVER,
+                    &call.tool,
+                    &[ToolContent::Text(text)],
+                    false,
+                ),
+                Err(error) => self.finish_ai_tool(
+                    &call.id,
+                    crate::plugins::SERVER,
+                    &call.tool,
+                    &[ToolContent::Text(error)],
+                    true,
+                ),
+            }
             return;
         }
         if self.mcp.is_none() {

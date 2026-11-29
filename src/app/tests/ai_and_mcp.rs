@@ -2737,6 +2737,31 @@ fn workspace_skills_are_listed_in_the_dynamic_context() {
 }
 
 #[test]
+fn plugin_tools_are_offered_to_the_model() {
+    let (mut app, dir) = fixture("x\n");
+    let plugin_dir = dir.join("plugins");
+    std::fs::create_dir_all(&plugin_dir).expect("plugins");
+    std::fs::write(
+        plugin_dir.join("echo.lua"),
+        "tools.register('echo', 'Echo text', '{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}},\"required\":[\"text\"]}', function(args) return args.text end)\n",
+    )
+    .expect("plugin");
+    let mut lua = app.state.config.lua.clone();
+    lua.enabled = true;
+    app.plugins = Some(crate::plugins::Plugins::new(plugin_dir, &lua).expect("plugins"));
+    let tools = app.ai_tool_definitions();
+    assert!(
+        tools
+            .iter()
+            .any(|tool| tool["function"]["name"] == "plugin__echo"),
+        "{tools:?}"
+    );
+    let schema = app.ai_tool_schema("plugin", "echo").expect("schema");
+    assert_eq!(schema["required"][0], "text");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn remembered_approvals_are_listed_and_pickable() {
     let (mut app, dir) = fixture("x\n");
     app.approval_grants.insert(crate::ai::approval::grant_key(

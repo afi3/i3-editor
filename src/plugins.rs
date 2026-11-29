@@ -44,6 +44,16 @@ struct Hook {
     id: usize,
 }
 
+pub const SERVER: &str = "plugin";
+
+struct ToolEntry {
+    name: String,
+    description: String,
+    schema: serde_json::Value,
+    plugin: String,
+    id: usize,
+}
+
 #[derive(Default)]
 struct Registry {
     /// Bumped whenever the registered hooks change; the status cache keys on it.
@@ -52,6 +62,7 @@ struct Registry {
     keymap: Vec<(KeyCombo, String, String)>,
     events: HashMap<String, Vec<Hook>>,
     status: Vec<Hook>,
+    tools: Vec<ToolEntry>,
     failures: HashMap<String, usize>,
     disabled: HashSet<String>,
     warnings: Vec<String>,
@@ -67,6 +78,7 @@ impl Registry {
             hooks.retain(|hook| hook.plugin != plugin);
         }
         self.status.retain(|hook| hook.plugin != plugin);
+        self.tools.retain(|tool| tool.plugin != plugin);
     }
 }
 
@@ -186,6 +198,84 @@ impl Plugins {
         self.lua.remove_global_hook();
         if let Err(error) = result {
             self.record_error(&plugin, &error.to_string());
+        }
+    }
+
+    pub fn tool_definitions(&self) -> Vec<(String, String, serde_json::Value)> {
+        let registry = self.registry.borrow();
+        registry
+            .tools
+            .iter()
+            .filter(|tool| !registry.disabled.contains(&tool.plugin))
+            .map(|tool| {
+                (
+                    tool.name.clone(),
+                    tool.description.clone(),
+                    tool.schema.clone(),
+                )
+            })
+            .collect()
+    }
+
+    pub fn invoke_tool(
+        &mut self,
+        name: &str,
+        arguments: &serde_json::Value,
+    ) -> Result<String, String> {
+        self.last_status = None;
+        let entry = {
+            let registry = self.registry.borrow();
+            registry
+                .tools
+                .iter()
+                .find(|tool| tool.name == name && !registry.disabled.contains(&tool.plugin))
+                .map(|tool| (tool.plugin.clone(), tool.id))
+        };
+        let Some((plugin, id)) = entry else {
+            return Err(format!("plugin tool '{name}' is not registered"));
+        };
+        if self.depth >= MAX_DEPTH {
+            return Err(format!("{plugin}: callback depth limit reached"));
+        }
+        let deadline = Instant::now() + self.budget;
+        if self
+            .lua
+            .set_hook(
+                HookTriggers::new().every_nth_instruction(INSTRUCTIONS_PER_HOOK),
+                move |_, _| {
+                    if Instant::now() >= deadline {
+                        Err(mlua::Error::runtime("script time budget exceeded"))
+                    } else {
+                        Ok(VmState::Continue)
+                    }
+                },
+            )
+            .is_err()
+        {
+            return Err(format!("{plugin}: cannot set instruction hook"));
+        }
+        self.depth += 1;
+        let result = (|| -> mlua::Result<String> {
+            set_context(&self.lua, &Snapshot::default())?;
+            let callbacks: Table = self.lua.globals().get("__i3_callbacks")?;
+            let function: Function = callbacks.get(id)?;
+            let value: Value = function.call(json_to_lua(&self.lua, arguments)?)?;
+            match value {
+                Value::String(text) => Ok(text.to_str()?.to_string()),
+                Value::Nil => Ok(String::new()),
+                _ => Err(mlua::Error::runtime(
+                    "plugin tool must return a string or nil",
+                )),
+            }
+        })();
+        self.depth -= 1;
+        self.lua.remove_global_hook();
+        match result {
+            Ok(text) => Ok(text),
+            Err(error) => {
+                self.record_error(&plugin, &error.to_string());
+                Err(format!("{plugin}: {error}"))
+            }
         }
     }
 
@@ -634,6 +724,54 @@ fn install_api(
     }
     lua.globals().set("keymap", keymap)?;
 
+    let tools = lua.create_table()?;
+    {
+        let registry = registry.clone();
+        let owner = plugin.to_string();
+        tools.set(
+            "register",
+            lua.create_function(
+                move |lua, (name, description, schema, function): (String, String, String, Function)| {
+                    let name = name.trim().to_string();
+                    if name.is_empty()
+                        || name.len() > 64
+                        || !name
+                            .chars()
+                            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+                    {
+                        return Err(mlua::Error::runtime(
+                            "tool name must be 1-64 ASCII letters, digits, '_' or '-'",
+                        ));
+                    }
+                    let schema: serde_json::Value = serde_json::from_str(&schema)
+                        .map_err(|error| mlua::Error::runtime(format!("tool schema: {error}")))?;
+                    if !schema.is_object() {
+                        return Err(mlua::Error::runtime("tool schema must be a JSON object"));
+                    }
+                    let callbacks: Table = lua.globals().get("__i3_callbacks")?;
+                    let id = callbacks.raw_len() + 1;
+                    callbacks.set(id, function)?;
+                    let mut registry = registry.borrow_mut();
+                    if registry.tools.iter().any(|tool| tool.name == name) {
+                        return Err(mlua::Error::runtime(format!(
+                            "tool '{name}' already registered"
+                        )));
+                    }
+                    registry.revision += 1;
+                    registry.tools.push(ToolEntry {
+                        name,
+                        description,
+                        schema,
+                        plugin: owner.clone(),
+                        id,
+                    });
+                    Ok(())
+                },
+            )?,
+        )?;
+    }
+    lua.globals().set("tools", tools)?;
+
     let events = lua.create_table()?;
     {
         let registry = registry.clone();
@@ -992,6 +1130,35 @@ end)
         assert_eq!(
             std::fs::read_to_string(&marker).expect("marker"),
             "read|a.rs"
+        );
+        assert!(plugins.take_warnings().is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn plugin_tools_register_and_invoke() {
+        let dir = dir("tools");
+        std::fs::write(
+            dir.join("tools.lua"),
+            "tools.register('echo', 'Echo text', '{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}},\"required\":[\"text\"]}', function(args) return args.text end)\n",
+        )
+        .expect("write");
+        let mut plugins = Plugins::new(dir.clone(), &config(false)).expect("plugins");
+        let definitions = plugins.tool_definitions();
+        assert_eq!(definitions.len(), 1);
+        assert_eq!(definitions[0].0, "echo");
+        assert_eq!(definitions[0].1, "Echo text");
+        assert_eq!(definitions[0].2["required"][0], "text");
+        assert_eq!(
+            plugins
+                .invoke_tool("echo", &serde_json::json!({"text": "hello"}))
+                .expect("invoke"),
+            "hello"
+        );
+        assert!(
+            plugins
+                .invoke_tool("missing", &serde_json::json!({}))
+                .is_err()
         );
         assert!(plugins.take_warnings().is_empty());
         std::fs::remove_dir_all(&dir).ok();
