@@ -509,13 +509,64 @@ impl App {
                 prompt.set_candidates(
                     branches
                         .iter()
-                        .map(|entry| format!("{} {}: {}", entry.id, entry.role, entry.preview))
+                        .map(|entry| {
+                            let label = entry
+                                .label
+                                .as_deref()
+                                .map(|label| format!(" [{label}]"))
+                                .unwrap_or_default();
+                            format!("{} [{}]{}: {}", entry.id, entry.role, label, entry.preview)
+                        })
                         .collect(),
                 );
                 self.state.mode = InputMode::Prompt(prompt);
                 self.dirty = true;
             }
             Err(error) => self.notify(format!("AI branches unavailable: {error}")),
+        }
+    }
+
+    pub(crate) fn open_ai_label(&mut self) {
+        if !self.state.config.ai.persist_history {
+            self.notify("enable persist_history to label a conversation");
+            return;
+        }
+        self.ensure_ai_session();
+        if self
+            .ai_session
+            .as_ref()
+            .and_then(|session| session.last_id())
+            .is_none()
+        {
+            self.notify("no conversation entry to label");
+            return;
+        }
+        self.state.mode = InputMode::Prompt(PromptState::new(PromptKind::AiLabel));
+        self.dirty = true;
+    }
+
+    pub(crate) fn submit_ai_label(&mut self, prompt: PromptState) {
+        let text = prompt.fields.first().cloned().unwrap_or_default();
+        self.ensure_ai_session();
+        let result = match self.ai_session.as_mut() {
+            Some(session) => session.label_current(&text),
+            None => Err("AI session is unavailable".to_string()),
+        };
+        match result {
+            Ok(()) => {
+                if text.trim().is_empty() {
+                    self.notify("AI conversation label cleared");
+                } else {
+                    self.state
+                        .ai
+                        .entries
+                        .push(format!("[label] {}", text.trim()));
+                    self.notify("AI conversation labeled");
+                }
+                self.save_ai_history();
+                self.dirty = true;
+            }
+            Err(error) => self.notify(format!("AI label not saved: {error}")),
         }
     }
 

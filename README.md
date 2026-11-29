@@ -873,7 +873,9 @@ unavailable server or timeout does not block the turn.
   abandoned, one non-streaming summary request runs first; its result is
   appended as a user `<branch_summary>` at the fork. A failed summary still
   forks, without the note. Dangling tool calls on the selected path are closed
-  before the first request.
+  before the first request. `ai_label` sets or clears an 80-character label on
+  the current entry; the latest label wins and `ai_branches` shows it as
+  `[label]` in the picker.
 - `ai_checkpoint` marks the current conversation length and, when history is
   enabled, the current session entry. `ai_rewind` asks for a short report,
   restores the conversation to that point, and appends one user

@@ -100,6 +100,7 @@ pub enum Command {
     AiIndexProject,
     AiContextFiles,
     AiBranches,
+    AiLabel,
     AiCheckpoint,
     AiRewind,
     AiForgetApprovals,
@@ -337,6 +338,7 @@ impl Command {
                 ("ai_context_files", "Choose an indexed file for AI context")
             }
             Command::AiBranches => ("ai_branches", "Fork the AI conversation from an entry"),
+            Command::AiLabel => ("ai_label", "Label the current conversation entry"),
             Command::AiCheckpoint => ("ai_checkpoint", "Mark a conversation checkpoint"),
             Command::AiRewind => ("ai_rewind", "Rewind to the checkpoint with a report"),
             Command::AiForgetApprovals => {
@@ -404,6 +406,7 @@ impl Command {
             | Command::AiIndexProject
             | Command::AiContextFiles
             | Command::AiBranches
+            | Command::AiLabel
             | Command::AiCheckpoint
             | Command::AiRewind
             | Command::AiForgetApprovals
@@ -674,6 +677,7 @@ impl Command {
             Command::AiIndexProject,
             Command::AiContextFiles,
             Command::AiBranches,
+            Command::AiLabel,
             Command::AiCheckpoint,
             Command::AiRewind,
             Command::AiForgetApprovals,
@@ -860,6 +864,7 @@ mod tests {
             Command::AiIndexProject,
             Command::AiContextFiles,
             Command::AiBranches,
+            Command::AiLabel,
             Command::AiCheckpoint,
             Command::AiRewind,
             Command::AiForgetApprovals,

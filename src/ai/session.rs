@@ -38,6 +38,7 @@ pub struct BranchEntry {
     pub id: String,
     pub role: String,
     pub preview: String,
+    pub label: Option<String>,
 }
 
 struct RawEntry {
@@ -47,6 +48,8 @@ struct RawEntry {
     message: Option<Value>,
     summary: Option<String>,
     messages: Option<Vec<Value>>,
+    target: Option<String>,
+    text: Option<String>,
 }
 
 fn session_path(root: &Path) -> Option<PathBuf> {
@@ -196,6 +199,14 @@ fn read_entries(path: &Path) -> Result<Vec<RawEntry>, String> {
                 .and_then(Value::as_str)
                 .map(str::to_string),
             messages: value.get("messages").and_then(Value::as_array).cloned(),
+            target: value
+                .get("targetId")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            text: value
+                .get("text")
+                .and_then(Value::as_str)
+                .map(str::to_string),
         });
     }
     if !header {
@@ -309,6 +320,23 @@ impl Session {
 
     pub fn branches(&self) -> Result<Vec<BranchEntry>, String> {
         let entries = read_entries(&self.path)?;
+        let mut labels = HashMap::new();
+        for entry in &entries {
+            if entry.kind != "label" {
+                continue;
+            }
+            let Some(target) = entry.target.as_deref() else {
+                continue;
+            };
+            match entry.text.as_deref().map(str::trim) {
+                Some("") | None => {
+                    labels.remove(target);
+                }
+                Some(text) => {
+                    labels.insert(target.to_string(), text.to_string());
+                }
+            }
+        }
         Ok(entries
             .iter()
             .filter_map(|entry| {
@@ -324,10 +352,31 @@ impl Session {
                         .unwrap_or("message")
                         .to_string(),
                     preview: preview(message),
+                    label: labels.get(&entry.id).cloned(),
                 })
             })
             .take(200)
             .collect())
+    }
+
+    pub fn label_current(&mut self, text: &str) -> Result<(), String> {
+        let entries = read_entries(&self.path)?;
+        let Some(target) = entries
+            .iter()
+            .rev()
+            .find(|entry| entry.kind != "label")
+            .map(|entry| entry.id.clone())
+        else {
+            return Err("no conversation entry to label".to_string());
+        };
+        let text: String = text
+            .replace(['\n', '\r'], " ")
+            .trim()
+            .chars()
+            .take(80)
+            .collect();
+        self.append("label", json!({"targetId": target, "text": text}))?;
+        Ok(())
     }
 
     /// Messages before the fork plus the current branch's messages after it.
@@ -593,6 +642,33 @@ mod tests {
             branches.iter().any(|entry| entry.preview == "new branch"),
             "{branches:?}"
         );
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn labels_attach_to_entries_and_the_latest_wins() {
+        let dir = temp_dir("labels");
+        let path = dir.join(FILE);
+        let mut session = open_at(&path, &dir).expect("open");
+        session
+            .append_message(&json!({"role":"user","content":"root"}))
+            .expect("root");
+        let root = session.last_id.clone().expect("root id");
+        session.label_current("first label\n").expect("label");
+        session.label_current("latest label").expect("label");
+        let branches = session.branches().expect("branches");
+        let entry = branches
+            .iter()
+            .find(|entry| entry.id == root)
+            .expect("root entry");
+        assert_eq!(entry.label.as_deref(), Some("latest label"));
+        session.label_current("").expect("clear");
+        let branches = session.branches().expect("branches");
+        let entry = branches
+            .iter()
+            .find(|entry| entry.id == root)
+            .expect("root");
+        assert!(entry.label.is_none());
         fs::remove_dir_all(dir).ok();
     }
 

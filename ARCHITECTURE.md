@@ -505,8 +505,9 @@ clears earlier messages and replays its summary as user context, and a
 malformed tail is skipped. `Session::fork` moves the active leaf to an older
 entry and returns its path; the next message appends after that entry, so the
 old continuation remains in the file but stops being active. `ai_branches`
-lists message entries and routes the selected id through that fork. When the
-selected entry leaves messages behind, one non-streaming summary request over
+lists message entries and routes the selected id through that fork. `ai_label`
+appends a label entry targeting the last non-label entry; the latest label wins
+and empty text clears it. When the selected entry leaves messages behind, one non-streaming summary request over
 that abandoned path is appended as a user `<branch_summary>`; failure still
 forks without it.
 `ai_checkpoint` records the conversation length and current session entry;
