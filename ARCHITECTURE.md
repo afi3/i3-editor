@@ -428,7 +428,8 @@ fallback for nested values), every call has a confirmation prompt, and results
 and stderr logs render in read-only overlays with no automatic buffer or shell
 mutation. `resources/list`, `resources/read`, `prompts/list`, and `prompts/get`
 feed palette menus and the same read-only overlay. The `native/mcp_resources`,
-`native/mcp_resource`, `native/mcp_prompts`, and `native/mcp_prompt` tools wait
+`native/mcp_resource`, `native/mcp_resource_templates`, `native/mcp_prompts`,
+and `native/mcp_prompt` tools wait
 on the same events; `App::pump_mcp` intercepts a matching event for the waiting
 AI call, and a five-second expiry closes it as an error. `mcp_add` writes managed
 server entries to `mcp.toml`; recent tool choices are kept in `mcp_recent.toml`

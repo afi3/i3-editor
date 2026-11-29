@@ -702,7 +702,8 @@ is unavailable; MCP servers are not sandboxed by this option.
   cannot bypass the trust gate.
 - `native/mcp_resources {"server": "..."}` lists resources,
   `native/mcp_resource {"server": "...", "uri": "..."}` reads one,
-  `native/mcp_prompts` lists prompts, and `native/mcp_prompt
+  `native/mcp_resource_templates` lists URI templates, `native/mcp_prompts`
+  lists prompts, and `native/mcp_prompt
   {"server": "...", "name": "...", "arguments"?: {...}}` renders one. They are
   read-only, require an already-trusted server, and fail after five seconds if
   the server does not reply.

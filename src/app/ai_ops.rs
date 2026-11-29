@@ -3279,7 +3279,11 @@ impl App {
         super::audit::decision(&self.state, &call, "allowed");
         if matches!(
             call.tool.as_str(),
-            "mcp_resources" | "mcp_resource" | "mcp_prompts" | "mcp_prompt"
+            "mcp_resources"
+                | "mcp_resource"
+                | "mcp_resource_templates"
+                | "mcp_prompts"
+                | "mcp_prompt"
         ) {
             self.start_native_mcp(&call);
             return;

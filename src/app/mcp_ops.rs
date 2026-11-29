@@ -178,6 +178,7 @@ impl App {
         let kind = match call.tool.as_str() {
             "mcp_resources" => super::McpToolKind::Resources,
             "mcp_resource" => super::McpToolKind::Resource,
+            "mcp_resource_templates" => super::McpToolKind::ResourceTemplates,
             "mcp_prompts" => super::McpToolKind::Prompts,
             _ => super::McpToolKind::Prompt,
         };
@@ -235,6 +236,7 @@ impl App {
             super::McpToolKind::Resource => {
                 manager.read_resource(&server, target.as_deref().unwrap_or_default())
             }
+            super::McpToolKind::ResourceTemplates => manager.list_resource_templates(&server),
             super::McpToolKind::Prompts => manager.list_prompts(&server),
             super::McpToolKind::Prompt => manager.get_prompt_with_args(
                 &server,
@@ -256,6 +258,7 @@ impl App {
             match kind {
                 super::McpToolKind::Resources => "resources",
                 super::McpToolKind::Resource => "read",
+                super::McpToolKind::ResourceTemplates => "templates",
                 super::McpToolKind::Prompts => "prompts",
                 super::McpToolKind::Prompt => "prompt",
             },
@@ -299,6 +302,13 @@ impl App {
                 self.finish_native_mcp(format!("{uri} ({mime_type})\n\n{content}"), false);
                 true
             }
+            crate::mcp::Event::ResourceTemplates { server, templates } => {
+                if !self.mcp_wait_matches(super::McpToolKind::ResourceTemplates, server, None) {
+                    return false;
+                }
+                self.finish_native_mcp(format_mcp_templates(templates), false);
+                true
+            }
             crate::mcp::Event::Prompts { server, prompts } => {
                 if !self.mcp_wait_matches(super::McpToolKind::Prompts, server, None) {
                     return false;
@@ -320,6 +330,7 @@ impl App {
             crate::mcp::Event::Failure { server, message } => {
                 if !self.mcp_wait_matches(super::McpToolKind::Resources, server, None)
                     && !self.mcp_wait_matches(super::McpToolKind::Resource, server, None)
+                    && !self.mcp_wait_matches(super::McpToolKind::ResourceTemplates, server, None)
                     && !self.mcp_wait_matches(super::McpToolKind::Prompts, server, None)
                     && !self.mcp_wait_matches(super::McpToolKind::Prompt, server, None)
                 {
@@ -1475,6 +1486,23 @@ pub(crate) fn format_mcp_prompts(prompts: &[crate::mcp::Prompt]) -> String {
                 format!(" [args: {}]", prompt.arguments.join(", "))
             };
             format!("{} — {}{arguments}", prompt.name, prompt.description)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub(crate) fn format_mcp_templates(templates: &[crate::mcp::ResourceTemplate]) -> String {
+    if templates.is_empty() {
+        return "no resource templates".to_string();
+    }
+    templates
+        .iter()
+        .take(100)
+        .map(|template| {
+            format!(
+                "{} — {} ({})",
+                template.uri_template, template.name, template.mime_type
+            )
         })
         .collect::<Vec<_>>()
         .join("\n")

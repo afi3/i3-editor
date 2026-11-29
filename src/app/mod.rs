@@ -173,6 +173,7 @@ pub(crate) struct LspToolWait {
 pub(crate) enum McpToolKind {
     Resources,
     Resource,
+    ResourceTemplates,
     Prompts,
     Prompt,
 }
