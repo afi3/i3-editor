@@ -11,7 +11,10 @@ use std::thread;
 
 use serde_json::{Value, json};
 
-use super::{ApiFormat, Reply, ToolCall, parse_anthropic_reply, parse_reply, prepare_request};
+use super::{
+    ApiFormat, Reply, ToolCall, parse_anthropic_reply, parse_reply, parse_responses_reply,
+    prepare_request,
+};
 
 #[derive(Debug)]
 pub enum StreamEvent {
@@ -254,6 +257,9 @@ fn run(
     } else {
         match format {
             ApiFormat::OpenAi => parse_reply(body.raw.trim()).map_err(|error| error.message),
+            ApiFormat::Responses => {
+                parse_responses_reply(body.raw.trim()).map_err(|error| error.message)
+            }
             ApiFormat::Anthropic => {
                 parse_anthropic_reply(body.raw.trim()).map_err(|error| error.message)
             }
@@ -413,7 +419,10 @@ fn handle_payload(
         return Ok(());
     };
     if sse_error.is_none()
-        && let Some(message) = value.pointer("/error/message").and_then(Value::as_str)
+        && let Some(message) = value
+            .pointer("/error/message")
+            .or_else(|| value.pointer("/response/error/message"))
+            .and_then(Value::as_str)
     {
         *sse_error = Some(message.to_string());
     }
@@ -805,8 +814,219 @@ impl AnthropicAccumulator {
     }
 }
 
+#[derive(Default)]
+struct ResponsesAccumulator {
+    content: String,
+    calls: BTreeMap<usize, PartialCall>,
+    item_index: BTreeMap<String, usize>,
+    next_index: usize,
+    prompt_tokens: Option<u64>,
+    completion_tokens: Option<u64>,
+    done: bool,
+}
+
+impl ResponsesAccumulator {
+    fn push(&mut self, value: &Value) -> (Option<String>, Vec<StreamEvent>) {
+        let mut text = None;
+        let mut tools = Vec::new();
+        match value
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+        {
+            "response.output_text.delta" => {
+                if let Some(piece) = value.get("delta").and_then(Value::as_str) {
+                    self.content.push_str(piece);
+                    if !piece.is_empty() {
+                        text = Some(piece.to_string());
+                    }
+                }
+            }
+            "response.output_item.added" => {
+                let item = value.get("item").unwrap_or(&Value::Null);
+                if item.get("type").and_then(Value::as_str) == Some("function_call") {
+                    let item_id = item
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    let index = self.item_index.get(&item_id).copied().unwrap_or_else(|| {
+                        let index = self.next_index;
+                        self.next_index = self.next_index.saturating_add(1);
+                        self.item_index.insert(item_id.clone(), index);
+                        index
+                    });
+                    let entry = self.calls.entry(index).or_default();
+                    if let Some(id) = item
+                        .get("call_id")
+                        .or_else(|| item.get("id"))
+                        .and_then(Value::as_str)
+                    {
+                        entry.id = id.to_string();
+                    }
+                    if let Some(name) = item.get("name").and_then(Value::as_str) {
+                        entry.name = name.to_string();
+                    }
+                    if let Some(arguments) = item.get("arguments").and_then(Value::as_str)
+                        && !arguments.is_empty()
+                    {
+                        entry.arguments = arguments.to_string();
+                    }
+                    tools.push(StreamEvent::ToolCallDelta {
+                        index,
+                        name: entry.name.clone(),
+                        arguments: entry.arguments.clone(),
+                    });
+                }
+            }
+            "response.function_call_arguments.delta" => {
+                let item_id = value
+                    .get("item_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if let Some(index) = self.item_index.get(item_id).copied()
+                    && let Some(piece) = value.get("delta").and_then(Value::as_str)
+                {
+                    let entry = self.calls.entry(index).or_default();
+                    entry.arguments.push_str(piece);
+                    tools.push(StreamEvent::ToolCallDelta {
+                        index,
+                        name: entry.name.clone(),
+                        arguments: entry.arguments.clone(),
+                    });
+                }
+            }
+            "response.function_call_arguments.done" => {
+                let item_id = value
+                    .get("item_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if let Some(index) = self.item_index.get(item_id).copied()
+                    && let Some(arguments) = value.get("arguments").and_then(Value::as_str)
+                    && !arguments.is_empty()
+                {
+                    let entry = self.calls.entry(index).or_default();
+                    entry.arguments = arguments.to_string();
+                    tools.push(StreamEvent::ToolCallDelta {
+                        index,
+                        name: entry.name.clone(),
+                        arguments: entry.arguments.clone(),
+                    });
+                }
+            }
+            "response.output_item.done" => {
+                let item = value.get("item").unwrap_or(&Value::Null);
+                if item.get("type").and_then(Value::as_str) == Some("function_call") {
+                    let item_id = item.get("id").and_then(Value::as_str).unwrap_or_default();
+                    if let Some(index) = self.item_index.get(item_id).copied() {
+                        let entry = self.calls.entry(index).or_default();
+                        if let Some(id) = item
+                            .get("call_id")
+                            .or_else(|| item.get("id"))
+                            .and_then(Value::as_str)
+                        {
+                            entry.id = id.to_string();
+                        }
+                        if let Some(name) = item.get("name").and_then(Value::as_str) {
+                            entry.name = name.to_string();
+                        }
+                        if let Some(arguments) = item.get("arguments").and_then(Value::as_str)
+                            && !arguments.is_empty()
+                        {
+                            entry.arguments = arguments.to_string();
+                        }
+                        tools.push(StreamEvent::ToolCallDelta {
+                            index,
+                            name: entry.name.clone(),
+                            arguments: entry.arguments.clone(),
+                        });
+                    }
+                }
+            }
+            "response.completed" | "response.incomplete" => {
+                if let Some(prompt) = value
+                    .pointer("/response/usage/input_tokens")
+                    .and_then(Value::as_u64)
+                {
+                    self.prompt_tokens = Some(prompt);
+                }
+                if let Some(completion) = value
+                    .pointer("/response/usage/output_tokens")
+                    .and_then(Value::as_u64)
+                {
+                    self.completion_tokens = Some(completion);
+                }
+                self.done = true;
+            }
+            "response.failed" | "error" => self.done = true,
+            _ => {}
+        }
+        (text, tools)
+    }
+
+    fn finish(self) -> Result<Reply, String> {
+        let content = (!self.content.is_empty()).then_some(self.content);
+        let mut tool_calls = Vec::new();
+        for (index, call) in self.calls {
+            let arguments = if call.arguments.trim().is_empty() {
+                json!({})
+            } else {
+                serde_json::from_str::<Value>(&call.arguments)
+                    .map_err(|error| format!("tool arguments for {}: {error}", call.name))?
+            };
+            let id = if call.id.is_empty() {
+                format!("responses-call-{index}")
+            } else {
+                call.id
+            };
+            tool_calls.push(ToolCall {
+                id,
+                name: call.name,
+                arguments,
+            });
+        }
+        if content.is_none() && tool_calls.is_empty() {
+            return Err("AI response has neither content nor tool calls".to_string());
+        }
+        let message = json!({
+            "role": "assistant",
+            "content": content,
+            "tool_calls": tool_calls.iter().map(|call| {
+                json!({
+                    "id": call.id,
+                    "type": "function",
+                    "function": {
+                        "name": call.name,
+                        "arguments": call.arguments.to_string()
+                    }
+                })
+            }).collect::<Vec<_>>()
+        });
+        Ok(Reply {
+            message,
+            content,
+            tool_calls,
+            prompt_tokens: self.prompt_tokens,
+            completion_tokens: self.completion_tokens,
+        })
+    }
+
+    fn content_empty(&self) -> bool {
+        self.content.is_empty()
+    }
+
+    fn calls_empty(&self) -> bool {
+        self.calls.is_empty()
+    }
+
+    fn done(&self) -> bool {
+        self.done
+    }
+}
+
 enum StreamParser {
     OpenAi(Accumulator),
+    Responses(ResponsesAccumulator),
     Anthropic(AnthropicAccumulator),
 }
 
@@ -814,6 +1034,7 @@ impl StreamParser {
     fn new(format: ApiFormat) -> Self {
         match format {
             ApiFormat::OpenAi => Self::OpenAi(Accumulator::default()),
+            ApiFormat::Responses => Self::Responses(ResponsesAccumulator::default()),
             ApiFormat::Anthropic => Self::Anthropic(AnthropicAccumulator::default()),
         }
     }
@@ -821,6 +1042,7 @@ impl StreamParser {
     fn push(&mut self, value: &Value) -> (Option<String>, Vec<StreamEvent>) {
         match self {
             Self::OpenAi(accumulator) => accumulator.push(value),
+            Self::Responses(accumulator) => accumulator.push(value),
             Self::Anthropic(accumulator) => accumulator.push(value),
         }
     }
@@ -828,6 +1050,7 @@ impl StreamParser {
     fn finish(self) -> Result<Reply, String> {
         match self {
             Self::OpenAi(accumulator) => accumulator.finish(),
+            Self::Responses(accumulator) => accumulator.finish(),
             Self::Anthropic(accumulator) => accumulator.finish(),
         }
     }
@@ -835,6 +1058,7 @@ impl StreamParser {
     fn content_empty(&self) -> bool {
         match self {
             Self::OpenAi(accumulator) => accumulator.content_empty(),
+            Self::Responses(accumulator) => accumulator.content_empty(),
             Self::Anthropic(accumulator) => accumulator.content_empty(),
         }
     }
@@ -842,6 +1066,7 @@ impl StreamParser {
     fn calls_empty(&self) -> bool {
         match self {
             Self::OpenAi(accumulator) => accumulator.calls_empty(),
+            Self::Responses(accumulator) => accumulator.calls_empty(),
             Self::Anthropic(accumulator) => accumulator.calls_empty(),
         }
     }
@@ -849,6 +1074,7 @@ impl StreamParser {
     fn done(&self) -> bool {
         match self {
             Self::OpenAi(accumulator) => accumulator.done(),
+            Self::Responses(accumulator) => accumulator.done(),
             Self::Anthropic(accumulator) => accumulator.done(),
         }
     }
@@ -857,6 +1083,7 @@ impl StreamParser {
     fn content_text(&self) -> &str {
         match self {
             Self::OpenAi(accumulator) => &accumulator.content,
+            Self::Responses(accumulator) => &accumulator.content,
             Self::Anthropic(accumulator) => &accumulator.content,
         }
     }
@@ -889,6 +1116,27 @@ mod tests {
         assert!(body.saw_sse);
         assert!(!body.done, "a missing [DONE] must be visible");
         assert_eq!(body.parser.content_text(), "hi");
+    }
+
+    #[test]
+    fn responses_events_accumulate_text_tools_usage_and_completion() {
+        let raw = concat!(
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n",
+            "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"read\",\"arguments\":\"\"}}\n\n",
+            "data: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc_1\",\"delta\":\"{\\\"path\\\":\\\"a.rs\\\"}\"}\n\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":4,\"output_tokens\":2}}}\n\n",
+        );
+        let body = consume_with(raw, ApiFormat::Responses);
+        assert!(body.done);
+        assert_eq!(body.parser.content_text(), "hi");
+        let reply = body.parser.finish().expect("reply");
+        assert_eq!(reply.content.as_deref(), Some("hi"));
+        assert_eq!(reply.tool_calls.len(), 1);
+        assert_eq!(reply.tool_calls[0].id, "call_1");
+        assert_eq!(reply.tool_calls[0].name, "read");
+        assert_eq!(reply.tool_calls[0].arguments["path"], "a.rs");
+        assert_eq!(reply.prompt_tokens, Some(4));
+        assert_eq!(reply.completion_tokens, Some(2));
     }
 
     #[test]

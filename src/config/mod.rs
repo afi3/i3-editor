@@ -142,7 +142,8 @@ pub struct AiConfig {
     /// API root, without the dialect's path suffix.
     pub base_url: String,
     pub model: String,
-    /// `openai` for `/chat/completions` or `anthropic` for `/messages`.
+    /// `openai` for `/chat/completions`, `responses` for `/responses`, or
+    /// `anthropic` for `/messages`.
     pub api_format: String,
     /// Anthropic requires `max_tokens`; ignored by the OpenAI dialect.
     pub max_output_tokens: usize,
@@ -957,11 +958,14 @@ pub fn load_from(path: &Path) -> (AppConfig, Vec<String>) {
         .restricted_folders
         .retain(|folder| !folder.trim().is_empty());
     let api_format = config.ai.api_format.trim().to_ascii_lowercase();
-    if matches!(api_format.as_str(), "openai" | "anthropic") {
+    if matches!(
+        api_format.as_str(),
+        "openai" | "responses" | "openai-responses" | "anthropic"
+    ) {
         config.ai.api_format = api_format;
     } else {
         warnings.push(format!(
-            "ai.api_format [{}] is not openai or anthropic; using openai",
+            "ai.api_format [{}] is not openai, responses, or anthropic; using openai",
             config.ai.api_format
         ));
         config.ai.api_format = "openai".to_string();
@@ -1870,6 +1874,15 @@ mod strict_tests {
         assert_eq!(config.ai.api_format, "anthropic");
         assert_eq!(config.ai.max_output_tokens, 2_048);
         assert_eq!(config.ai.subagent_max_rounds, 3);
+        assert!(
+            !warnings
+                .iter()
+                .any(|warning| warning.contains("api_format"))
+        );
+
+        std::fs::write(&path, "[ai]\napi_format = \"responses\"\n").expect("write");
+        let (config, warnings) = load_from(&path);
+        assert_eq!(config.ai.api_format, "responses");
         assert!(
             !warnings
                 .iter()

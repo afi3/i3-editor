@@ -19,6 +19,7 @@ use crate::config::AiConfig;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ApiFormat {
     OpenAi,
+    Responses,
     Anthropic,
 }
 
@@ -26,6 +27,7 @@ impl ApiFormat {
     pub fn parse(value: &str) -> Self {
         match value.trim().to_ascii_lowercase().as_str() {
             "anthropic" => Self::Anthropic,
+            "responses" | "openai-responses" => Self::Responses,
             _ => Self::OpenAi,
         }
     }
@@ -187,6 +189,7 @@ pub(crate) fn prepare_request(
     let format = api_format(config);
     let url = match format {
         ApiFormat::OpenAi => completions_url(&config.base_url),
+        ApiFormat::Responses => responses_url(&config.base_url),
         ApiFormat::Anthropic => messages_url(&config.base_url),
     };
     let body = request_body(config, messages, tools, stream, format);
@@ -200,7 +203,7 @@ pub(crate) fn prepare_request(
     curl_config.push_str(&format!("url = {}\n", quote(&url)));
     curl_config.push_str("request = \"POST\"\n");
     match format {
-        ApiFormat::OpenAi => {
+        ApiFormat::OpenAi | ApiFormat::Responses => {
             curl_config.push_str("header = \"Content-Type: application/json\"\n");
             if !key.is_empty() {
                 curl_config.push_str(&format!(
@@ -254,6 +257,27 @@ pub(crate) fn request_body(
             if stream {
                 body["stream"] = Value::Bool(true);
                 body["stream_options"] = json!({"include_usage": true});
+            }
+            body
+        }
+        ApiFormat::Responses => {
+            let (instructions, input) = responses_messages(&messages);
+            let mut body = json!({
+                "model": config.model,
+                "input": input,
+                "temperature": 0.2
+            });
+            if !instructions.is_empty() {
+                body["instructions"] = Value::String(instructions);
+            }
+            if config.max_output_tokens > 0 {
+                body["max_output_tokens"] = json!(config.max_output_tokens);
+            }
+            if !tools.is_empty() {
+                body["tools"] = Value::Array(responses_tools(tools));
+            }
+            if stream {
+                body["stream"] = Value::Bool(true);
             }
             body
         }
@@ -319,6 +343,137 @@ fn openai_messages(messages: Vec<Value>) -> Vec<Value> {
             message
         })
         .collect()
+}
+
+fn responses_tools(tools: &[Value]) -> Vec<Value> {
+    tools
+        .iter()
+        .filter_map(|tool| {
+            let function = tool.get("function")?;
+            Some(json!({
+                "type": "function",
+                "name": function.get("name").cloned().unwrap_or(Value::Null),
+                "description": function.get("description").cloned().unwrap_or(Value::Null),
+                "parameters": function
+                    .get("parameters")
+                    .cloned()
+                    .unwrap_or_else(|| json!({"type": "object"}))
+            }))
+        })
+        .collect()
+}
+
+fn responses_content(content: Option<&Value>) -> Vec<Value> {
+    match content {
+        Some(Value::String(text)) => vec![json!({"type": "input_text", "text": text})],
+        Some(Value::Array(parts)) => parts
+            .iter()
+            .filter_map(|part| match part.get("type").and_then(Value::as_str) {
+                Some("text") => part
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .map(|text| json!({"type": "input_text", "text": text})),
+                Some("image") => {
+                    let mime = part.get("mimeType").and_then(Value::as_str)?;
+                    let data = part.get("data").and_then(Value::as_str)?;
+                    Some(json!({
+                        "type": "input_image",
+                        "image_url": format!("data:{mime};base64,{data}")
+                    }))
+                }
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn responses_tool_output(message: &Value) -> String {
+    match message.get("content") {
+        Some(Value::Array(parts)) => {
+            let mut text = String::new();
+            for part in parts {
+                match part.get("type").and_then(Value::as_str) {
+                    Some("text") => {
+                        if let Some(piece) = part.get("text").and_then(Value::as_str) {
+                            text.push_str(piece);
+                        }
+                    }
+                    Some("image") => {
+                        let mime = part
+                            .get("mimeType")
+                            .and_then(Value::as_str)
+                            .unwrap_or("image");
+                        let bytes = part
+                            .get("data")
+                            .and_then(Value::as_str)
+                            .map(str::len)
+                            .unwrap_or(0);
+                        text.push_str(&format!("[image {mime}; {bytes} base64 bytes]"));
+                    }
+                    _ => {}
+                }
+            }
+            text
+        }
+        Some(Value::String(text)) => text.clone(),
+        _ => String::new(),
+    }
+}
+
+fn responses_messages(messages: &[Value]) -> (String, Vec<Value>) {
+    let mut instructions = Vec::new();
+    let mut input = Vec::new();
+    for message in messages {
+        let role = message
+            .get("role")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        match role {
+            "system" | "developer" => {
+                if let Some(text) = content_text(message).filter(|text| !text.is_empty()) {
+                    instructions.push(text);
+                }
+            }
+            "user" => {
+                input.push(json!({
+                    "role": "user",
+                    "content": responses_content(message.get("content"))
+                }));
+            }
+            "assistant" => {
+                if let Some(text) = content_text(message).filter(|text| !text.is_empty()) {
+                    input.push(json!({
+                        "role": "assistant",
+                        "content": [{"type": "input_text", "text": text}]
+                    }));
+                }
+                if let Some(calls) = message.get("tool_calls").and_then(Value::as_array) {
+                    for call in calls {
+                        let function = call.get("function").cloned().unwrap_or(Value::Null);
+                        input.push(json!({
+                            "type": "function_call",
+                            "call_id": call.get("id").and_then(Value::as_str).unwrap_or_default(),
+                            "name": function.get("name").and_then(Value::as_str).unwrap_or_default(),
+                            "arguments": function.get("arguments").and_then(Value::as_str).unwrap_or("{}")
+                        }));
+                    }
+                }
+            }
+            "tool" => {
+                input.push(json!({
+                    "type": "function_call_output",
+                    "call_id": message
+                        .get("tool_call_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default(),
+                    "output": responses_tool_output(message)
+                }));
+            }
+            _ => {}
+        }
+    }
+    (instructions.join("\n\n"), input)
 }
 
 fn anthropic_tools(tools: &[Value]) -> Vec<Value> {
@@ -626,6 +781,7 @@ fn chat_with_cancel(
     Err(last_error)
 }
 
+#[derive(Debug)]
 pub(crate) struct AttemptError {
     pub(crate) message: String,
     pub(crate) retryable: bool,
@@ -745,6 +901,7 @@ fn request_once(
     }
     match format {
         ApiFormat::OpenAi => parse_reply(body.trim()),
+        ApiFormat::Responses => parse_responses_reply(body.trim()),
         ApiFormat::Anthropic => parse_anthropic_reply(body.trim()),
     }
 }
@@ -802,6 +959,97 @@ pub(crate) fn parse_reply(body: &str) -> Result<Reply, AttemptError> {
         .and_then(Value::as_u64);
     let completion_tokens = value
         .pointer("/usage/completion_tokens")
+        .and_then(Value::as_u64);
+    Ok(Reply {
+        message,
+        content,
+        tool_calls,
+        prompt_tokens,
+        completion_tokens,
+    })
+}
+
+pub(crate) fn parse_responses_reply(body: &str) -> Result<Reply, AttemptError> {
+    let value: Value = serde_json::from_str(body)
+        .map_err(|error| AttemptError::new(format!("AI response: {error}"), false))?;
+    let mut text = String::new();
+    let mut tool_calls = Vec::new();
+    if let Some(items) = value.get("output").and_then(Value::as_array) {
+        for item in items {
+            match item.get("type").and_then(Value::as_str).unwrap_or_default() {
+                "message" => {
+                    if let Some(parts) = item.get("content").and_then(Value::as_array) {
+                        for part in parts {
+                            if let Some(piece) = part.get("text").and_then(Value::as_str) {
+                                text.push_str(piece);
+                            }
+                        }
+                    }
+                }
+                "function_call" => {
+                    let name = item
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    let id = item
+                        .get("call_id")
+                        .or_else(|| item.get("id"))
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .unwrap_or_else(|| format!("responses-call-{}", tool_calls.len()));
+                    let arguments = match item.get("arguments") {
+                        Some(Value::String(raw)) if raw.trim().is_empty() => json!({}),
+                        Some(Value::String(raw)) => {
+                            serde_json::from_str::<Value>(raw).map_err(|error| {
+                                AttemptError::new(
+                                    format!("tool arguments for {name}: {error}"),
+                                    false,
+                                )
+                            })?
+                        }
+                        Some(value) => value.clone(),
+                        None => json!({}),
+                    };
+                    tool_calls.push(ToolCall {
+                        id,
+                        name,
+                        arguments,
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+    if text.is_empty()
+        && let Some(output) = value.get("output_text").and_then(Value::as_str)
+    {
+        text.push_str(output);
+    }
+    let content = (!text.is_empty()).then_some(text);
+    if content.is_none() && tool_calls.is_empty() {
+        return Err(AttemptError::new(
+            "AI response has neither content nor tool calls",
+            false,
+        ));
+    }
+    let message = json!({
+        "role": "assistant",
+        "content": content.clone(),
+        "tool_calls": tool_calls.iter().map(|call| {
+            json!({
+                "id": call.id,
+                "type": "function",
+                "function": {
+                    "name": call.name,
+                    "arguments": call.arguments.to_string()
+                }
+            })
+        }).collect::<Vec<_>>()
+    });
+    let prompt_tokens = value.pointer("/usage/input_tokens").and_then(Value::as_u64);
+    let completion_tokens = value
+        .pointer("/usage/output_tokens")
         .and_then(Value::as_u64);
     Ok(Reply {
         message,
@@ -1187,6 +1435,15 @@ fn completions_url(base: &str) -> String {
     }
 }
 
+fn responses_url(base: &str) -> String {
+    let base = base.trim_end_matches('/');
+    if base.ends_with("/responses") {
+        base.to_string()
+    } else {
+        format!("{base}/responses")
+    }
+}
+
 fn messages_url(base: &str) -> String {
     let base = base.trim_end_matches('/');
     if base.ends_with("/messages") {
@@ -1216,6 +1473,44 @@ pub(crate) fn test_config(base_url: String) -> AiConfig {
         stream: false,
         ..AiConfig::default()
     }
+}
+
+#[cfg(test)]
+pub(crate) fn sse_responses_server() -> (String, std::thread::JoinHandle<()>) {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+    let address = listener.local_addr().expect("address");
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept");
+        let mut request = Vec::new();
+        let mut buffer = [0u8; 8192];
+        while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+            let read = stream.read(&mut buffer).expect("read");
+            if read == 0 {
+                break;
+            }
+            request.extend_from_slice(&buffer[..read]);
+        }
+        let head = String::from_utf8_lossy(&request);
+        assert!(head.starts_with("POST /v1/responses HTTP/1.1"), "{head}");
+        stream
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+            )
+            .expect("headers");
+        for chunk in [
+            r#"data: {"type":"response.output_text.delta","delta":"ok"}"#,
+            r#"data: {"type":"response.completed","response":{"usage":{"input_tokens":2,"output_tokens":1}}}"#,
+        ] {
+            stream
+                .write_all(format!("{chunk}\n\n").as_bytes())
+                .expect("chunk");
+            stream.flush().expect("flush");
+        }
+    });
+    (format!("http://{address}/v1"), server)
 }
 
 #[cfg(test)]
@@ -1484,6 +1779,44 @@ mod tests {
     }
 
     #[test]
+    fn streams_responses_events_without_a_done_sentinel() {
+        let (base_url, server) = sse_responses_server();
+        let mut config = test_config(base_url);
+        config.api_format = "responses".to_string();
+        config.stream = true;
+        let task = spawn_stream(
+            config,
+            vec![json!({"role": "user", "content": "hello"})],
+            Vec::new(),
+        );
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        let mut deltas = String::new();
+        let mut done = None;
+        for _ in 0..1_000 {
+            if let Some(event) = task.try_recv() {
+                match event {
+                    StreamEvent::Delta(delta) => deltas.push_str(&delta),
+                    StreamEvent::ToolCallDelta { .. } => {}
+                    StreamEvent::Done(reply) => {
+                        done = Some(reply);
+                        break;
+                    }
+                    StreamEvent::Error(error) => panic!("{error}"),
+                }
+            } else if Instant::now() >= deadline {
+                break;
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+        assert_eq!(deltas, "ok");
+        let reply = done.expect("done");
+        assert_eq!(reply.content.as_deref(), Some("ok"));
+        assert_eq!(reply.prompt_tokens, Some(2));
+        server.join().expect("server");
+    }
+
+    #[test]
     fn keeps_only_the_requested_history_turns() {
         let config = AiConfig {
             max_history_turns: 1,
@@ -1686,6 +2019,79 @@ mod tests {
             messages_url("https://api.anthropic.com/v1"),
             "https://api.anthropic.com/v1/messages"
         );
+    }
+
+    #[test]
+    fn responses_request_uses_instructions_flat_tools_and_function_items() {
+        let config = AiConfig {
+            api_format: "responses".to_string(),
+            max_output_tokens: 512,
+            ..AiConfig::default()
+        };
+        let messages = vec![
+            json!({"role": "system", "content": "rules"}),
+            json!({"role": "user", "content": "read it"}),
+            json!({"role": "assistant", "content": "checking", "tool_calls": [{"id": "1", "type": "function", "function": {"name": "read", "arguments": "{\"path\":\"a.rs\"}"}}]}),
+            json!({"role": "tool", "tool_call_id": "1", "content": [
+                {"type": "text", "text": "file body"},
+                {"type": "image", "mimeType": "image/png", "data": "YWJj"}
+            ]}),
+        ];
+        let tools = vec![json!({
+            "type": "function",
+            "function": {
+                "name": "native__read_file",
+                "description": "read",
+                "parameters": {"type": "object", "properties": {}}
+            }
+        })];
+        let body = request_body(&config, &messages, &tools, true, ApiFormat::Responses);
+        assert_eq!(body["instructions"], "rules");
+        assert_eq!(body["input"][0]["role"], "user");
+        assert_eq!(body["input"][0]["content"][0]["type"], "input_text");
+        assert_eq!(body["input"][1]["role"], "assistant");
+        assert_eq!(body["input"][1]["content"][0]["text"], "checking");
+        assert_eq!(body["input"][2]["type"], "function_call");
+        assert_eq!(body["input"][2]["call_id"], "1");
+        assert_eq!(body["input"][2]["name"], "read");
+        assert_eq!(body["input"][3]["type"], "function_call_output");
+        assert_eq!(body["input"][3]["call_id"], "1");
+        assert!(
+            body["input"][3]["output"]
+                .as_str()
+                .is_some_and(|text| text.contains("file body") && text.contains("image/png")),
+            "{}",
+            body["input"][3]["output"]
+        );
+        assert_eq!(body["tools"][0]["type"], "function");
+        assert_eq!(body["tools"][0]["name"], "native__read_file");
+        assert!(body["tools"][0].get("function").is_none());
+        assert_eq!(body["max_output_tokens"], 512);
+        assert_eq!(body["stream"], true);
+        assert_eq!(
+            responses_url("https://api.openai.com/v1"),
+            "https://api.openai.com/v1/responses"
+        );
+        assert_eq!(ApiFormat::parse("openai-responses"), ApiFormat::Responses);
+    }
+
+    #[test]
+    fn responses_reply_maps_messages_and_function_calls() {
+        let body = json!({
+            "output": [
+                {"type": "message", "content": [{"type": "output_text", "text": "done"}]},
+                {"type": "function_call", "call_id": "call_1", "name": "read", "arguments": "{\"path\":\"a.rs\"}"}
+            ],
+            "usage": {"input_tokens": 7, "output_tokens": 3}
+        });
+        let reply = parse_responses_reply(&body.to_string()).expect("reply");
+        assert_eq!(reply.content.as_deref(), Some("done"));
+        assert_eq!(reply.tool_calls.len(), 1);
+        assert_eq!(reply.tool_calls[0].id, "call_1");
+        assert_eq!(reply.tool_calls[0].name, "read");
+        assert_eq!(reply.tool_calls[0].arguments["path"], "a.rs");
+        assert_eq!(reply.prompt_tokens, Some(7));
+        assert_eq!(reply.completion_tokens, Some(3));
     }
 
     #[test]

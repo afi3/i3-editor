@@ -531,8 +531,8 @@ and only edits files through confirmed native tools.
 [ai]
 base_url = "https://openrouter.ai/api/v1"
 model = "openai/gpt-4o-mini"
-api_format = "openai"            # openai (/chat/completions) or anthropic (/messages)
-max_output_tokens = 4096         # Anthropic max_tokens; ignored by OpenAI
+api_format = "openai"            # openai (/chat/completions), responses (/responses), or anthropic (/messages)
+max_output_tokens = 4096         # Anthropic max_tokens and Responses max_output_tokens
 api_key_env = "OPENROUTER_API_KEY"
 api_key = ""                     # optional local override; prefer the env var
 timeout_secs = 60
@@ -750,7 +750,11 @@ is unavailable; MCP servers are not sandboxed by this option.
   `max_output_tokens`. Streaming parses `message_start`/`content_block_delta`/
   `message_delta`/`message_stop`. The default `openai` dialect keeps
   `/chat/completions`, bearer auth, OpenAI tool calls, and `[DONE]` streaming.
-  A named provider may override `api_format` and `max_output_tokens`.
+  `api_format = "responses"` uses `/responses`, `instructions` for system
+  text, flat `function` tools, `function_call`/`function_call_output` history
+  items, and `response.output_text.delta`/`response.function_call_arguments.delta`/
+  `response.completed` events. A named provider may override `api_format` and
+  `max_output_tokens`.
 
 ### Workspace skills
 

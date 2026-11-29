@@ -493,10 +493,13 @@ whole turns are compacted before an over-limit request is sent. Results above
 replaced with a preview plus an id; `native/read_output` reads them by id.
 `ai::request_body` selects the wire dialect from `[ai] api_format`: OpenAI
 keeps `/chat/completions`, bearer auth, OpenAI tool definitions, and `[DONE]`
-SSE; Anthropic uses `/messages`, `x-api-key` plus `anthropic-version`, a
-top-level system string, `tool_use`/`tool_result` content blocks,
-`max_tokens`, and its `message_start`/`content_block_delta`/`message_stop` SSE
-events. Replies are normalized back to the OpenAI-shaped `Reply` so the
+SSE; `responses` uses `/responses`, `instructions` for system text, flat
+`function` tools, `function_call`/`function_call_output` items, and
+`response.output_text.delta`/`response.function_call_arguments.delta`/
+`response.completed` SSE events; Anthropic uses `/messages`, `x-api-key` plus
+`anthropic-version`, a top-level system string, `tool_use`/`tool_result`
+content blocks, `max_tokens`, and its
+`message_start`/`content_block_delta`/`message_stop` SSE events. Replies are normalized back to the OpenAI-shaped `Reply` so the
 conversation, session log, and provider switching stay dialect-independent.
 Read-only `native/git_status`, `native/git_diff`, and `native/git_log` reuse the
 editor's git adapter with `GIT_OPTIONAL_LOCKS=0`; the subagent receives the same
