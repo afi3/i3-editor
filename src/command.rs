@@ -103,6 +103,8 @@ pub enum Command {
     AiCheckpoint,
     AiRewind,
     AiForgetApprovals,
+    AiExport,
+    AiCleanup,
     AiRules,
     AiTrace,
     AiAddProvider,
@@ -338,6 +340,11 @@ impl Command {
             Command::AiForgetApprovals => {
                 ("ai_forget_approvals", "Forget remembered AI tool approvals")
             }
+            Command::AiExport => ("ai_export", "Export the AI transcript and conversation"),
+            Command::AiCleanup => (
+                "ai_cleanup",
+                "Remove old AI spill and damaged session files",
+            ),
             Command::AiRules => ("ai_rules", "Show the workspace AI rules file"),
             Command::AiTrace => ("ai_trace", "Show recent model request traces"),
             Command::AiAddProvider => (
@@ -394,6 +401,8 @@ impl Command {
             | Command::AiCheckpoint
             | Command::AiRewind
             | Command::AiForgetApprovals
+            | Command::AiExport
+            | Command::AiCleanup
             | Command::AiRules
             | Command::AiTrace
             | Command::AiAddProvider
@@ -660,6 +669,8 @@ impl Command {
             Command::AiCheckpoint,
             Command::AiRewind,
             Command::AiForgetApprovals,
+            Command::AiExport,
+            Command::AiCleanup,
             Command::AiRules,
             Command::AiTrace,
             Command::AiAddProvider,
@@ -842,6 +853,8 @@ mod tests {
             Command::AiCheckpoint,
             Command::AiRewind,
             Command::AiForgetApprovals,
+            Command::AiExport,
+            Command::AiCleanup,
             Command::AiRules,
             Command::AiTrace,
             Command::AiAddProvider,

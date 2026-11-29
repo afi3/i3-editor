@@ -864,6 +864,11 @@ unavailable server or timeout does not block the turn.
   continue without repeating the discarded exploration. Compaction, clearing,
   and branch forking clear the checkpoint. Without persisted history, rewind
   truncates the in-memory conversation at the recorded length.
+- `ai_export` writes the transcript and normalized conversation as Markdown to
+  `<config>/i3-editor/exports/export-<timestamp>.md` with `0600` permissions.
+- `ai_cleanup` removes spill `.log` files older than 14 days, damaged
+  `.jsonl.corrupt` session files older than 30 days, and empty workspace AI
+  buckets. It reports files and KiB freed.
 
 ### Git
 

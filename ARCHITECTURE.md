@@ -503,7 +503,11 @@ lists message entries and routes the selected id through that fork.
 and appends one user `<checkpoint_report>` message, so exploratory turns leave
 the active path without losing the file. Compaction, clear, and branch forking
 clear the checkpoint. `ai_history.json` keeps the transcript and remains the
-fallback when the session log is absent. Workspace skills are discovered
+fallback when the session log is absent. `ai_export` renders the transcript and
+normalized conversation to a timestamped Markdown file under
+`<config>/i3-editor/exports/`. `ai_cleanup` applies fixed retention: spill
+`.log` files older than 14 days, `.jsonl.corrupt` files older than 30 days, then
+empty workspace buckets. Workspace skills are discovered
 from `skills/<name>/SKILL.md`; only name, description, and path enter the
 dynamic system block, and the body is read on demand. Streaming tool-call
 fragments update one preview line per call, removed when the final reply

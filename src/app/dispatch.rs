@@ -89,6 +89,8 @@ impl App {
             | Command::AiCheckpoint
             | Command::AiRewind
             | Command::AiForgetApprovals
+            | Command::AiExport
+            | Command::AiCleanup
             | Command::AiRules
             | Command::AiTrace
             | Command::AiAddProvider
@@ -141,6 +143,8 @@ impl App {
             Command::AiCheckpoint => self.set_ai_checkpoint(),
             Command::AiRewind => self.open_ai_rewind(),
             Command::AiForgetApprovals => self.forget_ai_approvals(),
+            Command::AiExport => self.export_ai_session(),
+            Command::AiCleanup => self.cleanup_ai_storage(),
             Command::AiRules => self.open_ai_rules(),
             Command::AiAddProvider => self.open_ai_provider_add(),
             Command::AiSetModel => self.open_ai_model_prompt(),

@@ -2255,6 +2255,37 @@ impl App {
         self.allow_ai_tool();
     }
 
+    pub(crate) fn export_ai_session(&mut self) {
+        if self.state.ai.entries.is_empty() && self.state.ai.conversation.is_empty() {
+            self.notify("nothing to export");
+            return;
+        }
+        let result = crate::ai::export::write(
+            &self.state.explorer.root,
+            &self.state.config.ai.model,
+            &self.state.ai.entries,
+            &self.state.ai.conversation,
+        );
+        match result {
+            Ok(path) => self.notify(format!("AI session exported to {}", path.display())),
+            Err(error) => self.notify(format!("AI session not exported: {error}")),
+        }
+        self.dirty = true;
+    }
+
+    pub(crate) fn cleanup_ai_storage(&mut self) {
+        match crate::ai::storage::cleanup_now() {
+            Ok(report) => self.notify(format!(
+                "AI cleanup: {} spill file(s), {} corrupt session(s), {} KiB freed",
+                report.spill_files,
+                report.corrupt_files,
+                report.bytes / 1024
+            )),
+            Err(error) => self.notify(format!("AI cleanup failed: {error}")),
+        }
+        self.dirty = true;
+    }
+
     pub(crate) fn forget_ai_approvals(&mut self) {
         match crate::ai::approval_cache::clear() {
             Ok(()) => {
