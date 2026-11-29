@@ -2929,6 +2929,88 @@ fn plugin_argument_rewrites_apply_before_approval_and_storage() {
 }
 
 #[test]
+fn a_failed_provider_falls_back_to_the_next_one() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+    let address = listener.local_addr().expect("address");
+    let bad_server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept");
+        let mut request = [0u8; 4096];
+        let _ = stream.read(&mut request);
+        let body = r#"{"error":{"message":"down"}}"#;
+        let _ = write!(
+            stream,
+            "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+    });
+    let (good_url, good_server) = crate::ai::sse_hello_server();
+    let (mut app, dir) = fixture("x\n");
+    {
+        let ai = &mut app.state.config.ai;
+        ai.providers.insert(
+            "bad".to_string(),
+            crate::config::ProviderConfig {
+                base_url: format!("http://{address}/v1"),
+                model: "bad".to_string(),
+                ..Default::default()
+            },
+        );
+        ai.providers.insert(
+            "good".to_string(),
+            crate::config::ProviderConfig {
+                base_url: good_url,
+                model: "good".to_string(),
+                ..Default::default()
+            },
+        );
+        ai.active_provider = "bad".to_string();
+        assert!(ai.activate("bad"));
+        ai.fallback_providers = vec!["good".to_string()];
+        ai.stream = true;
+        ai.retry_attempts = 0;
+        ai.timeout_secs = 2;
+        ai.auto_context = false;
+        ai.workspace_rules = false;
+        ai.workspace_memory = false;
+        ai.semantic_memory = false;
+    }
+    app.state.ai.input = "hello".to_string();
+    app.submit_panel_input();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::time::Instant::now() < deadline {
+        app.pump_ai();
+        let replied = app.state.ai.conversation.iter().any(|message| {
+            message.get("role").and_then(Value::as_str) == Some("assistant")
+                && message.get("content").and_then(Value::as_str) == Some("hello")
+        });
+        if replied {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(app.state.config.ai.active_provider, "good");
+    assert!(
+        app.state
+            .ai
+            .entries
+            .iter()
+            .any(|line| line.contains("[fallback] good")),
+        "{:?}",
+        app.state.ai.entries
+    );
+    assert!(app.state.ai.conversation.iter().any(|message| {
+        message.get("role").and_then(Value::as_str) == Some("assistant")
+            && message.get("content").and_then(Value::as_str) == Some("hello")
+    }));
+    bad_server.join().expect("bad server");
+    good_server.join().expect("good server");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn idle_compaction_requires_the_flag_and_context_pressure() {
     let messages = vec![
         json!({"role": "system", "content": "rules"}),

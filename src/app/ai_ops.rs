@@ -1672,7 +1672,7 @@ impl App {
         attached
     }
 
-    fn submit_panel_input(&mut self) {
+    pub(crate) fn submit_panel_input(&mut self) {
         if self.background_agent {
             self.notify("background agent is active; approve or deny its pending tool");
             return;
@@ -1785,6 +1785,7 @@ impl App {
 
     fn start_ai_question(&mut self, question: String) {
         self.state.ai.rounds = 0;
+        self.ai_fallback_next = None;
         self.ai_compacted = false;
         self.ai_compact_dropped = None;
         self.ai_compact_manual = false;
@@ -2129,6 +2130,10 @@ impl App {
             Ok(reply) => self.finish_ai_reply(reply, false),
             Err(error) => {
                 self.record_ai_trace("error", None, None, 0);
+                if self.try_ai_fallback(&error) {
+                    self.dirty = true;
+                    return;
+                }
                 self.plugin_turn_end("error", 0);
                 if self.background_agent {
                     self.objective_queue = false;
@@ -2175,7 +2180,12 @@ impl App {
                     self.ai_stream = None;
                     self.clear_ai_tool_previews();
                     self.ai_streamed = false;
+                    self.state.ai.busy = false;
+                    self.remove_thinking_entry();
                     self.record_ai_trace("error", None, None, 0);
+                    if !was_streamed && self.try_ai_fallback(&error) {
+                        break;
+                    }
                     self.plugin_turn_end("error", 0);
                     if self.background_agent {
                         self.objective_queue = false;
@@ -2196,6 +2206,39 @@ impl App {
             }
         }
         self.dirty = true;
+    }
+
+    fn try_ai_fallback(&mut self, error: &str) -> bool {
+        if error.to_ascii_lowercase().contains("cancelled") {
+            return false;
+        }
+        let names = self.state.config.ai.fallback_providers.clone();
+        if names.is_empty() {
+            return false;
+        }
+        let mut next = self.ai_fallback_next.unwrap_or(0);
+        while next < names.len() {
+            let name = names[next].clone();
+            next = next.saturating_add(1);
+            if name == self.state.config.ai.active_provider
+                || !self.state.config.ai.providers.contains_key(&name)
+            {
+                continue;
+            }
+            self.ai_fallback_next = Some(next);
+            if self.state.config.ai.activate(&name) {
+                let model = self.state.config.ai.model.clone();
+                self.state
+                    .ai
+                    .entries
+                    .push(format!("[fallback] {name} ({model})"));
+                self.notify(format!("AI fallback: {name}"));
+                self.start_ai_request();
+                return true;
+            }
+        }
+        self.ai_fallback_next = Some(next);
+        false
     }
 
     fn push_stream_delta(&mut self, delta: &str) {

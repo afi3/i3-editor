@@ -550,7 +550,9 @@ keyring_account = ""
 
 # Named providers. `active_provider` copies the chosen block over the fields
 # above at load time, so each provider can carry its own key source.
+# fallback_providers are tried in order after an exhausted request fails.
 # active_provider = "openrouter"
+# fallback_providers = ["local", "anthropic"]
 # [ai.providers.openrouter]
 # base_url = "https://openrouter.ai/api/v1"
 # model = "anthropic/claude-sonnet-4"
@@ -619,7 +621,9 @@ is unavailable; MCP servers are not sandboxed by this option.
   `active_provider`. `ai_add_provider` writes a new block from five fields
   (name, base URL, model, API-key env var, optional API key) and activates it;
   `ai_set_model` and `ai_set_key` change the active provider's model and key
-  environment variable. A key typed into the last field is stored as `api_key`
+  environment variable. `fallback_providers` names `[ai.providers.*]` blocks to
+  try in order after a request exhausts its retries; a fallback switches the
+  running session only, and never runs after partial streamed output. A key typed into the last field is stored as `api_key`
   in `config.toml` — plaintext, mode `0600`, and it takes precedence over the
   env var and keyring only when no keyring is configured; leaving it empty keeps
   the env/keyring path. All three commands edit `config.toml` in place and apply

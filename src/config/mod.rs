@@ -231,6 +231,8 @@ pub struct AiConfig {
     /// Named API providers; `active_provider` selects the one whose values are
     /// copied over the fields above at load time.
     pub providers: std::collections::BTreeMap<String, ProviderConfig>,
+    /// Provider names to try in order after an exhausted request fails.
+    pub fallback_providers: Vec<String>,
     /// Name in `providers` to activate; empty keeps the top-level settings.
     pub active_provider: String,
 }
@@ -300,6 +302,7 @@ impl Default for AiConfig {
             subagent_max_rounds: 6,
             subagent_max_tokens: 0,
             providers: BTreeMap::new(),
+            fallback_providers: Vec::new(),
             active_provider: String::new(),
         }
     }
@@ -978,6 +981,25 @@ pub fn load_from(path: &Path) -> (AppConfig, Vec<String>) {
     config.ai.subagent_max_tokens = config.ai.subagent_max_tokens.min(1_000_000_000);
     config.ai.semantic_top_k = config.ai.semantic_top_k.clamp(1, 50);
     config.ai.semantic_max_chars = config.ai.semantic_max_chars.clamp(500, 100_000);
+    let mut seen = std::collections::BTreeSet::new();
+    config.ai.fallback_providers = config
+        .ai
+        .fallback_providers
+        .iter()
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty() && seen.insert(name.clone()))
+        .collect();
+    for name in &config.ai.fallback_providers {
+        if !config.ai.providers.contains_key(name) {
+            warnings.push(format!(
+                "ai.fallback_providers [{name}] is not defined under [ai.providers]; ignored"
+            ));
+        }
+    }
+    config
+        .ai
+        .fallback_providers
+        .retain(|name| config.ai.providers.contains_key(name));
     let active = config.ai.active_provider.trim().to_string();
     if !active.is_empty() && !config.ai.activate(&active) {
         warnings.push(format!(
@@ -1028,6 +1050,7 @@ const GIT_KEYS: &[&str] = &["binary"];
 const AI_KEYS: &[&str] = &[
     "providers",
     "active_provider",
+    "fallback_providers",
     "verify_after_edit",
     "verify_after_edit_command",
     "semantic_memory",
@@ -1846,6 +1869,26 @@ mod strict_tests {
                 .is_some_and(|name| name.to_string_lossy().len() > 16)
         );
         std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn fallback_providers_are_trimmed_deduplicated_and_known() {
+        let dir = config_dir("fallback");
+        let path = dir.join("config.toml");
+        std::fs::write(
+            &path,
+            "[ai]\nactive_provider = \"a\"\nfallback_providers = [\"b\", \"b\", \"missing\", \" \"]\n\n[ai.providers.a]\nbase_url = \"http://a/v1\"\nmodel = \"a\"\n\n[ai.providers.b]\nbase_url = \"http://b/v1\"\nmodel = \"b\"\n",
+        )
+        .expect("write");
+        let (config, warnings) = load_from(&path);
+        assert_eq!(config.ai.fallback_providers, vec!["b".to_string()]);
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.contains("missing") && warning.contains("fallback")),
+            "{warnings:?}"
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

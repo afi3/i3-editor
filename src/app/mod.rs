@@ -59,6 +59,7 @@ impl App {
             ai_compact_dropped: None,
             ai_compacted: false,
             ai_compact_manual: false,
+            ai_fallback_next: None,
             ai_session: None,
             ai_session_appended: 0,
             approval_grants: std::collections::BTreeSet::new(),
@@ -216,6 +217,8 @@ pub struct App {
     pub(crate) ai_compacted: bool,
     /// Manual compaction summarizes and stops instead of continuing a turn.
     pub(crate) ai_compact_manual: bool,
+    /// Next entry in `fallback_providers` to try for this user turn.
+    pub(crate) ai_fallback_next: Option<usize>,
     /// Append-only session log; `None` until a message must be persisted.
     pub(crate) ai_session: Option<crate::ai::session::Session>,
     /// Number of conversation messages already present in the session log.
@@ -419,6 +422,7 @@ impl App {
             ai_compact_dropped: None,
             ai_compacted: false,
             ai_compact_manual: false,
+            ai_fallback_next: None,
             ai_session: None,
             ai_session_appended: 0,
             approval_grants: std::collections::BTreeSet::new(),
