@@ -162,6 +162,7 @@ pub(crate) enum LspToolKind {
     Implementation,
     Symbols,
     WorkspaceSymbols,
+    CodeActions,
 }
 
 pub(crate) struct LspToolWait {

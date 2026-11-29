@@ -3586,6 +3586,7 @@ impl App {
             || call.tool == "lsp_declaration"
             || call.tool == "lsp_type_definition"
             || call.tool == "lsp_implementation"
+            || call.tool == "lsp_code_actions"
         {
             self.start_native_lsp(&call);
             return;
@@ -3979,6 +3980,7 @@ impl App {
             "lsp_declaration" => super::LspToolKind::Declaration,
             "lsp_type_definition" => super::LspToolKind::TypeDefinition,
             "lsp_implementation" => super::LspToolKind::Implementation,
+            "lsp_code_actions" => super::LspToolKind::CodeActions,
             _ => super::LspToolKind::References,
         };
         self.state.ai.waiting = Some(AiWaiting {
@@ -4076,6 +4078,7 @@ impl App {
             super::LspToolKind::WorkspaceSymbols => {
                 Err("workspace symbols use the dedicated tool".to_string())
             }
+            super::LspToolKind::CodeActions => manager.code_actions(document, cursor),
         };
         if let Err(error) = sent {
             self.native_lsp = None;
@@ -4095,6 +4098,7 @@ impl App {
                 super::LspToolKind::Implementation => "implementation",
                 super::LspToolKind::Symbols => "symbols",
                 super::LspToolKind::WorkspaceSymbols => "workspace-symbols",
+                super::LspToolKind::CodeActions => "code-actions",
             },
             raw_path,
             line,

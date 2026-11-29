@@ -59,6 +59,12 @@ pub struct SymbolNode {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CodeActionInfo {
+    pub title: String,
+    pub kind: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompletionItem {
     pub label: String,
     /// Text inserted on Enter; `textEdit.newText`, `insertText`, or the label.
@@ -139,6 +145,11 @@ pub enum Event {
     WorkspaceSymbols {
         symbols: Vec<SymbolNode>,
     },
+    CodeActions {
+        document: crate::state::DocumentId,
+        revision: u64,
+        actions: Vec<CodeActionInfo>,
+    },
     Warning(String),
 }
 
@@ -154,6 +165,7 @@ enum ReplyKind {
     Implementation,
     Symbols,
     WorkspaceSymbols,
+    CodeActions,
 }
 
 fn timeout_for(kind: ReplyKind) -> Duration {
@@ -707,6 +719,16 @@ impl LspManager {
                             symbols: parse_symbols(message.get("result")),
                         });
                     }
+                    ReplyKind::CodeActions => {
+                        let Some(target) = pending.target else {
+                            continue;
+                        };
+                        events.push(Event::CodeActions {
+                            document: target.document,
+                            revision: target.revision,
+                            actions: parse_code_actions(message.get("result")),
+                        });
+                    }
                 }
             }
             dead |= server.dead;
@@ -829,6 +851,30 @@ impl LspManager {
 
     pub fn symbols(&mut self, document: &Document) -> Result<(), String> {
         self.document_request(document, "textDocument/documentSymbol", ReplyKind::Symbols)
+    }
+
+    pub fn code_actions(&mut self, document: &Document, cursor: usize) -> Result<(), String> {
+        let Some(path) = document.path.as_deref() else {
+            return Err("language server: document has no path".to_string());
+        };
+        let Some(key) = self.config_key(path) else {
+            return Err(format!(
+                "no language server configured for {}",
+                path.display()
+            ));
+        };
+        let path = canonical(path);
+        let mut params = position_params(document, &path, cursor);
+        let position = params.get("position").cloned().unwrap_or(Value::Null);
+        params["range"] = json!({"start": position, "end": position});
+        params["context"] = json!({"diagnostics": []});
+        self.send_request(
+            document,
+            key,
+            params,
+            "textDocument/codeAction",
+            ReplyKind::CodeActions,
+        )
     }
 
     pub fn workspace_symbols(&mut self, document: &Document, query: &str) -> Result<(), String> {
@@ -1238,6 +1284,26 @@ fn parse_definition(result: Option<&Value>) -> Option<Location> {
         Some(items) => items.first().and_then(parse_location),
         None => parse_location(result),
     }
+}
+
+fn parse_code_actions(result: Option<&Value>) -> Vec<CodeActionInfo> {
+    let Some(items) = result.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| {
+            Some(CodeActionInfo {
+                title: item.get("title").and_then(Value::as_str)?.to_string(),
+                kind: item
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or("action")
+                    .to_string(),
+            })
+        })
+        .take(100)
+        .collect()
 }
 
 fn parse_symbols(result: Option<&Value>) -> Vec<SymbolNode> {

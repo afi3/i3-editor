@@ -846,7 +846,8 @@ The harness also exposes built-in tools, independent of MCP:
   name, kind, and 1-based line/column. `native/lsp_workspace_symbols
   {"query": "..."}` searches the whole project through the active document's
   language server and returns the same outline format.
-  Hover returns text (or `no hover information`); definition-like tools return
+  `native/lsp_code_actions` lists available quick fixes and refactors as
+  `title [kind]`; it does not apply them. Hover returns text (or `no hover information`); definition-like tools return
   `path:line:column`; references and implementation return up to 100 locations
   with `includeDeclaration = true` for references. All are read-only and time
   out after five seconds if the server does not reply.

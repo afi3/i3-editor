@@ -140,6 +140,13 @@ impl App {
                 Event::WorkspaceSymbols { symbols } => {
                     self.finish_native_lsp_workspace_symbols(&symbols);
                 }
+                Event::CodeActions {
+                    document,
+                    revision,
+                    actions,
+                } => {
+                    self.finish_native_lsp_code_actions(document, revision, &actions);
+                }
                 Event::Warning(message) => self.notify(message),
             }
         }
@@ -246,6 +253,33 @@ impl App {
                 "no type definition found".to_string()
             }
             None => "no definition found".to_string(),
+        };
+        self.finish_native_lsp(output, false);
+    }
+
+    fn finish_native_lsp_code_actions(
+        &mut self,
+        document: DocumentId,
+        revision: u64,
+        actions: &[crate::lsp::CodeActionInfo],
+    ) {
+        let Some(wait) = self.native_lsp.as_ref() else {
+            return;
+        };
+        if wait.kind != super::LspToolKind::CodeActions
+            || wait.document != document
+            || wait.revision != revision
+        {
+            return;
+        }
+        let output = if actions.is_empty() {
+            "no code actions found".to_string()
+        } else {
+            actions
+                .iter()
+                .map(|action| format!("{} [{}]", action.title, action.kind))
+                .collect::<Vec<_>>()
+                .join("\n")
         };
         self.finish_native_lsp(output, false);
     }

@@ -2825,6 +2825,10 @@ fn lsp_ai_tools_return_hover_and_definition_text() {
                         }
                     }
                 }])),
+                Some("textDocument/codeAction") => Some(json!([
+                    {"title": "Add guard", "kind": "quickfix"},
+                    {"title": "Extract function", "kind": "refactor.extract"}
+                ])),
                 Some("textDocument/references") => Some(json!([
                     {
                         "uri": uri,
