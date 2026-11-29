@@ -417,6 +417,13 @@ impl App {
                 task.cancel();
             }
         }
+        if let Some(batch) = self.objective_batch.take() {
+            for (_, task) in batch.tasks {
+                task.cancel();
+            }
+            self.objectives.reset_running();
+            self.save_objectives();
+        }
         self.native_check_output = None;
         self.native_diagnostics = None;
         self.native_lsp = None;
@@ -1181,6 +1188,7 @@ impl App {
         self.native_git_commit = None;
         self.native_subagent = None;
         self.native_tasks = None;
+        self.objective_batch = None;
         self.native_diagnostics = None;
         self.native_lsp = None;
         self.native_mcp = None;
@@ -1626,6 +1634,111 @@ impl App {
         self.objectives.queue_active = true;
         self.save_objectives();
         self.run_next_objective();
+    }
+
+    pub(crate) fn run_parallel_objectives(&mut self) {
+        if self.objective_batch.is_some() || self.background_agent || self.ai_turn_active() {
+            self.notify("finish or cancel the active AI work first");
+            return;
+        }
+        let ready = self.objectives.ready(4);
+        if ready.is_empty() {
+            self.notify("no ready objectives");
+            return;
+        }
+        for objective in &ready {
+            self.objectives.set_status(objective.id, "running");
+        }
+        self.save_objectives();
+        let root = self.state.explorer.root.clone();
+        let context = self.ai_workspace_context();
+        let config = self.state.config.ai.subagent_config();
+        let git = self.state.config.git.binary.clone();
+        let tasks = ready
+            .iter()
+            .map(|objective| {
+                (
+                    objective.id,
+                    crate::ai::subagent::SubagentTask::spawn(
+                        root.clone(),
+                        config.clone(),
+                        context.clone(),
+                        objective.text.clone(),
+                        git.clone(),
+                        false,
+                    ),
+                )
+            })
+            .collect::<Vec<_>>();
+        let count = tasks.len();
+        self.objective_batch = Some(super::ObjectiveBatch {
+            tasks,
+            reports: (0..count).map(|_| None).collect(),
+        });
+        self.state.ai.entries.push(format!(
+            "[objectives] running {count} parallel subagents..."
+        ));
+        self.dirty = true;
+    }
+
+    pub(crate) fn pump_objective_batch(&mut self) {
+        let mut progress = Vec::new();
+        let done;
+        {
+            let Some(batch) = self.objective_batch.as_mut() else {
+                return;
+            };
+            for (index, (id, task)) in batch.tasks.iter().enumerate() {
+                while let Some(event) = task.try_recv() {
+                    match event {
+                        crate::ai::subagent::SubagentEvent::Round { round, rounds } => {
+                            progress.push(format!("[objectives {id}] round {round}/{rounds}"));
+                        }
+                        crate::ai::subagent::SubagentEvent::Tool { round, name } => {
+                            progress.push(format!("[objectives {id}] round {round}: {name}"));
+                        }
+                        crate::ai::subagent::SubagentEvent::Done(result) => {
+                            batch.reports[index] = Some((*id, result));
+                            progress.push(format!("[objectives {id}] done"));
+                        }
+                    }
+                }
+            }
+            done = batch.reports.iter().all(Option::is_some);
+        }
+        for line in progress {
+            self.state.ai.entries.push(line);
+        }
+        if !done {
+            self.dirty = true;
+            return;
+        }
+        let Some(batch) = self.objective_batch.take() else {
+            return;
+        };
+        let reports = batch
+            .reports
+            .into_iter()
+            .map(|report| report.expect("all objective reports are present"))
+            .collect::<Vec<_>>();
+        for (id, report) in &reports {
+            self.objectives
+                .set_status(*id, if report.success { "done" } else { "blocked" });
+        }
+        self.save_objectives();
+        let text = format_objective_reports(&reports);
+        self.state.ai.conversation.push(json!({
+            "role": "user",
+            "content": text
+        }));
+        self.state.ai.last_prompt_tokens = 0;
+        self.state.ai.entries.push(format!(
+            "[objectives] {} report(s) added to context",
+            reports.len()
+        ));
+        self.save_ai_history();
+        self.notify("parallel objectives finished");
+        self.dirty = true;
     }
 
     fn run_next_objective(&mut self) {
@@ -5275,6 +5388,22 @@ pub(crate) fn idle_compact_due(messages: &[Value], config: &crate::config::AiCon
         >= config
             .max_context_tokens
             .saturating_mul(IDLE_COMPACT_PERCENT)
+}
+
+pub(crate) fn format_objective_reports(
+    reports: &[(u64, crate::ai::subagent::SubagentResult)],
+) -> String {
+    let mut text = String::from("<objective_reports>\n");
+    for (index, (id, report)) in reports.iter().enumerate() {
+        text.push_str(&format!(
+            "\n## Objective {} (id {id})\nstatus: {}\n{}\n",
+            index + 1,
+            if report.success { "done" } else { "blocked" },
+            report.output.trim()
+        ));
+    }
+    text.push_str("</objective_reports>");
+    text
 }
 
 pub(crate) fn batch_prompts(arguments: &Value) -> Result<Vec<String>, String> {

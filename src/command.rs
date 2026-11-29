@@ -97,6 +97,7 @@ pub enum Command {
     AiObjectiveAdd,
     AiObjectives,
     AiQueueObjectives,
+    AiParallelObjectives,
     AiObjectiveLink,
     AiIndexProject,
     AiContextFiles,
@@ -348,6 +349,10 @@ impl Command {
             Command::AiQueueObjectives => {
                 ("ai_queue_objectives", "Run pending objectives in sequence")
             }
+            Command::AiParallelObjectives => (
+                "ai_parallel_objectives",
+                "Run ready objectives with parallel read-only subagents",
+            ),
             Command::AiObjectiveLink => ("ai_objective_link", "Link objective dependencies"),
             Command::AiIndexProject => ("ai_index_project", "Build the workspace metadata index"),
             Command::AiContextFiles => {
@@ -442,6 +447,7 @@ impl Command {
             | Command::AiObjectiveAdd
             | Command::AiObjectives
             | Command::AiQueueObjectives
+            | Command::AiParallelObjectives
             | Command::AiObjectiveLink
             | Command::AiIndexProject
             | Command::AiContextFiles
@@ -725,6 +731,7 @@ impl Command {
             Command::AiObjectiveAdd,
             Command::AiObjectives,
             Command::AiQueueObjectives,
+            Command::AiParallelObjectives,
             Command::AiObjectiveLink,
             Command::AiIndexProject,
             Command::AiContextFiles,
@@ -924,6 +931,7 @@ mod tests {
             Command::AiObjectiveAdd,
             Command::AiObjectives,
             Command::AiQueueObjectives,
+            Command::AiParallelObjectives,
             Command::AiObjectiveLink,
             Command::AiIndexProject,
             Command::AiContextFiles,

@@ -94,6 +94,7 @@ impl App {
             native_lsp: None,
             native_mcp: None,
             native_tasks: None,
+            objective_batch: None,
             native_undo: Vec::new(),
             mcp_trusted: std::collections::HashSet::new(),
             mcp_recent: std::collections::BTreeMap::new(),
@@ -195,6 +196,11 @@ pub(crate) struct McpToolWait {
 pub(crate) struct NativeTaskBatch {
     pub tasks: Vec<crate::ai::subagent::SubagentTask>,
     pub reports: Vec<Option<crate::ai::subagent::SubagentResult>>,
+}
+
+pub(crate) struct ObjectiveBatch {
+    pub tasks: Vec<(u64, crate::ai::subagent::SubagentTask)>,
+    pub reports: Vec<Option<(u64, crate::ai::subagent::SubagentResult)>>,
 }
 
 /// Cached quick-open paths, maintained from watcher events.
@@ -307,6 +313,8 @@ pub struct App {
     pub(crate) native_mcp: Option<McpToolWait>,
     /// Parallel read-only subagents started by native/tasks.
     pub(crate) native_tasks: Option<NativeTaskBatch>,
+    /// Parallel read-only subagents executing independent objectives.
+    pub(crate) objective_batch: Option<ObjectiveBatch>,
     pub(crate) native_undo: Vec<crate::native::UndoState>,
     /// Trusted MCP server config hashes for this session.
     pub(crate) mcp_trusted: std::collections::HashSet<String>,
@@ -493,6 +501,7 @@ impl App {
             native_lsp: None,
             native_mcp: None,
             native_tasks: None,
+            objective_batch: None,
             native_undo: Vec::new(),
             mcp_trusted,
             mcp_recent,
@@ -650,6 +659,7 @@ impl App {
             self.pump_native_git_commit();
             self.pump_native_subagent();
             self.pump_native_tasks();
+            self.pump_objective_batch();
             self.pump_sampling();
             self.pump_lsp_install();
             self.refresh_git_if_due();

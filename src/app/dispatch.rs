@@ -83,6 +83,7 @@ impl App {
             | Command::AiObjectiveAdd
             | Command::AiObjectives
             | Command::AiQueueObjectives
+            | Command::AiParallelObjectives
             | Command::AiObjectiveLink
             | Command::AiIndexProject
             | Command::AiContextFiles
@@ -152,6 +153,7 @@ impl App {
             Command::AiObjectiveAdd => self.open_ai_objective_add(),
             Command::AiObjectives => self.open_ai_objectives(),
             Command::AiQueueObjectives => self.start_objective_queue(),
+            Command::AiParallelObjectives => self.run_parallel_objectives(),
             Command::AiObjectiveLink => self.open_ai_objective_link(),
             Command::AiIndexProject => self.index_ai_context(),
             Command::AiContextFiles => self.open_ai_context_files(),

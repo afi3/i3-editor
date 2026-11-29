@@ -934,6 +934,9 @@ unavailable server or timeout does not block the turn.
   `running` are reset to `pending`.
   `ai_objective_link` stores dependencies using
   `objective-id: dependency-id,dependency-id` and rejects cycles.
+  `ai_parallel_objectives` starts up to four dependency-ready pending objectives
+  as read-only subagents in parallel, marks each done or blocked, and appends
+  their reports to the context as one `<objective_reports>` user message.
 - `ai_index_project` builds a path+size-only workspace index. `ai_context_files`
   lets you explicitly choose an indexed file and attach its contents to the
   next prompt; the index itself never stores file contents.

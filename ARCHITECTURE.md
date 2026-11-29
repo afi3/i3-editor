@@ -557,7 +557,9 @@ aggregates their reports under one waiting call; `allow_write` adds `write_file`
 but the task call remains destructive-tier and the writes are not in the
 editor's undo history. It emits round/tool progress through an mpsc channel, and
 the parent receives one text result through the same `waiting` call id path as
-verify/check.
+verify/check. `ai_parallel_objectives` uses the same workers for up to four
+dependency-ready objectives, records each status, and appends one
+`<objective_reports>` user context message when the batch finishes.
 With `persist_history`, the conversation is an append-only
 `<config>/i3-editor/ai/<name>-<hash>/session.jsonl`, scoped by the canonical
 workspace root; `history.json` sits beside it and the old global files migrate

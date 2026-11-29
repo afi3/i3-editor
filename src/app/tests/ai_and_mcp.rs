@@ -3039,6 +3039,37 @@ fn session_info_overlay_reports_storage_state() {
 }
 
 #[test]
+fn objective_reports_are_formatted_and_empty_runs_do_not_start() {
+    let reports = crate::app::ai_ops::format_objective_reports(&[
+        (
+            7,
+            crate::ai::subagent::SubagentResult {
+                success: true,
+                output: "first report".to_string(),
+            },
+        ),
+        (
+            9,
+            crate::ai::subagent::SubagentResult {
+                success: false,
+                output: "second report".to_string(),
+            },
+        ),
+    ]);
+    assert!(reports.contains("Objective 1 (id 7)"), "{reports}");
+    assert!(reports.contains("status: done"), "{reports}");
+    assert!(reports.contains("Objective 2 (id 9)"), "{reports}");
+    assert!(reports.contains("status: blocked"), "{reports}");
+
+    let (mut app, dir) = fixture("x\n");
+    app.dispatch(Command::AiParallelObjectives)
+        .expect("parallel objectives");
+    assert!(app.objective_batch.is_none());
+    assert!(app.state.ui.message.contains("no ready objectives"));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn parallel_tasks_validate_prompts_and_aggregate_reports() {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;

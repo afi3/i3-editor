@@ -80,6 +80,22 @@ impl Store {
         self.objectives.iter().find(|objective| objective.id == id)
     }
 
+    /// Pending objectives whose dependencies are all done, in insertion order.
+    pub fn ready(&self, limit: usize) -> Vec<Objective> {
+        self.objectives
+            .iter()
+            .filter(|objective| {
+                objective.status == "pending"
+                    && objective.depends_on.iter().all(|dep| {
+                        self.get(*dep)
+                            .is_some_and(|dependency| dependency.status == "done")
+                    })
+            })
+            .take(limit)
+            .cloned()
+            .collect()
+    }
+
     pub fn has_cycle(&self, id: u64, dependencies: &[u64]) -> bool {
         let mut stack = dependencies.to_vec();
         let mut seen = std::collections::HashSet::new();
@@ -117,6 +133,25 @@ fn decode(bytes: &[u8]) -> Option<Store> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ready_selects_only_unblocked_pending_objectives() {
+        let mut store = Store::default();
+        let first = store.add("first".to_string());
+        let second = store.add("second".to_string());
+        let blocked = store.add("blocked".to_string());
+        store.set_status(second, "done");
+        if let Some(objective) = store
+            .objectives
+            .iter_mut()
+            .find(|objective| objective.id == blocked)
+        {
+            objective.depends_on = vec![first];
+        }
+        let ready = store.ready(4);
+        assert_eq!(ready.len(), 1);
+        assert_eq!(ready[0].id, first);
+    }
 
     #[test]
     fn objectives_round_trip_and_default_to_pending() {
