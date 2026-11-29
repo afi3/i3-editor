@@ -88,6 +88,7 @@ impl App {
             | Command::AiBranches
             | Command::AiCheckpoint
             | Command::AiRewind
+            | Command::AiForgetApprovals
             | Command::AiRules
             | Command::AiTrace
             | Command::AiAddProvider
@@ -139,6 +140,7 @@ impl App {
             Command::AiBranches => self.open_ai_branches(),
             Command::AiCheckpoint => self.set_ai_checkpoint(),
             Command::AiRewind => self.open_ai_rewind(),
+            Command::AiForgetApprovals => self.forget_ai_approvals(),
             Command::AiRules => self.open_ai_rules(),
             Command::AiAddProvider => self.open_ai_provider_add(),
             Command::AiSetModel => self.open_ai_model_prompt(),

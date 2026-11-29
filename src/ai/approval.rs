@@ -58,6 +58,12 @@ pub enum Decision {
     Prompt,
 }
 
+/// Key for a session or persistent grant. The empty target covers a tool call
+/// without a file/cwd argument; a concrete target covers only that exact path.
+pub fn grant_key(server: &str, tool: &str, target: Option<&str>) -> String {
+    format!("{server}\u{1f}{tool}\u{1f}{}", target.unwrap_or_default())
+}
+
 /// A restricted target always prompts; a session grant then skips prompts the
 /// active mode would raise. A mode can only widen automation, never bypass a
 /// restricted folder.
@@ -95,6 +101,22 @@ mod tests {
         assert!(Mode::Yolo.auto_approves(Tier::Exec));
         assert_eq!(Mode::parse("WRITE "), Some(Mode::Write));
         assert_eq!(Mode::parse("ask"), None);
+    }
+
+    #[test]
+    fn grant_keys_distinguish_tool_and_target() {
+        assert_ne!(
+            grant_key("native", "edit_file", Some("/a.rs")),
+            grant_key("native", "edit_file", Some("/b.rs"))
+        );
+        assert_ne!(
+            grant_key("native", "edit_file", None),
+            grant_key("native", "write_file", None)
+        );
+        assert_eq!(
+            grant_key("native", "read_file", None),
+            "native\u{1f}read_file\u{1f}"
+        );
     }
 
     #[test]

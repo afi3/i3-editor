@@ -102,6 +102,7 @@ pub enum Command {
     AiBranches,
     AiCheckpoint,
     AiRewind,
+    AiForgetApprovals,
     AiRules,
     AiTrace,
     AiAddProvider,
@@ -334,6 +335,9 @@ impl Command {
             Command::AiBranches => ("ai_branches", "Fork the AI conversation from an entry"),
             Command::AiCheckpoint => ("ai_checkpoint", "Mark a conversation checkpoint"),
             Command::AiRewind => ("ai_rewind", "Rewind to the checkpoint with a report"),
+            Command::AiForgetApprovals => {
+                ("ai_forget_approvals", "Forget remembered AI tool approvals")
+            }
             Command::AiRules => ("ai_rules", "Show the workspace AI rules file"),
             Command::AiTrace => ("ai_trace", "Show recent model request traces"),
             Command::AiAddProvider => (
@@ -389,6 +393,7 @@ impl Command {
             | Command::AiBranches
             | Command::AiCheckpoint
             | Command::AiRewind
+            | Command::AiForgetApprovals
             | Command::AiRules
             | Command::AiTrace
             | Command::AiAddProvider
@@ -654,6 +659,7 @@ impl Command {
             Command::AiBranches,
             Command::AiCheckpoint,
             Command::AiRewind,
+            Command::AiForgetApprovals,
             Command::AiRules,
             Command::AiTrace,
             Command::AiAddProvider,
@@ -835,6 +841,7 @@ mod tests {
             Command::AiBranches,
             Command::AiCheckpoint,
             Command::AiRewind,
+            Command::AiForgetApprovals,
             Command::AiRules,
             Command::AiTrace,
             Command::AiAddProvider,

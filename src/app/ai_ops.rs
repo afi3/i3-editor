@@ -186,6 +186,14 @@ impl App {
     fn handle_ai_confirmation(&mut self, combo: KeyCombo) {
         match combo.code {
             KeyCode::Char('y') | KeyCode::Enter => self.allow_ai_tool(),
+            KeyCode::Char('A') => self.allow_ai_tool_persistent(),
+            KeyCode::Char('a')
+                if combo
+                    .mods
+                    .contains(ratatui::crossterm::event::KeyModifiers::SHIFT) =>
+            {
+                self.allow_ai_tool_persistent()
+            }
             KeyCode::Char('a') => self.allow_ai_tool_for_session(),
             KeyCode::Char('n') | KeyCode::Esc => self.deny_ai_tool(),
             _ => {}
@@ -1999,7 +2007,7 @@ impl App {
         }
         let tier = crate::ai::approval::Tier::from_capability(&call.capability);
         let mut line = format!(
-            "Allow {}/{} [{}]? [y] yes  [n] no  [a] this session",
+            "Allow {}/{} [{}]? [y] yes  [n] no  [a] session  [A] always",
             call.server,
             call.tool,
             tier.label()
@@ -2016,11 +2024,10 @@ impl App {
         let config = &self.state.config.ai;
         let mode = crate::ai::approval::Mode::parse(&config.approval_mode)
             .unwrap_or(crate::ai::approval::Mode::AlwaysAsk);
-        let granted = self
-            .state
-            .ai
-            .session_grants
-            .contains(&format!("{}/{}", call.server, call.tool));
+        let target = self.ai_call_target(&call.arguments);
+        let key = crate::ai::approval::grant_key(&call.server, &call.tool, target.as_deref());
+        let granted =
+            self.state.ai.session_grants.contains(&key) || self.approval_grants.contains(&key);
         let restricted = self.ai_restricted_target(&call.arguments).is_some();
         crate::ai::approval::decide(
             mode,
@@ -2030,7 +2037,7 @@ impl App {
         )
     }
 
-    pub(crate) fn ai_restricted_target(&self, arguments: &Value) -> Option<String> {
+    pub(crate) fn ai_call_target(&self, arguments: &Value) -> Option<String> {
         let raw = arguments
             .get("path")
             .and_then(Value::as_str)
@@ -2041,7 +2048,12 @@ impl App {
         } else {
             root.join(raw)
         };
-        let candidate = canonicalish(&candidate);
+        Some(canonicalish(&candidate).display().to_string())
+    }
+
+    pub(crate) fn ai_restricted_target(&self, arguments: &Value) -> Option<String> {
+        let target = std::path::PathBuf::from(self.ai_call_target(arguments)?);
+        let root = &self.state.explorer.root;
         for folder in &self.state.config.ai.restricted_folders {
             let folder = expand_home(folder);
             let folder = if folder.is_absolute() {
@@ -2050,7 +2062,7 @@ impl App {
                 root.join(folder)
             };
             let folder = canonicalish(&folder);
-            if candidate.starts_with(&folder) {
+            if target.starts_with(&folder) {
                 return Some(folder.display().to_string());
             }
         }
@@ -2066,11 +2078,48 @@ impl App {
             self.allow_ai_tool();
             return;
         }
+        let target = self.ai_call_target(&call.arguments);
         self.state
             .ai
             .session_grants
-            .insert(format!("{}/{}", call.server, call.tool));
+            .insert(crate::ai::approval::grant_key(
+                &call.server,
+                &call.tool,
+                target.as_deref(),
+            ));
         self.allow_ai_tool();
+    }
+
+    fn allow_ai_tool_persistent(&mut self) {
+        let Some(call) = self.state.ai.pending.front().cloned() else {
+            return;
+        };
+        if self.ai_restricted_target(&call.arguments).is_some() {
+            self.notify("restricted folder: approval is not remembered");
+            self.allow_ai_tool();
+            return;
+        }
+        let target = self.ai_call_target(&call.arguments);
+        let key = crate::ai::approval::grant_key(&call.server, &call.tool, target.as_deref());
+        let added = self.approval_grants.insert(key.clone());
+        if let Err(error) = crate::ai::approval_cache::save(&self.approval_grants) {
+            if added {
+                self.approval_grants.remove(&key);
+            }
+            self.notify(format!("approval not remembered: {error}"));
+        }
+        self.allow_ai_tool();
+    }
+
+    pub(crate) fn forget_ai_approvals(&mut self) {
+        match crate::ai::approval_cache::clear() {
+            Ok(()) => {
+                self.approval_grants.clear();
+                self.notify("remembered AI approvals cleared");
+            }
+            Err(error) => self.notify(format!("AI approvals not cleared: {error}")),
+        }
+        self.dirty = true;
     }
 
     fn close_pending_ai_tools(&mut self, content: &str, reason: &str) {

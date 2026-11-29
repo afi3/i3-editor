@@ -658,15 +658,19 @@ is unavailable; MCP servers are not sandboxed by this option.
   backoff; `Esc` also interrupts the backoff.
 - Configured MCP tools are sent with the request. When the model asks for one,
   the panel shows the server, tool, and JSON arguments and asks for
-  confirmation: `y`/`Enter` runs it, `a` grants that `server/tool` for the
-  session, and `n`/`Esc` denies it. Trust must already be granted in the `mcp`
-  menu; the harness cannot bypass the trust gate.
+  confirmation: `y`/`Enter` runs it, `a` grants that `server/tool` and exact
+  `path`/`cwd` target for the session, `A` remembers the same grant across
+  sessions, and `n`/`Esc` denies it. A call with no path/cwd grants the tool
+  itself. Remembered grants live in `<config>/i3-editor/approval_grants.json`
+  with `0600` permissions; `ai_forget_approvals` removes them. Trust must
+  already be granted in the `mcp` menu; the harness cannot bypass the trust
+  gate.
 - `approval_mode` decides which capability tiers may run without a prompt:
   `always-ask` (default) prompts every call, `write` auto-approves
   `read-only`/`write`, and `yolo` auto-approves everything. `restricted_folders`
   always prompts for a call whose `path`/`cwd` falls inside one, even under a
-  session grant or `yolo`; `a` then applies to that call only. Unannotated MCP
-  tools count as `exec`.
+  session or remembered grant or `yolo`; `a`/`A` then apply to that call only.
+  Unannotated MCP tools count as `exec`.
 - Every assistant tool call gets exactly one tool result, including unknown,
   denied, blocked, failed, cancelled, and budget-stopped calls. A late result
   is matched by its call id, so it cannot answer a newer call to the same tool.

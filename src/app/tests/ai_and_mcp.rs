@@ -2600,8 +2600,36 @@ fn approval_mode_grants_and_restricted_folders_resolve_in_order() {
     assert_eq!(app.ai_approval_decision(&read), Decision::Auto);
     assert_eq!(app.ai_approval_decision(&exec), Decision::Prompt);
 
-    app.state.ai.session_grants.insert("mock/read".to_string());
+    app.state
+        .ai
+        .session_grants
+        .insert(crate::ai::approval::grant_key("mock", "read", None));
     assert_eq!(app.ai_approval_decision(&read), Decision::Auto);
+
+    std::fs::write(dir.join("a.rs"), "fn a() {}\n").expect("a");
+    std::fs::write(dir.join("b.rs"), "fn b() {}\n").expect("b");
+    app.state.ai.session_grants.clear();
+    app.approval_grants.clear();
+    app.state.config.ai.approval_mode = "always-ask".to_string();
+    let a_target = app
+        .ai_call_target(&serde_json::json!({"path": "a.rs"}))
+        .expect("target");
+    app.approval_grants.insert(crate::ai::approval::grant_key(
+        "mock",
+        "read",
+        Some(&a_target),
+    ));
+    let a_call = AiToolCall {
+        capability: "read-only".to_string(),
+        arguments: serde_json::json!({"path": "a.rs"}),
+        ..read.clone()
+    };
+    let b_call = AiToolCall {
+        arguments: serde_json::json!({"path": "b.rs"}),
+        ..a_call.clone()
+    };
+    assert_eq!(app.ai_approval_decision(&a_call), Decision::Auto);
+    assert_eq!(app.ai_approval_decision(&b_call), Decision::Prompt);
 
     let restricted = dir.join("secret");
     std::fs::create_dir_all(&restricted).expect("restricted");
@@ -2612,6 +2640,12 @@ fn approval_mode_grants_and_restricted_folders_resolve_in_order() {
         arguments: serde_json::json!({"path": "secret/note.txt"}),
         ..read
     };
+    let restricted_target = app.ai_call_target(&inside.arguments).expect("target");
+    app.approval_grants.insert(crate::ai::approval::grant_key(
+        "mock",
+        "read",
+        Some(&restricted_target),
+    ));
     assert_eq!(app.ai_approval_decision(&inside), Decision::Prompt);
     std::fs::remove_dir_all(&dir).ok();
 }

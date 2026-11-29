@@ -60,6 +60,7 @@ impl App {
             ai_compacted: false,
             ai_session: None,
             ai_session_appended: 0,
+            approval_grants: std::collections::BTreeSet::new(),
             project_task: None,
             selecting: None,
             enhanced: false,
@@ -191,6 +192,8 @@ pub struct App {
     pub(crate) ai_session: Option<crate::ai::session::Session>,
     /// Number of conversation messages already present in the session log.
     pub(crate) ai_session_appended: usize,
+    /// Persistent server/tool/target grants loaded from the config directory.
+    pub(crate) approval_grants: std::collections::BTreeSet<String>,
     /// Running Find in Files scan, if any.
     pub(crate) project_task: Option<crate::project_search::Task>,
     /// Pane whose text is being selected by a mouse drag.
@@ -382,6 +385,7 @@ impl App {
             ai_compacted: false,
             ai_session: None,
             ai_session_appended: 0,
+            approval_grants: std::collections::BTreeSet::new(),
             project_task: None,
             selecting: None,
             enhanced,
@@ -429,6 +433,7 @@ impl App {
             watch_signature: None,
         };
         app.load_ai_history();
+        app.approval_grants = crate::ai::approval_cache::load();
         app.resume_objective_queue();
         if let Err(error) = app.apply_active_root() {
             app.state

@@ -38,6 +38,7 @@ fn api_format(config: &AiConfig) -> ApiFormat {
 mod stream;
 pub use stream::{StreamEvent, StreamTask, spawn_stream};
 pub mod approval;
+pub mod approval_cache;
 pub mod rules;
 pub mod session;
 pub mod skills;

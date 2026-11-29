@@ -456,10 +456,12 @@ turn.
 Tool definitions are filtered by the `[ai]` allow/deny policy, and tool
 annotations drive the read-only/write/destructive label in the confirmation.
 `ai::approval` maps capabilities to read/write/exec tiers; `[ai] approval_mode`
-decides which tiers run automatically, `a` records a session `server/tool`
-grant, and `[ai] restricted_folders` forces a prompt for calls touching those
-paths even under a grant or `yolo`. Unknown or unannotated tools default to
-exec. Every call closes with exactly one tool result, and MCP results carry the
+decides which tiers run automatically. `a` records a session grant keyed by
+`server`, `tool`, and the exact `path`/`cwd` target (empty for a tool-wide
+grant); `A` persists the same key in `<config>/i3-editor/approval_grants.json`
+with `0600` permissions, and `ai_forget_approvals` clears the file. Restricted
+folders force a prompt even under a session or remembered grant, and unknown or
+unannotated tools default to exec. Every call closes with exactly one tool result, and MCP results carry the
 AI call id so a late result cannot satisfy a newer call. Results above
 `max_tool_output_chars` are written under the config `ai_output/` directory and
 replaced with a preview plus an id; `native/read_output` reads them by id.
