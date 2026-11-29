@@ -322,6 +322,10 @@ impl App {
             self.submit_ai_branch(prompt);
             return Ok(());
         }
+        if prompt.kind == PromptKind::AiRewind {
+            self.submit_ai_rewind(prompt);
+            return Ok(());
+        }
         if prompt.kind == PromptKind::AiProviderAdd {
             return self.submit_ai_provider_add(prompt);
         }

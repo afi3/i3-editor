@@ -301,6 +301,14 @@ pub struct AiWaiting {
     pub capability: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AiCheckpoint {
+    /// Conversation length when the checkpoint was created.
+    pub conversation_len: usize,
+    /// Persisted session entry at that point, when history is enabled.
+    pub entry_id: Option<String>,
+}
+
 #[derive(Clone, Debug)]
 pub struct AiAttachment {
     pub path: String,
@@ -324,6 +332,8 @@ pub struct AiPanel {
     pub session_grants: std::collections::BTreeSet<String>,
     /// Streaming tool-call index to transcript preview line.
     pub tool_preview: std::collections::BTreeMap<usize, usize>,
+    /// Active conversation checkpoint, cleared by rewind, compaction, or clear.
+    pub checkpoint: Option<AiCheckpoint>,
     pub rounds: usize,
     pub queued_question: Option<String>,
     pub attachments: Vec<AiAttachment>,
@@ -351,6 +361,7 @@ impl Default for AiPanel {
             waiting: None,
             session_grants: std::collections::BTreeSet::new(),
             tool_preview: std::collections::BTreeMap::new(),
+            checkpoint: None,
             rounds: 0,
             queued_question: None,
             attachments: Vec::new(),

@@ -2489,6 +2489,49 @@ fn model_trace_records_latency_usage_and_lists_in_overlay() {
 }
 
 #[test]
+fn checkpoint_rewind_replaces_exploration_with_a_report() {
+    let (mut app, dir) = fixture("x\n");
+    app.state.ai.conversation = vec![
+        serde_json::json!({"role": "user", "content": "fix the parser"}),
+        serde_json::json!({"role": "assistant", "content": "I will inspect it"}),
+    ];
+    app.set_ai_checkpoint();
+    assert_eq!(
+        app.state
+            .ai
+            .checkpoint
+            .as_ref()
+            .map(|checkpoint| checkpoint.conversation_len),
+        Some(2)
+    );
+    app.state.ai.conversation.push(serde_json::json!({
+        "role": "user",
+        "content": "exploration"
+    }));
+    app.state.ai.conversation.push(serde_json::json!({
+        "role": "assistant",
+        "content": "noise"
+    }));
+    app.apply_ai_rewind("Found the parser bug in `parse()`.");
+    assert!(app.state.ai.checkpoint.is_none());
+    assert_eq!(app.state.ai.conversation.len(), 3);
+    assert_eq!(app.state.ai.conversation[0]["content"], "fix the parser");
+    let report = app.state.ai.conversation[2]["content"]
+        .as_str()
+        .expect("report");
+    assert!(report.contains("<checkpoint_report>"), "{report}");
+    assert!(report.contains("Found the parser bug"), "{report}");
+    assert!(
+        !app.state
+            .ai
+            .conversation
+            .iter()
+            .any(|message| message["content"] == "exploration")
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn the_task_tool_is_offered_to_the_parent_with_an_exec_tier() {
     let (mut app, dir) = fixture("x\n");
     let tools = app.ai_tool_definitions();

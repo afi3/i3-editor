@@ -100,6 +100,8 @@ pub enum Command {
     AiIndexProject,
     AiContextFiles,
     AiBranches,
+    AiCheckpoint,
+    AiRewind,
     AiRules,
     AiTrace,
     AiAddProvider,
@@ -330,6 +332,8 @@ impl Command {
                 ("ai_context_files", "Choose an indexed file for AI context")
             }
             Command::AiBranches => ("ai_branches", "Fork the AI conversation from an entry"),
+            Command::AiCheckpoint => ("ai_checkpoint", "Mark a conversation checkpoint"),
+            Command::AiRewind => ("ai_rewind", "Rewind to the checkpoint with a report"),
             Command::AiRules => ("ai_rules", "Show the workspace AI rules file"),
             Command::AiTrace => ("ai_trace", "Show recent model request traces"),
             Command::AiAddProvider => (
@@ -383,6 +387,8 @@ impl Command {
             | Command::AiIndexProject
             | Command::AiContextFiles
             | Command::AiBranches
+            | Command::AiCheckpoint
+            | Command::AiRewind
             | Command::AiRules
             | Command::AiTrace
             | Command::AiAddProvider
@@ -646,6 +652,8 @@ impl Command {
             Command::AiIndexProject,
             Command::AiContextFiles,
             Command::AiBranches,
+            Command::AiCheckpoint,
+            Command::AiRewind,
             Command::AiRules,
             Command::AiTrace,
             Command::AiAddProvider,
@@ -825,6 +833,8 @@ mod tests {
             Command::AiIndexProject,
             Command::AiContextFiles,
             Command::AiBranches,
+            Command::AiCheckpoint,
+            Command::AiRewind,
             Command::AiRules,
             Command::AiTrace,
             Command::AiAddProvider,

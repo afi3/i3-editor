@@ -268,6 +268,10 @@ fn preview(message: &Value) -> String {
 }
 
 impl Session {
+    pub fn last_id(&self) -> Option<&str> {
+        self.last_id.as_deref()
+    }
+
     pub fn append_message(&mut self, message: &Value) -> Result<(), String> {
         self.append("message", json!({"message": message}))
     }

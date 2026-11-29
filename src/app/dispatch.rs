@@ -86,6 +86,8 @@ impl App {
             | Command::AiIndexProject
             | Command::AiContextFiles
             | Command::AiBranches
+            | Command::AiCheckpoint
+            | Command::AiRewind
             | Command::AiRules
             | Command::AiTrace
             | Command::AiAddProvider
@@ -135,6 +137,8 @@ impl App {
             Command::AiIndexProject => self.index_ai_context(),
             Command::AiContextFiles => self.open_ai_context_files(),
             Command::AiBranches => self.open_ai_branches(),
+            Command::AiCheckpoint => self.set_ai_checkpoint(),
+            Command::AiRewind => self.open_ai_rewind(),
             Command::AiRules => self.open_ai_rules(),
             Command::AiAddProvider => self.open_ai_provider_add(),
             Command::AiSetModel => self.open_ai_model_prompt(),

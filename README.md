@@ -836,6 +836,13 @@ unavailable server or timeout does not block the turn.
   conversation up to it; the next message appends after it, so the old
   continuation stays in the file but is no longer active. Dangling tool calls
   on the selected path are closed before the first request.
+- `ai_checkpoint` marks the current conversation length and, when history is
+  enabled, the current session entry. `ai_rewind` asks for a short report,
+  restores the conversation to that point, and appends one user
+  `<checkpoint_report>` message containing the report plus an instruction to
+  continue without repeating the discarded exploration. Compaction, clearing,
+  and branch forking clear the checkpoint. Without persisted history, rewind
+  truncates the in-memory conversation at the recorded length.
 
 ### Git
 

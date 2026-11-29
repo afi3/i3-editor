@@ -82,6 +82,7 @@ impl App {
         self.clear_ai_tool_previews();
         self.state.ai.conversation.clear();
         self.state.ai.session_grants.clear();
+        self.state.ai.checkpoint = None;
         self.state.ai.input.clear();
         self.state.ai.cursor = 0;
         self.state.ai.scroll = 0;
@@ -503,6 +504,7 @@ impl App {
                 self.state.ai.conversation = messages;
                 self.state.ai.pending.clear();
                 self.state.ai.waiting = None;
+                self.state.ai.checkpoint = None;
                 self.state.ai.rounds = 0;
                 self.ai_compacted = false;
                 self.ai_compact_dropped = None;
@@ -518,6 +520,127 @@ impl App {
             }
             Err(error) => self.notify(format!("AI branch not changed: {error}")),
         }
+    }
+
+    pub(crate) fn set_ai_checkpoint(&mut self) {
+        if self.state.ai.checkpoint.is_some() {
+            self.notify("a checkpoint is already active; rewind or clear it first");
+            return;
+        }
+        if self.ai_task.is_some()
+            || self.ai_stream.is_some()
+            || self.state.ai.busy
+            || self.state.ai.waiting.is_some()
+            || !self.state.ai.pending.is_empty()
+        {
+            self.notify("finish or cancel the active AI turn first");
+            return;
+        }
+        let conversation_len = self.state.ai.conversation.len();
+        if self.state.config.ai.persist_history {
+            self.sync_ai_session();
+        }
+        let entry_id = self
+            .ai_session
+            .as_ref()
+            .and_then(|session| session.last_id().map(str::to_string));
+        self.state.ai.checkpoint = Some(crate::state::AiCheckpoint {
+            conversation_len,
+            entry_id,
+        });
+        self.state
+            .ai
+            .entries
+            .push(format!("[checkpoint] {conversation_len} message(s)"));
+        self.notify("AI checkpoint set");
+        self.dirty = true;
+    }
+
+    pub(crate) fn open_ai_rewind(&mut self) {
+        if self.state.ai.checkpoint.is_none() {
+            self.notify("no active AI checkpoint");
+            return;
+        }
+        if self.ai_task.is_some()
+            || self.ai_stream.is_some()
+            || self.state.ai.busy
+            || self.state.ai.waiting.is_some()
+            || !self.state.ai.pending.is_empty()
+        {
+            self.notify("finish or cancel the active AI turn first");
+            return;
+        }
+        self.state.mode = InputMode::Prompt(PromptState::new(PromptKind::AiRewind));
+        self.dirty = true;
+    }
+
+    pub(crate) fn submit_ai_rewind(&mut self, prompt: PromptState) {
+        let report = prompt.fields.first().cloned().unwrap_or_default();
+        self.apply_ai_rewind(&report);
+    }
+
+    pub(crate) fn apply_ai_rewind(&mut self, report: &str) {
+        let Some(checkpoint) = self.state.ai.checkpoint.take() else {
+            self.notify("no active AI checkpoint");
+            return;
+        };
+        let fallback_len = checkpoint
+            .conversation_len
+            .min(self.state.ai.conversation.len());
+        let mut forked = false;
+        let mut messages = if let Some(entry_id) = checkpoint.entry_id.as_deref() {
+            self.ensure_ai_session();
+            match self
+                .ai_session
+                .as_mut()
+                .map(|session| session.fork(entry_id))
+            {
+                Some(Ok(messages)) => {
+                    forked = true;
+                    messages
+                }
+                _ => self.state.ai.conversation[..fallback_len].to_vec(),
+            }
+        } else {
+            self.state.ai.conversation[..fallback_len].to_vec()
+        };
+        let appended = messages.len();
+        let report = report.trim();
+        let report = if report.is_empty() {
+            "No findings were recorded before rewind."
+        } else {
+            report
+        };
+        messages.push(json!({
+            "role": "user",
+            "content": format!(
+                "<checkpoint_report>\n{report}\n</checkpoint_report>\n\
+                 Continue from this checkpoint; do not repeat the discarded exploration."
+            )
+        }));
+        self.clear_ai_tool_previews();
+        self.state.ai.conversation = messages;
+        self.state.ai.pending.clear();
+        self.state.ai.waiting = None;
+        self.state.ai.rounds = 0;
+        self.ai_compacted = false;
+        self.ai_compact_dropped = None;
+        self.state.ai.busy = false;
+        // A successful fork appends the report after the checkpoint entry. A
+        // fallback truncation cannot describe the session tree, so force one
+        // snapshot entry on the next save.
+        self.ai_session_appended = if forked {
+            appended
+        } else {
+            self.state.ai.conversation.len().saturating_add(1)
+        };
+        self.state
+            .ai
+            .entries
+            .push(format!("[rewind] to {fallback_len} message(s)"));
+        self.save_ai_history();
+        self.notify("AI conversation rewound");
+        self.dirty = true;
     }
 
     pub(crate) fn ai_request_messages(&self) -> Vec<Value> {
@@ -1681,6 +1804,7 @@ impl App {
     }
 
     pub(crate) fn replace_compacted(&mut self, dropped: usize, summary: &str) {
+        self.state.ai.checkpoint = None;
         let mut removed = 0;
         let mut index = 0;
         while removed < dropped && index < self.state.ai.conversation.len() {

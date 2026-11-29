@@ -482,8 +482,12 @@ malformed tail is skipped. `Session::fork` moves the active leaf to an older
 entry and returns its path; the next message appends after that entry, so the
 old continuation remains in the file but stops being active. `ai_branches`
 lists message entries and routes the selected id through that fork.
-`ai_history.json` keeps the transcript and remains the fallback when the
-session log is absent. Workspace skills are discovered
+`ai_checkpoint` records the conversation length and current session entry;
+`ai_rewind` forks back to that entry (or truncates in memory without history)
+and appends one user `<checkpoint_report>` message, so exploratory turns leave
+the active path without losing the file. Compaction, clear, and branch forking
+clear the checkpoint. `ai_history.json` keeps the transcript and remains the
+fallback when the session log is absent. Workspace skills are discovered
 from `skills/<name>/SKILL.md`; only name, description, and path enter the
 dynamic system block, and the body is read on demand. Streaming tool-call
 fragments update one preview line per call, removed when the final reply
