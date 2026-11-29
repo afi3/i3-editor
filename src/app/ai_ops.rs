@@ -3360,7 +3360,7 @@ impl App {
             let context = self.ai_workspace_context();
             self.native_subagent = Some(crate::ai::subagent::SubagentTask::spawn(
                 root,
-                self.state.config.ai.clone(),
+                self.state.config.ai.subagent_config(),
                 context,
                 prompt,
                 self.state.config.git.binary.clone(),

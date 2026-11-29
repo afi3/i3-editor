@@ -172,6 +172,8 @@ pub struct AiConfig {
     pub idle_compact: bool,
     /// Named provider used for compaction summaries; empty uses the active one.
     pub compaction_provider: String,
+    /// Named provider used for native/task subagents; empty uses the active one.
+    pub subagent_provider: String,
     /// Inject the workspace's MEMORY.md into the system prompt.
     pub workspace_memory: bool,
     /// Named verification commands the model may run by name.
@@ -275,6 +277,7 @@ impl Default for AiConfig {
             compact_history: true,
             idle_compact: false,
             compaction_provider: String::new(),
+            subagent_provider: String::new(),
             workspace_memory: true,
             verify: BTreeMap::new(),
             verify_after_edit: false,
@@ -336,9 +339,18 @@ impl AiConfig {
 
     /// Effective settings for a compaction or branch-summary request.
     pub fn summary_config(&self) -> Self {
+        self.role_config(&self.compaction_provider)
+    }
+
+    /// Effective settings for a native/task subagent.
+    pub fn subagent_config(&self) -> Self {
+        self.role_config(&self.subagent_provider)
+    }
+
+    fn role_config(&self, provider: &str) -> Self {
         let mut config = self.clone();
-        if !self.compaction_provider.is_empty() {
-            config.activate(&self.compaction_provider);
+        if !provider.is_empty() {
+            config.activate(provider);
         }
         config
     }
@@ -1012,18 +1024,17 @@ pub fn load_from(path: &Path) -> (AppConfig, Vec<String>) {
         .ai
         .fallback_providers
         .retain(|name| config.ai.providers.contains_key(name));
-    config.ai.compaction_provider = config.ai.compaction_provider.trim().to_string();
-    if !config.ai.compaction_provider.is_empty()
-        && !config
-            .ai
-            .providers
-            .contains_key(&config.ai.compaction_provider)
-    {
-        warnings.push(format!(
-            "ai.compaction_provider [{}] is not defined under [ai.providers]; using the active provider",
-            config.ai.compaction_provider
-        ));
-        config.ai.compaction_provider.clear();
+    for (label, provider) in [
+        ("compaction_provider", &mut config.ai.compaction_provider),
+        ("subagent_provider", &mut config.ai.subagent_provider),
+    ] {
+        *provider = provider.trim().to_string();
+        if !provider.is_empty() && !config.ai.providers.contains_key(provider) {
+            warnings.push(format!(
+                "ai.{label} [{provider}] is not defined under [ai.providers]; using the active provider"
+            ));
+            provider.clear();
+        }
     }
     let active = config.ai.active_provider.trim().to_string();
     if !active.is_empty() && !config.ai.activate(&active) {
@@ -1099,6 +1110,7 @@ const AI_KEYS: &[&str] = &[
     "compact_history",
     "idle_compact",
     "compaction_provider",
+    "subagent_provider",
     "workspace_memory",
     "verify",
     "max_session_tokens",
@@ -1898,29 +1910,45 @@ mod strict_tests {
     }
 
     #[test]
-    fn compaction_provider_builds_a_summary_config_without_switching_the_main_one() {
+    fn provider_roles_build_summary_and_subagent_configs_without_switching_main() {
         let dir = config_dir("summary-provider");
         let path = dir.join("config.toml");
         std::fs::write(
             &path,
-            "[ai]\nactive_provider = \"main\"\ncompaction_provider = \"cheap\"\n\n[ai.providers.main]\nbase_url = \"http://main/v1\"\nmodel = \"main-model\"\n\n[ai.providers.cheap]\nbase_url = \"http://cheap/v1\"\nmodel = \"cheap-model\"\n",
+            "[ai]\nactive_provider = \"main\"\ncompaction_provider = \"cheap\"\nsubagent_provider = \"cheap\"\n\n[ai.providers.main]\nbase_url = \"http://main/v1\"\nmodel = \"main-model\"\n\n[ai.providers.cheap]\nbase_url = \"http://cheap/v1\"\nmodel = \"cheap-model\"\n",
         )
         .expect("write");
         let (config, warnings) = load_from(&path);
         assert!(!warnings.iter().any(|w| w.contains("compaction_provider")));
+        assert!(!warnings.iter().any(|w| w.contains("subagent_provider")));
         assert_eq!(config.ai.model, "main-model");
         let summary = config.ai.summary_config();
+        let subagent = config.ai.subagent_config();
         assert_eq!(summary.model, "cheap-model");
         assert_eq!(summary.base_url, "http://cheap/v1");
-        assert_eq!(config.ai.model, "main-model", "summary clone only");
+        assert_eq!(subagent.model, "cheap-model");
+        assert_eq!(subagent.base_url, "http://cheap/v1");
+        assert_eq!(config.ai.model, "main-model", "role clones only");
 
-        std::fs::write(&path, "[ai]\ncompaction_provider = \"missing\"\n").expect("write");
+        std::fs::write(
+            &path,
+            "[ai]\ncompaction_provider = \"missing\"\nsubagent_provider = \"missing\"\n",
+        )
+        .expect("write");
         let (config, warnings) = load_from(&path);
         assert!(config.ai.compaction_provider.is_empty());
+        assert!(config.ai.subagent_provider.is_empty());
         assert!(
             warnings
                 .iter()
                 .any(|warning| warning.contains("compaction_provider")
+                    && warning.contains("missing")),
+            "{warnings:?}"
+        );
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.contains("subagent_provider")
                     && warning.contains("missing")),
             "{warnings:?}"
         );
