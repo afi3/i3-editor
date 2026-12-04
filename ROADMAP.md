@@ -1470,10 +1470,14 @@ subsystem; the version stays on the `v0.2.x` line.
 
 - [x] Full suite, fmt, and clippy pass.
 - [x] README, ROADMAP, and the docs page updated for this release.
-- [x] Version `0.2.7` and tag `v0.2.7` point at the release commit.
+- [x] Tag `v0.2.7` points at a commit whose `Cargo.toml` version is `0.2.7`.
+- [x] Release workflow run `47444455761` published four assets plus checksums.
+- [x] Pages deployment ran and https://afi3.github.io/i3-editor/ reports v0.2.7.
 
 ### Acceptance
 
 - [x] `cargo test` -> 773 passed, 1 ignored (766 lib, 6 CLI, 1 PTY).
 - [x] `cargo clippy --all-targets --all-features --locked` -> 0 warnings.
 - [x] `cargo fmt --check` -> clean.
+- [x] The tagged release installs and reports `i3-editor 0.2.7`; the aarch64
+      macOS asset passes its SHA-256 and `install.sh --version 0.2.7` installs it.
