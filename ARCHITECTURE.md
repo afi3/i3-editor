@@ -663,9 +663,11 @@ them to the tool result.
 The AI request uses SSE by default: `ai::stream` reads delta events from curl
 and `App::pump_ai` appends them live, while non-SSE responses fall back through
 the same reply parser. The AI transcript is pre-wrapped to the panel width and
-scrolled in visual rows; the input is also wrapped, grows to six rows, and
-accepts `Shift+Enter` or `Alt+Enter` newlines. No harness path edits an editor
-buffer directly or applies an unconfirmed patch.
+scrolled in visual rows; headings and bold use the theme accent, inline code
+uses the string color, and fenced blocks are lexed with the language named in
+their info string so code keeps syntax colors. The input is also wrapped, grows
+to six rows, and accepts `Shift+Enter` or `Alt+Enter` newlines. No harness path
+edits an editor buffer directly or applies an unconfirmed patch.
 
 **File operations follow the focused surface.** `duplicate_file`, `copy_path`,
 and `reveal_in_terminal` take the explorer row when the explorer has focus;

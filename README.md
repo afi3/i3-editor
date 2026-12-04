@@ -624,13 +624,16 @@ to the workspace and temp directories. The sandbox fails closed when the wrapper
 is unavailable; MCP servers are not sandboxed by this option.
 
 - `F1` → `ai_chat` opens and focuses the right-side `AI` panel; `ai_panel`
-  toggles it. `ai_wider`/`ai_narrower` resize it, `ai_clear` clears a finished
+  toggles it. `ai_fullscreen` gives the chat the whole body area, hiding the
+  explorer, panes, and terminal; `Esc` or the command restores the layout.
+  `ai_wider`/`ai_narrower` resize it, `ai_clear` clears a finished
   conversation, and `ai_copy` copies the transcript to the internal and system
   clipboards. History is session-only unless `persist_history = true`.
 - The transcript scrolls with `Up`/`Down`, `PageUp`/`PageDown`, `Home`/`End`,
   and the mouse wheel over the panel; `Ctrl+Left`/`Ctrl+Right` (or a horizontal
   wheel) scroll it sideways. New output follows the newest line until you scroll
-  away; `End` resumes following. `ai_find` searches the conversation text and
+  away; `End` resumes following. An approval prompt and your decision resume
+  following so the request never sits below the viewport. `ai_find` searches the conversation text and
   tool-call arguments, showing up to 100 role-tagged snippets in an overlay.
   `ai_find_sessions` searches the active JSONL plus all session archives the
   same way and shows the source file for each hit.
@@ -789,7 +792,8 @@ is unavailable; MCP servers are not sandboxed by this option.
   nested blockquotes, footnotes, aligned tables with inline cell formatting,
   task lists, nested and ordered lists, strikethrough, escaped punctuation,
   fenced/inline code, bold/italic text, links, and user turns get Markdown
-  styling;
+  styling; a fenced block is lexed with its info-string language, so code
+  answers show keyword/string/comment colors instead of one gray block;
   long transcript lines wrap inside the panel, and `Ctrl+Left`/`Ctrl+Right`
   scrolls horizontally when needed.
 - The default provider is OpenRouter (`https://openrouter.ai/api/v1`,

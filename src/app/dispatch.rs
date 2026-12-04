@@ -73,6 +73,7 @@ impl App {
             | Command::AiCopy
             | Command::AiWider
             | Command::AiNarrower
+            | Command::AiFullscreen
             | Command::AiScrollLeft
             | Command::AiScrollRight
             | Command::AiAttachFile
@@ -136,6 +137,7 @@ impl App {
             Command::AiCopy => self.copy_ai_transcript(),
             Command::AiWider => self.resize_ai(5),
             Command::AiNarrower => self.resize_ai(-5),
+            Command::AiFullscreen => self.toggle_ai_fullscreen(),
             Command::AiScrollLeft => self.scroll_ai_horizontal(-4),
             Command::AiScrollRight => self.scroll_ai_horizontal(4),
             _ => return false,

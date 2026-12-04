@@ -3846,6 +3846,53 @@ fn mention_suggestions_move_with_arrows_keep_ranges_and_close_on_escape() {
 }
 
 #[test]
+fn ai_fullscreen_is_a_palette_command_that_opens_and_toggles() {
+    use ratatui::crossterm::event::KeyCode;
+
+    let (mut app, dir) = fixture("x\n");
+    assert_eq!(
+        Command::from_name("ai_fullscreen"),
+        Some(Command::AiFullscreen)
+    );
+
+    app.dispatch(Command::AiFullscreen).expect("fullscreen");
+    assert!(app.state.ai.visible);
+    assert!(app.state.ai.fullscreen);
+    assert!(app.state.ai.focused);
+
+    press(&mut app, KeyCode::Esc);
+    assert!(!app.state.ai.fullscreen);
+    assert!(app.state.ai.focused, "Escape exits fullscreen first");
+
+    press(&mut app, KeyCode::Esc);
+    assert!(!app.state.ai.focused);
+
+    app.dispatch(Command::AiFullscreen).expect("fullscreen");
+    app.dispatch(Command::AiPanel).expect("hide");
+    assert!(!app.state.ai.visible);
+    assert!(!app.state.ai.fullscreen);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn pump_ai_scrolls_to_the_bottom_and_requests_a_redraw() {
+    let (mut app, dir) = fixture("x\n");
+    app.dispatch(Command::AiChat).expect("open ai");
+    app.state.ai.entries = (0..200).map(|index| format!("line {index}")).collect();
+    crate::ui::compute_layout(&mut app.state, ratatui::layout::Rect::new(0, 0, 80, 24));
+    app.state.ai.follow = true;
+    app.state.ai.scroll = 0;
+    app.dirty = false;
+
+    app.pump_ai();
+
+    assert_eq!(app.state.ai.scroll, crate::ui::ai::max_scroll(&app.state));
+    assert!(app.state.ai.scroll > 0);
+    assert!(app.dirty, "a scroll change must request a draw");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn plan_mode_offers_read_only_tools_and_blocks_writes() {
     let (mut app, dir) = fixture("x\n");
     let target = dir.join("target.txt");

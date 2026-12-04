@@ -87,6 +87,7 @@ pub enum Command {
     AiCopy,
     AiWider,
     AiNarrower,
+    AiFullscreen,
     AiScrollLeft,
     AiScrollRight,
     AiAttachFile,
@@ -327,6 +328,7 @@ impl Command {
             Command::AiCopy => ("ai_copy", "Copy the AI transcript"),
             Command::AiWider => ("ai_wider", "Widen the AI panel"),
             Command::AiNarrower => ("ai_narrower", "Narrow the AI panel"),
+            Command::AiFullscreen => ("ai_fullscreen", "Show the AI chat fullscreen"),
             Command::AiScrollLeft => ("ai_scroll_left", "Scroll the AI transcript left"),
             Command::AiScrollRight => ("ai_scroll_right", "Scroll the AI transcript right"),
             _ => return None,
@@ -439,6 +441,7 @@ impl Command {
             | Command::AiCopy
             | Command::AiWider
             | Command::AiNarrower
+            | Command::AiFullscreen
             | Command::AiScrollLeft
             | Command::AiScrollRight
             | Command::AiAttachFile
@@ -728,6 +731,7 @@ impl Command {
             Command::AiCopy,
             Command::AiWider,
             Command::AiNarrower,
+            Command::AiFullscreen,
             Command::AiScrollLeft,
             Command::AiScrollRight,
             Command::AiAttachFile,
@@ -930,6 +934,7 @@ mod tests {
             Command::AiCopy,
             Command::AiWider,
             Command::AiNarrower,
+            Command::AiFullscreen,
             Command::AiScrollLeft,
             Command::AiScrollRight,
             Command::AiAttachFile,

@@ -85,6 +85,7 @@ impl App {
         if self.state.ai.visible {
             self.state.ai.visible = false;
             self.state.ai.focused = false;
+            self.state.ai.fullscreen = false;
             self.state.ai.mention = None;
         } else {
             self.open_ai();
@@ -183,11 +184,32 @@ impl App {
         self.dirty = true;
     }
 
+    pub(crate) fn toggle_ai_fullscreen(&mut self) {
+        if !self.state.ai.visible {
+            self.open_ai();
+        }
+        self.state.ai.fullscreen = !self.state.ai.fullscreen;
+        if self.state.ai.fullscreen {
+            self.state.ai.focused = true;
+            self.state.ai.follow = true;
+        }
+        self.notify(if self.state.ai.fullscreen {
+            "AI chat fullscreen"
+        } else {
+            "AI chat panel restored"
+        });
+        self.dirty = true;
+    }
+
     /// Keep the newest line visible while output arrives, unless the user has
     /// scrolled away. Runs once per loop iteration, before drawing.
     fn follow_ai_transcript(&mut self) {
         if self.state.ai.visible && self.state.ai.follow {
-            self.state.ai.scroll = crate::ui::ai::max_scroll(&self.state);
+            let target = crate::ui::ai::max_scroll(&self.state);
+            if self.state.ai.scroll != target {
+                self.state.ai.scroll = target;
+                self.dirty = true;
+            }
         }
     }
 
@@ -247,6 +269,7 @@ impl App {
     }
 
     fn handle_ai_confirmation(&mut self, combo: KeyCombo) {
+        self.state.ai.follow = true;
         match combo.code {
             KeyCode::Char('y') | KeyCode::Enter => self.allow_ai_tool(),
             KeyCode::Char('A') => self.allow_ai_tool_persistent(),
@@ -327,7 +350,11 @@ impl App {
         match combo.code {
             KeyCode::Esc => {
                 self.state.ai.mention = None;
-                self.state.ai.focused = false;
+                if self.state.ai.fullscreen {
+                    self.state.ai.fullscreen = false;
+                } else {
+                    self.state.ai.focused = false;
+                }
             }
             KeyCode::Enter
                 if combo.mods.intersects(
@@ -2750,7 +2777,11 @@ impl App {
     }
 
     pub(crate) fn pump_ai(&mut self) {
+        self.pump_ai_step();
         self.follow_ai_transcript();
+    }
+
+    fn pump_ai_step(&mut self) {
         if self.ai_stream.is_some() {
             self.pump_ai_stream();
             return;
@@ -3373,6 +3404,7 @@ impl App {
         if let Some(folder) = self.ai_restricted_target(&call.arguments) {
             line.push_str(&format!("  [restricted: {folder}]"));
         }
+        self.state.ai.follow = true;
         self.state.ai.entries.push(line);
         self.state.ai.busy = false;
         self.dirty = true;

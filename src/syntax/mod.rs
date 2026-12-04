@@ -685,6 +685,17 @@ fn classify_word(language: Language, word: &str, chars: &[char], end: usize) -> 
     if language.keywords().contains(&word) {
         return TokenKind::Keyword;
     }
+    if language == Language::Toml {
+        let start = end.saturating_sub(word.chars().count());
+        let previous = start
+            .checked_sub(1)
+            .and_then(|index| chars.get(index))
+            .copied();
+        let next = chars[end..].iter().find(|ch| !ch.is_whitespace()).copied();
+        if next == Some('=') || (previous == Some('[') && next == Some(']')) {
+            return TokenKind::TypeName;
+        }
+    }
     let next = chars[end..].iter().find(|ch| !ch.is_whitespace());
     if matches!(next, Some('(')) {
         return TokenKind::Function;

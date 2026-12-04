@@ -341,6 +341,8 @@ pub struct MentionPopup {
 pub struct AiPanel {
     pub visible: bool,
     pub focused: bool,
+    /// Let the panel occupy the whole body area, hiding explorer, panes, and shell.
+    pub fullscreen: bool,
     pub entries: Vec<String>,
     pub input: String,
     pub cursor: usize,
@@ -379,6 +381,7 @@ impl Default for AiPanel {
         Self {
             visible: false,
             focused: false,
+            fullscreen: false,
             entries: Vec::new(),
             input: String::new(),
             cursor: 0,

@@ -7,6 +7,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 
 use crate::state::AppState;
+use crate::syntax::{Language, LexState};
 
 pub fn render(frame: &mut Frame, state: &AppState) {
     let area = state.ui.ai;
@@ -50,25 +51,11 @@ pub fn render(frame: &mut Frame, state: &AppState) {
     if inner.width == 0 || inner.height == 0 {
         return;
     }
-    let status = if let Some(call) = panel.pending.front() {
-        Some(format!(
-            "Allow {}/{} [{}]? [y] yes [n] no",
-            call.server, call.tool, call.capability
-        ))
-    } else if panel.waiting.is_some() {
-        Some("tool running...".to_string())
-    } else if panel.busy {
-        Some("thinking...".to_string())
-    } else {
-        None
-    };
+    let status = status_message(state);
     let input = status
         .is_none()
         .then(|| input_display(&panel.input, panel.cursor, inner.width as usize));
-    let max_input_rows = (inner.height / 2).clamp(1, 6) as usize;
-    let visible_input_rows = input
-        .as_ref()
-        .map_or(1, |input| input.rows.len().min(max_input_rows).max(1));
+    let visible_input_rows = input_rows(state) as usize;
     let transcript_height = inner.height.saturating_sub(visible_input_rows as u16);
     let rows = build_rows(state);
     let max_scroll = rows.len().saturating_sub(transcript_height as usize);
@@ -214,8 +201,39 @@ fn input_display(text: &str, cursor: usize, width: usize) -> InputDisplay {
 }
 
 pub(crate) fn max_scroll(state: &AppState) -> usize {
-    let height = state.ui.ai.height.saturating_sub(3) as usize;
+    let inner_height = state.ui.ai.height.saturating_sub(2) as usize;
+    let height = inner_height.saturating_sub(input_rows(state) as usize);
     build_rows(state).len().saturating_sub(height)
+}
+
+fn status_message(state: &AppState) -> Option<String> {
+    let panel = &state.ai;
+    if let Some(call) = panel.pending.front() {
+        Some(format!(
+            "Allow {}/{} [{}]? [y] yes [n] no",
+            call.server, call.tool, call.capability
+        ))
+    } else if panel.waiting.is_some() {
+        Some("tool running...".to_string())
+    } else if panel.busy {
+        Some("thinking...".to_string())
+    } else {
+        None
+    }
+}
+
+pub(crate) fn input_rows(state: &AppState) -> u16 {
+    if status_message(state).is_some() {
+        return 1;
+    }
+    let inner_height = state.ui.ai.height.saturating_sub(2);
+    let max_rows = (inner_height / 2).clamp(1, 6) as usize;
+    let width = state.ui.ai.width.saturating_sub(2) as usize;
+    input_display(&state.ai.input, state.ai.cursor, width)
+        .rows
+        .len()
+        .min(max_rows)
+        .max(1) as u16
 }
 
 pub(crate) fn build_rows(state: &AppState) -> Vec<Line<'static>> {
@@ -231,19 +249,26 @@ pub(crate) fn build_rows(state: &AppState) -> Vec<Line<'static>> {
         .map(str::to_string)
         .collect();
     let mut rows = Vec::new();
-    let mut in_code = false;
+    let mut fence: Option<CodeFence> = None;
     let mut index = 0;
     while index < lines.len() {
-        if !in_code && is_table_line(&lines[index]) {
+        if fence.is_none() && is_table_line(&lines[index]) {
             let start = index;
             index = table_end(&lines, start);
             push_table_rows(&mut rows, state, &lines[start..index], width);
         } else {
-            push_markdown_line(&mut rows, state, &lines[index], width, &mut in_code);
+            push_markdown_line(&mut rows, state, &lines[index], width, &mut fence);
             index += 1;
         }
     }
     rows
+}
+
+struct CodeFence {
+    marker: char,
+    len: usize,
+    language: Language,
+    lex: LexState,
 }
 
 fn is_table_line(line: &str) -> bool {
@@ -466,15 +491,31 @@ fn push_markdown_line(
     state: &AppState,
     raw: &str,
     width: usize,
-    in_code: &mut bool,
+    fence: &mut Option<CodeFence>,
 ) {
     let text = clip(raw, state.ai.scroll_x);
-    if text.starts_with("```") {
-        *in_code = !*in_code;
-        push_styled(rows, vec![Span::styled(text, code_style(state))], width);
+    if let Some(open) = fence.as_mut() {
+        if fence_closes(&text, open.marker, open.len) {
+            *fence = None;
+            push_styled(rows, vec![Span::styled(text, code_style(state))], width);
+            return;
+        }
+        if open.language == Language::Unknown {
+            push_styled(rows, vec![Span::styled(text, code_style(state))], width);
+        } else {
+            let (spans, next) = crate::syntax::line_spans(open.language, &text, open.lex);
+            open.lex = next;
+            push_styled(rows, code_spans(state, &text, spans), width);
+        }
         return;
     }
-    if *in_code {
+    if let Some((marker, len, language)) = fence_opens(&text) {
+        *fence = Some(CodeFence {
+            marker,
+            len,
+            language,
+            lex: LexState::Normal,
+        });
         push_styled(rows, vec![Span::styled(text, code_style(state))], width);
         return;
     }
@@ -484,11 +525,7 @@ fn push_markdown_line(
         let rest = &text[hashes..];
         if let Some(text) = rest.strip_prefix(' ') {
             let style = base
-                .fg(if hashes == 1 {
-                    state.theme.explorer_dir
-                } else {
-                    state.theme.border_active
-                })
+                .fg(state.theme.syntax.constant)
                 .add_modifier(Modifier::BOLD);
             push_styled(rows, inline_spans(state, text, style), width);
             return;
@@ -562,7 +599,7 @@ fn push_markdown_line(
     if let Some((prefix, text)) = ordered_prefix(trimmed) {
         let mut spans = vec![Span::styled(
             format!("{}{prefix}", " ".repeat(leading)),
-            base.fg(state.theme.explorer_dir),
+            base.fg(state.theme.syntax.constant),
         )];
         spans.extend(inline_spans(state, text, base));
         push_styled(rows, spans, width);
@@ -579,6 +616,57 @@ fn ordered_prefix(text: &str) -> Option<(String, &str)> {
     let rest = text.get(digits..)?;
     let tail = rest.strip_prefix(". ")?;
     Some((format!("{}. ", &text[..digits]), tail))
+}
+
+fn fence_opens(text: &str) -> Option<(char, usize, Language)> {
+    let trimmed = text.trim_start();
+    let marker = trimmed.chars().next()?;
+    if marker != '`' && marker != '~' {
+        return None;
+    }
+    let len = trimmed.chars().take_while(|ch| *ch == marker).count();
+    if len < 3 {
+        return None;
+    }
+    let info = trimmed[len..].trim();
+    let tag = info.split_whitespace().next().unwrap_or("");
+    Some((marker, len, Language::from_tag(tag)))
+}
+
+fn fence_closes(text: &str, marker: char, len: usize) -> bool {
+    let trimmed = text.trim_start();
+    let mut chars = trimmed.chars();
+    let count = chars.by_ref().take_while(|ch| *ch == marker).count();
+    count >= len && chars.as_str().trim().is_empty()
+}
+
+fn code_spans(state: &AppState, text: &str, spans: Vec<crate::syntax::Span>) -> Vec<Span<'static>> {
+    let chars: Vec<char> = text.chars().collect();
+    let base = state.theme.base();
+    let mut out = Vec::new();
+    let mut at = 0;
+    for span in spans {
+        let start = span.start.min(chars.len());
+        let end = span.end.min(chars.len());
+        if start > at {
+            out.push(Span::styled(
+                chars[at..start].iter().collect::<String>(),
+                base,
+            ));
+        }
+        if end > start {
+            let style = base.fg(state.theme.token_color(span.kind));
+            out.push(Span::styled(
+                chars[start..end].iter().collect::<String>(),
+                style,
+            ));
+        }
+        at = at.max(end);
+    }
+    if at < chars.len() {
+        out.push(Span::styled(chars[at..].iter().collect::<String>(), base));
+    }
+    out
 }
 
 fn code_style(state: &AppState) -> Style {
@@ -621,7 +709,11 @@ fn inline_spans(state: &AppState, text: &str, base: Style) -> Vec<Span<'static>>
         {
             push_text(&mut spans, &mut buffer, base);
             let value: String = chars[index + 2..end].iter().collect();
-            spans.push(Span::styled(value, base.add_modifier(Modifier::BOLD)));
+            spans.push(Span::styled(
+                value,
+                base.fg(state.theme.syntax.constant)
+                    .add_modifier(Modifier::BOLD),
+            ));
             index = end + 2;
             continue;
         }

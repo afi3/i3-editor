@@ -152,7 +152,8 @@ pub fn compute_layout(state: &mut AppState, area: Rect) {
         0
     };
     let main_height = area.height.saturating_sub(workspace_height + status_height);
-    let shell_height = if !state.terminals.is_empty() {
+    let ai_fullscreen = state.ai.visible && state.ai.fullscreen;
+    let shell_height = if !ai_fullscreen && !state.terminals.is_empty() {
         let maximum = main_height.saturating_sub(crate::workspace::MIN_PANE_ROWS + 1);
         state.config.terminal.height.min(maximum)
     } else {
@@ -180,13 +181,17 @@ pub fn compute_layout(state: &mut AppState, area: Rect) {
         status_height,
     );
 
-    let explorer_width = if state.explorer.visible {
+    let explorer_width = if ai_fullscreen {
+        0
+    } else if state.explorer.visible {
         (u32::from(area.width) * u32::from(state.config.explorer.width) / 100) as u16
     } else {
         0
     };
     let explorer = Rect::new(main.x, main.y, explorer_width.min(main.width), main.height);
-    let ai_width = if state.ai.visible {
+    let ai_width = if ai_fullscreen {
+        main.width
+    } else if state.ai.visible {
         let desired = (u32::from(main.width) * u32::from(state.config.ai.panel_width) / 100) as u16;
         let available = main.width.saturating_sub(
             explorer
@@ -197,10 +202,13 @@ pub fn compute_layout(state: &mut AppState, area: Rect) {
     } else {
         0
     };
-    let panes_width = main
-        .width
-        .saturating_sub(explorer.width)
-        .saturating_sub(ai_width);
+    let panes_width = if ai_fullscreen {
+        0
+    } else {
+        main.width
+            .saturating_sub(explorer.width)
+            .saturating_sub(ai_width)
+    };
     let panes = Rect::new(
         main.x.saturating_add(explorer.width),
         main.y,
@@ -654,6 +662,107 @@ mod tests {
         let screen = draw(&mut state, 100, 24);
         assert!(screen.contains("suggested-file.rs"), "{screen}");
         assert!(screen.contains(" files "), "{screen}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn fenced_code_uses_syntax_colors() {
+        let (mut state, dir) = state("x\n");
+        state.ai.visible = true;
+        state.ai.entries = vec!["```toml\n[ai]\napproval_mode = \"write\"\n```".to_string()];
+        let _ = draw(&mut state, 100, 24);
+        let rows = crate::ui::ai::build_rows(&state);
+        let line = rows
+            .iter()
+            .find(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect::<String>()
+                    .contains("approval_mode")
+            })
+            .expect("toml line");
+        let colors: Vec<_> = line.spans.iter().map(|span| span.style.fg).collect();
+        assert!(
+            colors.contains(&Some(state.theme.syntax.type_name)),
+            "key color: {colors:?}"
+        );
+        assert!(
+            colors.contains(&Some(state.theme.syntax.string)),
+            "string color: {colors:?}"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn headings_and_bold_use_the_accent_color() {
+        let (mut state, dir) = state("x\n");
+        state.ai.visible = true;
+        state.ai.entries = vec!["## Title".to_string(), "**bold**".to_string()];
+        let _ = draw(&mut state, 100, 24);
+        let rows = crate::ui::ai::build_rows(&state);
+        for needle in ["Title", "bold"] {
+            let line = rows
+                .iter()
+                .find(|line| {
+                    line.spans
+                        .iter()
+                        .map(|span| span.content.as_ref())
+                        .collect::<String>()
+                        .contains(needle)
+                })
+                .expect(needle);
+            assert!(
+                line.spans.iter().any(|span| {
+                    span.style.fg == Some(state.theme.syntax.constant)
+                        && span
+                            .style
+                            .add_modifier
+                            .contains(ratatui::style::Modifier::BOLD)
+                }),
+                "{needle}: {:?}",
+                line.spans
+            );
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn max_scroll_matches_the_visible_transcript_height() {
+        let (mut state, dir) = state("x\n");
+        state.ai.visible = true;
+        state.ai.entries = (0..100).map(|index| format!("line {index}")).collect();
+        state.ai.input = "one\ntwo\nthree".to_string();
+        state.ai.cursor = state.ai.input.chars().count();
+        let _ = draw(&mut state, 100, 24);
+        let inner = state.ui.ai.height.saturating_sub(2) as usize;
+        let input_rows = crate::ui::ai::input_rows(&state) as usize;
+        let transcript = inner.saturating_sub(input_rows);
+        let expected = crate::ui::ai::build_rows(&state)
+            .len()
+            .saturating_sub(transcript);
+        assert!(input_rows > 1, "multiline input must shrink the transcript");
+        assert_eq!(crate::ui::ai::max_scroll(&state), expected);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn ai_fullscreen_uses_the_whole_body() {
+        let (mut state, dir) = state("x\n");
+        state.ai.visible = true;
+        state.ai.fullscreen = true;
+        state.ai.entries.push("fullscreen answer".to_string());
+        let screen = draw(&mut state, 100, 30);
+        let status = state.ui.status.height;
+        assert_eq!(state.ui.explorer.width, 0);
+        assert_eq!(state.ui.panes.width, 0);
+        assert_eq!(state.ui.shell.height, 0);
+        assert_eq!(state.ui.ai.width, 100);
+        assert_eq!(
+            state.ui.ai.height,
+            30 - state.ui.workspace_bar.height - status
+        );
+        assert!(screen.contains("fullscreen answer"), "{screen}");
         std::fs::remove_dir_all(&dir).ok();
     }
 
