@@ -238,6 +238,7 @@ fn tool_definitions(allow_write: bool) -> Vec<Value> {
             matches!(
                 *name,
                 "read_file"
+                    | "list_dir"
                     | "search"
                     | "read_output"
                     | "git_status"
@@ -269,6 +270,7 @@ fn execute(
 ) -> String {
     let result = match name {
         "native__read_file" => crate::native::read_file(root, arguments),
+        "native__list_dir" => crate::native::list_dir(root, arguments),
         "native__search" => crate::native::search(root, arguments),
         "native__read_output" => crate::native::read_output(arguments),
         "native__git_status" => crate::native::git_status(git_binary, root),
@@ -334,6 +336,7 @@ mod tests {
             "{names:?}"
         );
         assert!(names.contains(&"native__search".to_string()), "{names:?}");
+        assert!(names.contains(&"native__list_dir".to_string()), "{names:?}");
         assert!(
             names.contains(&"native__read_output".to_string()),
             "{names:?}"

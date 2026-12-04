@@ -833,6 +833,10 @@ The harness also exposes built-in tools, independent of MCP:
 - `native/read_file {"path": "...", "start_line": 1, "end_line": 400}` returns
   `path`, `total_lines`, a file `snapshot`, and lines shaped like
   `42:a3f1c9|    let value = 1;`.
+- `native/list_dir {"path": ".", "depth": 2}` lists workspace-relative files
+  and directories with sizes, honoring `.gitignore` unless `show_hidden` is set.
+  Depth is capped at 3 and output at 200 entries by default; start here to
+  inspect an unfamiliar project.
 - `native/search {"query": "regex", "glob": "src/**/*.rs"}` walks the workspace
   with `ignore` (honoring `.gitignore`) and returns matching files with their
   snapshot and hashed lines. It supports `show_hidden`, `case_sensitive`, and
@@ -879,7 +883,7 @@ The harness also exposes built-in tools, independent of MCP:
   write-tier and needs approval under `always-ask`. The read tool is available
   to the read-only subagent.
 - `native/task {"prompt": "..."}` runs a subagent with its own conversation,
-  `native__read_file`/`native__search`/`native__read_output`/git tools, and the
+  `native__list_dir`/`native__read_file`/`native__search`/`native__read_output`/git tools, and the
   `subagent_max_rounds`/`subagent_max_tokens` budget. With
   `"allow_write": true`, the subagent also gets `native__write_file` and
   `native__edit_file`; the task call remains destructive-tier and needs

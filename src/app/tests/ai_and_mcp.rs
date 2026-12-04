@@ -2870,6 +2870,36 @@ fn the_task_tool_is_offered_to_the_parent_with_an_exec_tier() {
 }
 
 #[test]
+fn list_dir_is_offered_and_the_root_is_in_the_context() {
+    let (mut app, dir) = fixture("x\n");
+    let tools = app.ai_tool_definitions();
+    assert!(
+        tools
+            .iter()
+            .any(|tool| tool["function"]["name"] == "native__list_dir"),
+        "{tools:?}"
+    );
+    assert_eq!(crate::native::capability("list_dir"), "read-only");
+    let root = app.state.explorer.root.clone();
+    let call = AiToolCall {
+        id: "list".to_string(),
+        server: crate::native::SERVER.to_string(),
+        tool: "list_dir".to_string(),
+        capability: "read-only".to_string(),
+        arguments: serde_json::json!({"depth": 1}),
+    };
+    let output = app.run_native_tool(&root, &call).expect("list");
+    assert!(output.contains("note.txt"), "{output}");
+    let context = app.ai_workspace_context();
+    assert!(
+        context.contains("<workspace_root path=")
+            && context.contains(&app.state.explorer.root.display().to_string()),
+        "{context}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn workspace_skills_are_listed_in_the_dynamic_context() {
     let (mut app, dir) = fixture("x\n");
     let skill = dir.join("skills/review");

@@ -18,7 +18,9 @@ const IDLE_COMPACT_PERCENT: usize = 75;
 const BASE_SYSTEM_PROMPT: &str = "\
 You are a coding assistant inside i3-editor, a terminal editor.
 Use the provided tools to inspect the workspace; read before writing and keep
-edits scoped to the user's request. Tool calls can be denied: never claim a
+edits scoped to the user's request. For questions about the project, inspect
+it first: native__list_dir shows the tree, native__search finds text, and
+native__read_file reads a file. Tool calls can be denied: never claim a
 tool ran unless its result is present. Writes and destructive tools require
 explicit user approval. Stay inside the workspace root.";
 
@@ -1358,6 +1360,16 @@ impl App {
 
     pub(crate) fn ai_workspace_context(&self) -> String {
         let mut prompt = String::new();
+        let root = self
+            .state
+            .explorer
+            .root
+            .display()
+            .to_string()
+            .replace('"', "");
+        prompt.push_str(&format!(
+            "<workspace_root path=\"{root}\">Tool paths are relative to this directory. Use native__list_dir to inspect it before answering questions about the project.</workspace_root>"
+        ));
         if self.state.config.ai.workspace_rules {
             let root = &self.state.explorer.root;
             let rules = crate::ai::rules::load_with_user(root, self.user_context);
@@ -4833,6 +4845,9 @@ impl App {
         // `search` takes a query and an optional glob; it has no path argument.
         if call.tool == "search" {
             return crate::native::search(root, &call.arguments);
+        }
+        if call.tool == "list_dir" {
+            return crate::native::list_dir(root, &call.arguments);
         }
         if call.tool == "read_output" {
             return crate::native::read_output(&call.arguments);

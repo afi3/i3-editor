@@ -634,7 +634,9 @@ the next model request when actual usage reaches the configured cap. MCP
 trust is still checked before a server starts. Built-in `native/read_file` and
 `native/edit_file` tools add a workspace-root boundary, a file snapshot,
 six-hex line hashes, and atomic writes; dirty open buffers are rejected and
-clean buffers reload after an edit. `native/search` walks with `ignore` and
+clean buffers reload after an edit. `native/list_dir` renders the bounded,
+ignore-aware workspace tree, and the dynamic system block names the root so
+paths in tool calls are unambiguous. `native/search` walks with `ignore` and
 matches per-line regexes without spawning `grep`. Native edit and write plans render a
 compact diff before confirmation, and successful operations push an undo record;
 `ai_undo_edit` restores or removes the file only while the post-edit snapshot

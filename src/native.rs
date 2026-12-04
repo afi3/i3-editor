@@ -26,14 +26,15 @@ pub const MAX_FILE_BYTES: u64 = 16 << 20;
 pub const MAX_OUTPUT_BYTES: u64 = 64 << 20;
 pub const READ_LINES: usize = 400;
 const SEARCH_RESULTS: usize = 200;
+const LIST_ENTRIES: usize = 200;
+const LIST_SCAN: usize = 10_000;
 pub const CHECK_TIMEOUT: Duration = Duration::from_secs(20);
 
 pub fn capability(tool: &str) -> &'static str {
     match tool {
-        "read_file" | "search" | "read_output" | "git_status" | "git_diff" | "git_log"
-        | "lsp_diagnostics" | "lsp_hover" | "lsp_definition" | "lsp_references" | "memory_read" => {
-            "read-only"
-        }
+        "read_file" | "list_dir" | "search" | "read_output" | "git_status" | "git_diff"
+        | "git_log" | "lsp_diagnostics" | "lsp_hover" | "lsp_definition" | "lsp_references"
+        | "memory_read" => "read-only",
         "git_stage" | "git_unstage" | "memory_write" => "write",
         "edit_file" | "write_file" | "verify" | "task" | "tasks" | "git_commit" => "destructive",
         _ => "unknown",
@@ -43,6 +44,9 @@ pub fn capability(tool: &str) -> &'static str {
 pub fn description(tool: &str) -> &'static str {
     match tool {
         "read_file" => "Read a file with a snapshot and per-line hashes",
+        "list_dir" => {
+            "List files and directories under the workspace root; start here to inspect a project"
+        }
         "edit_file" => "Replace lines validated by snapshot and line hashes",
         "write_file" => "Create or replace a file with explicit content",
         "search" => "Search project files with ignore and regex",
@@ -82,6 +86,7 @@ pub fn description(tool: &str) -> &'static str {
 pub fn tools() -> Vec<(&'static str, Value)> {
     vec![
         ("read_file", read_file_schema()),
+        ("list_dir", list_dir_schema()),
         ("edit_file", edit_file_schema()),
         ("write_file", write_file_schema()),
         ("search", search_schema()),
@@ -129,6 +134,18 @@ pub fn verify_schema(names: &[String]) -> Value {
             }
         },
         "required": ["name"]
+    })
+}
+
+fn list_dir_schema() -> Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": {
+            "path": {"type": "string", "description": "Directory relative to the workspace root, default ."},
+            "depth": {"type": "integer", "description": "Levels below path to list, 1..=3, default 2"},
+            "max_entries": {"type": "integer", "description": "1..=1000, default 200"},
+            "show_hidden": {"type": "boolean", "description": "Include hidden and ignored files"}
+        }
     })
 }
 
@@ -411,6 +428,81 @@ fn append_matches(
         }
     }
     false
+}
+
+pub fn list_dir(root: &Path, arguments: &Value) -> Result<String, String> {
+    let raw = arguments.get("path").and_then(Value::as_str).unwrap_or(".");
+    let depth = integer_arg(arguments, "depth").unwrap_or(2).clamp(1, 3);
+    let max_entries = integer_arg(arguments, "max_entries")
+        .unwrap_or(LIST_ENTRIES)
+        .clamp(1, 1_000);
+    let show_hidden = arguments
+        .get("show_hidden")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let root = fs::canonicalize(root).map_err(|error| format!("workspace root: {error}"))?;
+    let candidate = Path::new(raw);
+    let candidate = if candidate.is_absolute() {
+        candidate.to_path_buf()
+    } else {
+        root.join(candidate)
+    };
+    let target = fs::canonicalize(&candidate).map_err(|error| format!("resolve {raw}: {error}"))?;
+    if !target.starts_with(&root) {
+        return Err(format!("path outside workspace: {raw}"));
+    }
+    if !target.is_dir() {
+        return Err(format!("not a directory: {raw}"));
+    }
+    let walker = WalkBuilder::new(&target)
+        .hidden(!show_hidden)
+        .git_ignore(!show_hidden)
+        .git_global(!show_hidden)
+        .git_exclude(!show_hidden)
+        .ignore(!show_hidden)
+        .require_git(false)
+        .max_depth(Some(depth))
+        .follow_links(false)
+        .build();
+    let mut entries = Vec::new();
+    let mut scan_truncated = false;
+    for entry in walker.flatten() {
+        if entry.depth() == 0 {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        let relative = path
+            .strip_prefix(&root)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .into_owned();
+        entries.push((relative, metadata.is_dir(), metadata.len()));
+        if entries.len() >= LIST_SCAN {
+            scan_truncated = true;
+            break;
+        }
+    }
+    entries.sort_by(|left, right| left.0.cmp(&right.0));
+    let truncated = scan_truncated || entries.len() > max_entries;
+    entries.truncate(max_entries);
+    let mut output = format!("root: {}\npath: {raw}\ndepth: {depth}\n", root.display());
+    if entries.is_empty() {
+        output.push_str("(empty directory)\n");
+    }
+    for (relative, is_dir, size) in &entries {
+        if *is_dir {
+            output.push_str(&format!("{relative}/\n"));
+        } else {
+            output.push_str(&format!("{relative} ({size} B)\n"));
+        }
+    }
+    if truncated {
+        output.push_str(&format!("[truncated at {max_entries} entries]\n"));
+    }
+    Ok(output)
 }
 
 pub fn search(root: &Path, arguments: &Value) -> Result<String, String> {
@@ -1587,6 +1679,47 @@ mod tests {
         undo_edit(&root, &undo).expect("undo");
         assert!(!root.join("new.txt").exists());
         std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn list_dir_lists_each_level_and_honors_ignores() {
+        let root = std::env::temp_dir().join(format!(
+            "i3-native-list-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        fs::create_dir_all(root.join("src/app")).expect("src");
+        fs::write(root.join("src/app/mod.rs"), "fn main() {}\n").expect("mod");
+        fs::write(root.join("src/lib.rs"), "pub fn f() {}\n").expect("lib");
+        fs::write(root.join("README.md"), "# demo\n").expect("readme");
+        fs::write(root.join(".hidden"), "secret\n").expect("hidden");
+        fs::write(root.join("ignored.txt"), "ignored\n").expect("ignored");
+        fs::write(root.join(".gitignore"), "ignored.txt\n").expect("ignore");
+
+        let output = list_dir(&root, &serde_json::json!({"depth": 3})).expect("list");
+        assert!(output.contains("src/\n"), "{output}");
+        assert!(output.contains("src/app/\n"), "{output}");
+        assert!(output.contains("src/app/mod.rs"), "{output}");
+        assert!(output.contains("README.md"), "{output}");
+        assert!(!output.contains(".hidden"), "{output}");
+        assert!(!output.contains("ignored.txt"), "{output}");
+
+        let medium = list_dir(&root, &serde_json::json!({"depth": 2})).expect("medium");
+        assert!(medium.contains("src/app/\n"), "{medium}");
+        assert!(!medium.contains("src/app/mod.rs"), "{medium}");
+
+        let shallow = list_dir(&root, &serde_json::json!({"depth": 1})).expect("shallow");
+        assert!(shallow.contains("src/\n"), "{shallow}");
+        assert!(!shallow.contains("src/app/mod.rs"), "{shallow}");
+
+        let hidden =
+            list_dir(&root, &serde_json::json!({"depth": 1, "show_hidden": true})).expect("hidden");
+        assert!(hidden.contains(".hidden"), "{hidden}");
+        assert!(hidden.contains("ignored.txt"), "{hidden}");
+
+        assert!(list_dir(&root, &serde_json::json!({"path": "../"})).is_err());
+        assert!(list_dir(&root, &serde_json::json!({"path": "README.md"})).is_err());
+        fs::remove_dir_all(root).ok();
     }
 
     #[test]
