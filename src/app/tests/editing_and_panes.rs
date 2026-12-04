@@ -429,6 +429,96 @@ fn dragging_inside_a_pane_selects_text() {
 }
 
 #[test]
+fn panel_selection_moves_focus_without_touching_the_buffer() {
+    use ratatui::crossterm::event::KeyCode;
+
+    let (mut app, dir) = fixture("abc\n");
+    let pane = app.state.focused_pane_id().expect("pane");
+    app.state.focus = Focus::Explorer;
+    app.state.focus_mode = FocusMode::Select;
+    let cursor = app.state.panes[&pane].cursor;
+
+    press(&mut app, KeyCode::Right);
+    assert_eq!(app.state.focus, Focus::Pane(pane));
+    assert_eq!(app.state.focus_mode, FocusMode::Select);
+    assert_eq!(
+        app.state.panes[&pane].cursor, cursor,
+        "moving between panels must not move the caret"
+    );
+
+    press(&mut app, KeyCode::Left);
+    assert_eq!(app.state.focus, Focus::Explorer);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn typing_waits_for_enter_and_escape_returns_to_selection() {
+    use ratatui::crossterm::event::KeyCode;
+
+    let (mut app, dir) = fixture("abc\n");
+    app.state.focus_mode = FocusMode::Select;
+
+    press(&mut app, KeyCode::Char('z'));
+    assert_eq!(text(&app), "abc\n", "selection mode must ignore typing");
+
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.state.focus_mode, FocusMode::Entered);
+    assert_eq!(text(&app), "abc\n", "Enter must not insert a newline");
+
+    press(&mut app, KeyCode::Char('z'));
+    assert_eq!(text(&app), "zabc\n");
+
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.state.focus_mode, FocusMode::Select);
+    press(&mut app, KeyCode::Char('y'));
+    assert_eq!(text(&app), "zabc\n", "Escape must stop editing again");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn explorer_enter_enters_the_tree_then_opens_the_selected_file() {
+    use ratatui::crossterm::event::KeyCode;
+
+    let (mut app, dir) = fixture("abc\n");
+    app.state.focus = Focus::Explorer;
+    app.state.focus_mode = FocusMode::Select;
+    assert_eq!(app.state.explorer.rows.len(), 1);
+    assert_eq!(app.state.explorer.rows[0].name, "note.txt");
+
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.state.focus_mode, FocusMode::Entered);
+    assert_eq!(app.state.focus, Focus::Explorer);
+
+    press(&mut app, KeyCode::Enter);
+    assert!(matches!(app.state.focus, Focus::Pane(_)));
+    assert_eq!(app.state.focus_mode, FocusMode::Entered);
+    assert_eq!(text(&app), "abc\n");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn clicking_a_pane_enters_it() {
+    use ratatui::crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+
+    let (mut app, dir) = fixture("abc\n");
+    let pane = app.state.focused_pane_id().expect("pane");
+    app.state.focus = Focus::Explorer;
+    app.state.focus_mode = FocusMode::Select;
+    let rect = app.state.ui.pane_rects[&pane];
+
+    app.handle_mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: rect.x + 2,
+        row: rect.y + rect.height / 2,
+        modifiers: KeyModifiers::NONE,
+    });
+
+    assert_eq!(app.state.focus, Focus::Pane(pane));
+    assert_eq!(app.state.focus_mode, FocusMode::Entered);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn ctrl_b_focuses_a_visible_explorer_before_hiding_it() {
     let (mut app, dir) = fixture("x\n");
     let pane = app.state.focused_pane_id().expect("pane");

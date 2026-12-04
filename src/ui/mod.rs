@@ -375,14 +375,19 @@ fn render_status(frame: &mut Frame, state: &AppState) {
         _ => (0, 0, 0),
     };
 
+    let surface = match state.focus {
+        crate::state::Focus::Explorer => "EXPLORER".to_string(),
+        crate::state::Focus::Pane(id) => format!("PANE {id}"),
+        crate::state::Focus::Shell => "SHELL".to_string(),
+    };
     let focus = if state.ai.focused {
         "AI".to_string()
+    } else if state.focus_mode == crate::state::FocusMode::Select
+        && !matches!(state.focus, crate::state::Focus::Shell)
+    {
+        format!("NAV {surface}")
     } else {
-        match state.focus {
-            crate::state::Focus::Explorer => "EXPLORER".to_string(),
-            crate::state::Focus::Pane(id) => format!("PANE {id}"),
-            crate::state::Focus::Shell => "SHELL".to_string(),
-        }
+        surface
     };
     let encoding = document
         .map(|document| document.eol.as_str())
@@ -472,6 +477,7 @@ mod tests {
             panes,
             workspaces,
             focus: Focus::Pane(pane_id),
+            focus_mode: crate::state::FocusMode::Entered,
             mode: InputMode::Normal,
             keymap: KeyMap::default(),
             ui: UiState::default(),

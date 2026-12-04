@@ -145,6 +145,8 @@ pub enum Command {
     MoveCursor(Move),
     ExtendSelection(Move),
     FocusPane(Direction),
+    EnterPanel,
+    LeavePanel,
     MovePane(Direction),
     ToggleMoveMode,
     ExplorerUp,
@@ -583,6 +585,11 @@ impl Command {
     fn layout_spec(&self) -> Option<(&'static str, &'static str)> {
         Some(match self {
             Command::FocusPane(direction) => (focus_name(*direction), "Move focus to another pane"),
+            Command::EnterPanel => (
+                "enter_panel",
+                "Enter the focused panel; arrows then act inside it",
+            ),
+            Command::LeavePanel => ("leave_panel", "Leave the panel back to panel selection"),
             Command::MovePane(direction) => (
                 direction_name(*direction),
                 "Move the focused pane in a direction",
@@ -794,6 +801,8 @@ impl Command {
             Command::FocusPane(Direction::Right),
             Command::FocusPane(Direction::Up),
             Command::FocusPane(Direction::Down),
+            Command::EnterPanel,
+            Command::LeavePanel,
             Command::MovePane(Direction::Left),
             Command::MovePane(Direction::Right),
             Command::MovePane(Direction::Up),
@@ -982,6 +991,8 @@ mod tests {
             Command::FocusPane(Direction::Right),
             Command::FocusPane(Direction::Up),
             Command::FocusPane(Direction::Down),
+            Command::EnterPanel,
+            Command::LeavePanel,
             Command::MovePane(Direction::Left),
             Command::MovePane(Direction::Right),
             Command::MovePane(Direction::Up),

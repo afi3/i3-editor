@@ -70,6 +70,18 @@ untouched, no minimum-size invariant can break, and the moved pane keeps its
 cursor, tabs, and scroll while inheriting the target rectangle. Neighbours are
 found from the rect cache by edge overlap, the same geometry used for focus.
 
+**Panel selection is a layer above surface keys.** `AppState::focus` says which
+surface owns the next key; `focus_mode` says whether that surface is merely
+selected or entered. Startup and session restore select the explorer without
+entering it, so plain arrows run `FocusPane` instead of moving the tree or the
+caret. While selecting, `KeyMap::resolve` reads only the global scope: typing,
+explorer shortcuts, plugin bindings, and paste are ignored. `Enter` runs
+`EnterPanel`, `Esc` runs `LeavePanel`, and a mouse click focuses and enters in
+one step. The explorer is outside the layout tree, so selection treats it as the
+left column: Right enters the remembered pane and Left from a pane with no left
+neighbour returns to the explorer. The terminal and AI panels keep their own
+focus rules.
+
 **A displaced focus falls back to the remembered pane.** When the explorer has
 focus, `focused_or_first_pane` uses `Workspace::focus` (the last edited pane)
 before any leaf, so opening a file from the explorer no longer jumps to the
@@ -207,11 +219,11 @@ palette from state each frame, so panes, syntax, explorer, status bar, prompts,
 and the terminal panel all switch together.
 
 **Key bindings are data.** `KeyMap` holds three scopes (`global`, `editing`,
-`explorer`). Resolution is prompt, focused scope, global. Startup probes
-keyboard enhancement support and forces the `safe` preset without it, naming the
-dropped actions in the status bar. Conflicts and unknown names are reported with
-the config path and line, and a binding cannot take a combination reserved for
-quit.
+`explorer`). Resolution is prompt, panel selection (global only), entered
+focused scope, global. Startup probes keyboard enhancement support and forces
+the `safe` preset without it, naming the dropped actions in the status bar.
+Conflicts and unknown names are reported with the config path and line, and a
+binding cannot take a combination reserved for quit.
 
 **Undo is an operation log with revisions.** Ropey has no history. Each `Edit`
 records the char index and the text it inserted or removed; each `Batch` carries

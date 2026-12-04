@@ -136,6 +136,12 @@ PTY while the terminal panel has focus, and the active document otherwise. The
 prompt overlay also captures mouse input, so clicks cannot move the cursor behind
 it.
 
+**Panel selection.** The editor starts with the explorer selected. While
+selecting, `Up`/`Down`/`Left`/`Right` move between panels, `Enter` enters the
+focused panel, and `Esc` leaves it. Typing and panel-local keys are ignored
+until a panel is entered; clicking a panel enters it. The terminal and AI panels
+keep their own focus rules.
+
 | Key | Action |
 |---|---|
 | `Ctrl+Q` | Quit |
@@ -153,7 +159,7 @@ it.
 | `F5` | New terminal tab |
 | `F11` | Close the active terminal tab |
 | `F6` | Close pane |
-| `Ctrl+Shift+Arrow` | Move focus between panes |
+| `Ctrl+Shift+Arrow` | Move focus between panes while editing |
 | `F9` | Toggle fullscreen for the focused pane |
 | `F10` | Grab mode: arrows move the focused pane (Esc exits) |
 | `F12` | Toggle tabbed container for the focused split |
@@ -170,11 +176,12 @@ it.
 | `Ctrl+K` | LSP hover |
 | `Tab` | Indent: spaces to the next stop, or a literal tab |
 
-Explorer focus keys: `Up`/`Down`, `Enter` (open), `Right`/`Left` (expand or
-collapse), `n` new file, `Shift+N` new directory, `r` rename, `d` delete,
-`h` hidden and ignored files (such as `.env`), `Ctrl+R` refresh.
+Explorer keys once entered: `Up`/`Down`, `Enter` (open), `Right`/`Left`
+(expand or collapse), `n` new file, `Shift+N` new directory, `r` rename,
+`d` delete, `h` hidden and ignored files (such as `.env`), `Ctrl+R` refresh.
 
-Mouse: click a pane to focus it, drag a pane border to resize the split.
+Mouse: click a pane to focus and enter it, drag a pane border to resize the
+split.
 
 - Editor: click places the cursor at that cell (tabs and wide characters are
   measured in display cells); `Shift`+click extends the selection; the wheel

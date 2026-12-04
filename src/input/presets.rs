@@ -62,6 +62,12 @@ impl KeyMap {
             bind(scope, "ctrl+n", Command::NewPrompt);
             bind(scope, "ctrl+w", Command::CloseDocument);
             bind(scope, "ctrl+b", Command::ToggleExplorer);
+            bind(scope, "left", Command::FocusPane(Direction::Left));
+            bind(scope, "right", Command::FocusPane(Direction::Right));
+            bind(scope, "up", Command::FocusPane(Direction::Up));
+            bind(scope, "down", Command::FocusPane(Direction::Down));
+            bind(scope, "enter", Command::EnterPanel);
+            bind(scope, "esc", Command::LeavePanel);
             bind(scope, "ctrl+p", Command::QuickOpen);
             bind(scope, "f1", Command::Palette);
             bind(scope, "ctrl+g", Command::GoToLinePrompt);
@@ -268,7 +274,39 @@ mod tests {
     use ratatui::crossterm::event::{KeyCode, KeyModifiers};
 
     fn lookup(map: &KeyMap, text: &str) -> Option<Command> {
-        map.resolve(Focus::Explorer, KeyCombo::parse(text).expect("combo"))
+        map.resolve(
+            Focus::Explorer,
+            crate::state::FocusMode::Entered,
+            KeyCombo::parse(text).expect("combo"),
+        )
+    }
+
+    #[test]
+    fn panel_selection_uses_global_arrows_and_enter() {
+        let map = KeyMap::preset(false);
+        let combo = |text: &str| KeyCombo::parse(text).expect("combo");
+        let select = crate::state::FocusMode::Select;
+        assert_eq!(
+            map.resolve(Focus::Explorer, select, combo("right")),
+            Some(Command::FocusPane(Direction::Right))
+        );
+        assert_eq!(
+            map.resolve(Focus::Explorer, select, combo("enter")),
+            Some(Command::EnterPanel)
+        );
+        assert_eq!(
+            map.resolve(Focus::Explorer, select, combo("n")),
+            None,
+            "explorer commands must wait for Enter"
+        );
+        assert_eq!(
+            map.resolve(
+                Focus::Explorer,
+                crate::state::FocusMode::Entered,
+                combo("n")
+            ),
+            Some(Command::ExplorerNewFile)
+        );
     }
 
     #[test]
@@ -288,6 +326,7 @@ mod tests {
         assert_eq!(
             map.resolve(
                 crate::state::Focus::Pane(crate::state::PaneId(0)),
+                crate::state::FocusMode::Entered,
                 KeyCombo::parse("ctrl+s").expect("combo")
             ),
             Some(Command::SavePrompt)

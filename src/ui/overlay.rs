@@ -296,7 +296,7 @@ fn render_candidates(
             let text_x = textutil::cells(candidate, tab_width, 0).saturating_add(2);
             let hint = state
                 .keymap
-                .active_binding(state.focus, &command)
+                .active_binding(state.focus, state.focus_mode, &command)
                 .map(|label| format!("[{label}]"));
             let hint_width = hint
                 .as_ref()

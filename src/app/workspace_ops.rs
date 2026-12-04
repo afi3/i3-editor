@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use crate::command::Direction;
 use crate::error::{Error, Result};
-use crate::state::{Focus, Pane};
+use crate::state::{Focus, FocusMode, Pane};
 use crate::workspace::layout::{LayoutNode, SplitMode};
 use crate::workspace::{MIN_PANE_COLS, MIN_PANE_ROWS, SplitAxis, Workspace};
 
@@ -383,6 +383,30 @@ impl App {
     }
 
     pub(crate) fn focus_direction(&mut self, direction: Direction) -> Result<()> {
+        if self.state.focus_mode == FocusMode::Select {
+            match self.state.focus {
+                Focus::Explorer => {
+                    // The explorer is the left column; Right reaches the pane
+                    // the workspace remembers, any other direction has no
+                    // neighbour in the supported panel set.
+                    if direction == Direction::Right {
+                        let target = self.focused_or_first_pane()?;
+                        self.state.focus = Focus::Pane(target);
+                    }
+                    return Ok(());
+                }
+                Focus::Pane(_) => {
+                    if let Some(id) = self.adjacent_pane(direction) {
+                        self.state.focus = Focus::Pane(id);
+                        self.state.workspaces.active_mut().focus = id;
+                    } else if direction == Direction::Left && self.state.explorer.visible {
+                        self.state.focus = Focus::Explorer;
+                    }
+                    return Ok(());
+                }
+                Focus::Shell => return Ok(()),
+            }
+        }
         self.focused_or_first_pane()?;
         if let Some(id) = self.adjacent_pane(direction) {
             self.state.focus = Focus::Pane(id);

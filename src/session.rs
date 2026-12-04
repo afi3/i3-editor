@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::editor::document::Document;
-use crate::state::{AppState, DocumentId, Focus, Pane, PaneId};
+use crate::state::{AppState, DocumentId, Focus, FocusMode, Pane, PaneId};
 use crate::workspace::layout::{LayoutNode, MAX_CHILDREN, MAX_TABS, MAX_WEIGHT, SplitMode};
 use crate::workspace::{SplitAxis, Workspace};
 
@@ -330,7 +330,12 @@ pub fn restore_from(path: &Path, state: &mut AppState) -> std::result::Result<Ve
     restore_workspaces(&session, state, &documents);
 
     state.workspaces.active = session.active;
-    state.focus = Focus::Pane(state.workspaces.active().focus);
+    state.focus = if state.explorer.visible {
+        Focus::Explorer
+    } else {
+        Focus::Pane(state.workspaces.active().focus)
+    };
+    state.focus_mode = FocusMode::Select;
     state.fullscreen = None;
     state.moving = false;
     state.search = None;
@@ -630,6 +635,7 @@ mod tests {
             panes,
             workspaces,
             focus: Focus::Pane(pane_id),
+            focus_mode: FocusMode::Select,
             mode: crate::state::InputMode::Normal,
             keymap: KeyMap::default(),
             ui: UiState::default(),
@@ -719,6 +725,8 @@ mod tests {
         assert_eq!(restored.workspaces.active().name, "main");
         assert_eq!(restored.workspaces.active().terminal_dir, terminal_dir);
         assert_eq!(restored.workspaces.active().layout.leaves().len(), 2);
+        assert_eq!(restored.focus, Focus::Explorer);
+        assert_eq!(restored.focus_mode, FocusMode::Select);
 
         let pane = restored.panes.get(&first_pane_id(&restored)).expect("pane");
         assert_eq!(pane.cursor, 3);

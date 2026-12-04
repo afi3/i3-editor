@@ -289,6 +289,81 @@ fn config_visibility_is_applied_at_startup() {
 }
 
 #[test]
+fn startup_focuses_the_explorer_for_panel_selection() {
+    use crate::terminal::Setup;
+    use ratatui::Terminal;
+    use ratatui::backend::CrosstermBackend;
+    use ratatui::layout::Rect;
+
+    let dir = std::env::temp_dir().join(format!("i3-startup-nav-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let terminal = Terminal::with_options(
+        CrosstermBackend::new(std::io::stdout()),
+        ratatui::TerminalOptions {
+            viewport: ratatui::Viewport::Fixed(Rect::new(0, 0, 80, 24)),
+        },
+    )
+    .expect("terminal");
+    let app = App::new(
+        Setup {
+            terminal,
+            keyboard_enhancement: false,
+        },
+        AppConfig::default(),
+        Vec::new(),
+        vec![crate::app::OpenTarget {
+            path: dir.clone(),
+            line: None,
+        }],
+    )
+    .expect("app");
+    assert!(app.state.explorer.visible);
+    assert_eq!(app.state.focus, Focus::Explorer);
+    assert_eq!(app.state.focus_mode, FocusMode::Select);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_file_argument_starts_in_the_editor() {
+    use crate::terminal::Setup;
+    use ratatui::Terminal;
+    use ratatui::backend::CrosstermBackend;
+    use ratatui::layout::Rect;
+
+    let dir = std::env::temp_dir().join(format!("i3-startup-file-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let file = dir.join("main.rs");
+    std::fs::write(&file, "fn main() {}\n").expect("file");
+    let terminal = Terminal::with_options(
+        CrosstermBackend::new(std::io::stdout()),
+        ratatui::TerminalOptions {
+            viewport: ratatui::Viewport::Fixed(Rect::new(0, 0, 80, 24)),
+        },
+    )
+    .expect("terminal");
+    let app = App::new(
+        Setup {
+            terminal,
+            keyboard_enhancement: false,
+        },
+        AppConfig::default(),
+        Vec::new(),
+        vec![crate::app::OpenTarget {
+            path: file.clone(),
+            line: None,
+        }],
+    )
+    .expect("app");
+    assert!(matches!(app.state.focus, Focus::Pane(_)));
+    assert_eq!(app.state.focus_mode, FocusMode::Entered);
+    assert_eq!(
+        app.state.active_document().and_then(|doc| doc.path.clone()),
+        Some(file)
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn palette_workspace_cycling_wraps() {
     let (mut app, dir) = fixture("x\n");
     app.dispatch(Command::NewWorkspace).expect("new workspace");

@@ -34,6 +34,15 @@ pub enum Focus {
     Shell,
 }
 
+/// Panel selection is a layer above the focused surface: arrows move between
+/// panels until Enter enters the focused one, and Escape returns to selection.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FocusMode {
+    #[default]
+    Select,
+    Entered,
+}
+
 #[allow(clippy::large_enum_variant)] // PromptState is moved, not cloned, on submit.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InputMode {
@@ -427,6 +436,7 @@ pub struct AppState {
     pub panes: HashMap<PaneId, Pane>,
     pub workspaces: WorkspaceManager,
     pub focus: Focus,
+    pub focus_mode: FocusMode,
     pub mode: InputMode,
     pub keymap: KeyMap,
     pub ui: UiState,

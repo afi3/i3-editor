@@ -8,7 +8,7 @@ use ratatui::layout::Rect;
 use ratatui::widgets::{Block, Borders};
 
 use crate::editor::text as textutil;
-use crate::state::{AppState, DocumentId, Focus, InputMode, PaneId};
+use crate::state::{AppState, DocumentId, Focus, FocusMode, InputMode, PaneId};
 use crate::ui::pane::{
     DocumentTab, ScrollbarGeometry, document_tabs, scrollbar_geometry, tab_strip_geometry,
 };
@@ -155,6 +155,7 @@ impl App {
         }
         if let Some(pane_id) = self.pane_at(mouse.column, mouse.row) {
             self.state.focus = Focus::Pane(pane_id);
+            self.state.focus_mode = FocusMode::Entered;
             self.state.workspaces.active_mut().focus = pane_id;
             if mouse.modifiers.contains(KeyModifiers::ALT) {
                 if let Some((line, column, _)) =
@@ -250,6 +251,7 @@ impl App {
 
     fn click_explorer(&mut self, column: u16, row: u16) {
         self.state.focus = Focus::Explorer;
+        self.state.focus_mode = FocusMode::Entered;
         let Some(geometry) = crate::ui::overlay::explorer_geometry(&self.state) else {
             return;
         };
@@ -419,6 +421,7 @@ impl App {
         };
         pane.column_selection(document, line, column, line, column);
         self.state.focus = Focus::Pane(pane_id);
+        self.state.focus_mode = FocusMode::Entered;
     }
 
     fn extend_block(
@@ -452,6 +455,7 @@ impl App {
             return false;
         };
         self.state.focus = Focus::Pane(pane_id);
+        self.state.focus_mode = FocusMode::Entered;
         self.state.workspaces.active_mut().focus = pane_id;
         match hit {
             DocumentTabHit::Activate(id) => {
@@ -507,6 +511,7 @@ impl App {
             grab,
         });
         self.state.focus = Focus::Pane(pane_id);
+        self.state.focus_mode = FocusMode::Entered;
         self.state.workspaces.active_mut().focus = pane_id;
         self.set_scrollbar_top(pane_id, row, grab);
     }

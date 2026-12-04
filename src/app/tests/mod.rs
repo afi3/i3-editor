@@ -5,7 +5,7 @@ use crate::config::AppConfig;
 use crate::editor::document::{Document, Eol};
 use crate::explorer::ExplorerState;
 use crate::input::KeyMap;
-use crate::state::{AppState, Focus, Ids, InputMode, Pane};
+use crate::state::{AppState, Focus, FocusMode, Ids, InputMode, Pane};
 use crate::ui;
 use crate::workspace::{Workspace, WorkspaceManager};
 
@@ -44,6 +44,7 @@ fn fixture(text: &str) -> (App, PathBuf) {
         panes,
         workspaces,
         focus: Focus::Pane(pane_id),
+        focus_mode: FocusMode::Entered,
         mode: InputMode::Normal,
         keymap: KeyMap::preset(false),
         ui: ui::UiState::default(),

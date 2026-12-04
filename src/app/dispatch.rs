@@ -344,6 +344,8 @@ impl App {
             Command::NextPaneTab => self.cycle_container_tab(1),
             Command::PrevPaneTab => self.cycle_container_tab(-1),
             Command::FocusPane(direction) => self.focus_direction(direction)?,
+            Command::EnterPanel => self.enter_panel(),
+            Command::LeavePanel => self.leave_panel(),
             Command::MovePane(direction) => self.move_pane(direction)?,
             Command::ToggleMoveMode => self.toggle_move_mode(),
             other => return Ok(Some(other)),

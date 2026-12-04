@@ -134,7 +134,7 @@ use crate::editor::document::Document;
 use crate::error::{Error, Result};
 use crate::explorer::ExplorerState;
 use crate::input::{KeyCombo, KeyMap};
-use crate::state::{AppState, DocumentId, Focus, Ids, InputMode, Pane, PaneId};
+use crate::state::{AppState, DocumentId, Focus, FocusMode, Ids, InputMode, Pane, PaneId};
 use crate::terminal::Setup;
 use crate::ui;
 use crate::workspace::{Workspace, WorkspaceManager};
@@ -369,6 +369,7 @@ impl App {
         let (root, files) = split_targets(targets)?;
         let mut explorer = ExplorerState::new(root.clone(), config.explorer.show_hidden)?;
         explorer.visible = config.explorer.visible;
+        let explorer_visible_start = explorer.visible;
         let mut ids = Ids::default();
         let pane_id = ids.pane();
         let workspace_id = ids.workspace();
@@ -407,7 +408,16 @@ impl App {
             documents: HashMap::new(),
             panes,
             workspaces,
-            focus: Focus::Pane(pane_id),
+            focus: if files.is_empty() && explorer_visible_start {
+                Focus::Explorer
+            } else {
+                Focus::Pane(pane_id)
+            },
+            focus_mode: if files.is_empty() {
+                FocusMode::Select
+            } else {
+                FocusMode::Entered
+            },
             mode: InputMode::Normal,
             keymap,
             ui: crate::ui::UiState::default(),
@@ -730,7 +740,10 @@ impl App {
                 Ok(())
             }
             Focus::Explorer => Ok(()),
-            Focus::Pane(_) => self.dispatch(Command::InsertText(text)),
+            Focus::Pane(_) if self.state.focus_mode == FocusMode::Entered => {
+                self.dispatch(Command::InsertText(text))
+            }
+            Focus::Pane(_) => Ok(()),
         }
     }
 
@@ -848,18 +861,25 @@ impl App {
             self.handle_move_key(combo);
             return;
         }
-        if let Some(command) = self.state.keymap.resolve(self.state.focus, combo) {
+        if let Some(command) =
+            self.state
+                .keymap
+                .resolve(self.state.focus, self.state.focus_mode, combo)
+        {
             let result = self.dispatch(command);
             self.finish(result);
             return;
         }
-        if let Some(command) = self.plugin_binding(combo) {
+        if self.state.focus_mode == FocusMode::Entered
+            && let Some(command) = self.plugin_binding(combo)
+        {
             if !self.run_plugin_command(&command) {
                 self.notify(format!("plugin command {command} is not registered"));
             }
             return;
         }
-        if matches!(self.state.focus, Focus::Pane(_))
+        if self.state.focus_mode == FocusMode::Entered
+            && matches!(self.state.focus, Focus::Pane(_))
             && !key
                 .modifiers
                 .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
@@ -1085,6 +1105,7 @@ impl App {
         pane.scroll_left = 0;
         let pane_id = pane.id;
         self.state.focus = Focus::Pane(pane_id);
+        self.state.focus_mode = FocusMode::Entered;
         self.reveal_document_tab(pane_id, id);
         self.ensure_cursor_visible();
         self.plugin_event("focus");

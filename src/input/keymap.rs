@@ -6,7 +6,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use crate::command::Command;
 use crate::error::{Error, Result};
-use crate::state::Focus;
+use crate::state::{Focus, FocusMode};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct KeyCombo {
@@ -180,7 +180,12 @@ pub struct KeyMap {
 
 impl KeyMap {
     /// Resolution order: prompt (handled by the caller), focused surface, global.
-    pub fn resolve(&self, focus: Focus, combo: KeyCombo) -> Option<Command> {
+    /// Panel selection suppresses surface bindings: only global commands run
+    /// until Enter enters the focused panel.
+    pub fn resolve(&self, focus: Focus, mode: FocusMode, combo: KeyCombo) -> Option<Command> {
+        if mode == FocusMode::Select {
+            return self.global.get(&combo).cloned();
+        }
         match focus {
             Focus::Pane(_) => self
                 .editing
@@ -197,7 +202,15 @@ impl KeyMap {
     }
 
     /// Binding that currently wins for `command` on the focused surface.
-    pub fn active_binding(&self, focus: Focus, command: &Command) -> Option<String> {
+    pub fn active_binding(
+        &self,
+        focus: Focus,
+        mode: FocusMode,
+        command: &Command,
+    ) -> Option<String> {
+        if mode == FocusMode::Select {
+            return binding_label(&self.global, command);
+        }
         let scope = match focus {
             Focus::Pane(_) => Some(&self.editing),
             Focus::Explorer => Some(&self.explorer),
@@ -218,6 +231,15 @@ impl KeyMap {
         ] {
             for (combo, command) in scope {
                 if let Some(global) = self.global.get(combo) {
+                    // Arrows and Enter are deliberately layered: the global
+                    // binding runs while selecting panels, the surface binding
+                    // once the panel is entered.
+                    if matches!(
+                        global,
+                        Command::FocusPane(_) | Command::EnterPanel | Command::LeavePanel
+                    ) {
+                        continue;
+                    }
                     out.push(format!(
                         "{} runs {} {where_it_runs} and {} globally",
                         combo.label(),
@@ -337,19 +359,58 @@ mod tests {
     #[test]
     fn active_binding_prefers_the_focused_scope() {
         let map = KeyMap::preset(false);
+        let entered = FocusMode::Entered;
         assert_eq!(
-            map.active_binding(Focus::Pane(crate::state::PaneId(1)), &Command::Save),
+            map.active_binding(
+                Focus::Pane(crate::state::PaneId(1)),
+                entered,
+                &Command::Save
+            ),
             Some("Ctrl+S".to_string())
         );
         assert_eq!(
-            map.active_binding(Focus::Explorer, &Command::ExplorerRename),
+            map.active_binding(Focus::Explorer, entered, &Command::ExplorerRename),
             Some("R".to_string())
         );
         assert_eq!(
-            map.active_binding(Focus::Explorer, &Command::Save),
+            map.active_binding(Focus::Explorer, entered, &Command::Save),
             Some("Ctrl+S".to_string())
         );
-        assert_eq!(map.active_binding(Focus::Shell, &Command::Copy), None);
+        assert_eq!(
+            map.active_binding(Focus::Explorer, FocusMode::Select, &Command::ExplorerRename),
+            None
+        );
+        assert_eq!(
+            map.active_binding(Focus::Shell, entered, &Command::Copy),
+            None
+        );
+    }
+
+    #[test]
+    fn select_mode_resolves_only_global_bindings() {
+        let map = KeyMap::preset(false);
+        let pane = Focus::Pane(crate::state::PaneId(1));
+        assert_eq!(
+            map.resolve(pane, FocusMode::Select, combo("left")),
+            Some(Command::FocusPane(crate::command::Direction::Left))
+        );
+        assert_eq!(
+            map.resolve(pane, FocusMode::Entered, combo("left")),
+            Some(Command::MoveCursor(crate::command::Move::Left))
+        );
+        assert_eq!(
+            map.resolve(pane, FocusMode::Select, combo("z")),
+            None,
+            "typing must wait for Enter"
+        );
+        assert_eq!(
+            map.resolve(Focus::Explorer, FocusMode::Select, combo("enter")),
+            Some(Command::EnterPanel)
+        );
+        assert_eq!(
+            map.resolve(Focus::Explorer, FocusMode::Entered, combo("enter")),
+            Some(Command::ExplorerSelect)
+        );
     }
 
     #[test]
@@ -357,12 +418,17 @@ mod tests {
         let mut map = KeyMap::default();
         map.global.insert(combo("ctrl+k"), Command::Quit);
         map.editing.insert(combo("ctrl+k"), Command::Copy);
+        let entered = FocusMode::Entered;
         assert_eq!(
-            map.resolve(Focus::Pane(crate::state::PaneId(1)), combo("ctrl+k")),
+            map.resolve(
+                Focus::Pane(crate::state::PaneId(1)),
+                entered,
+                combo("ctrl+k")
+            ),
             Some(Command::Copy)
         );
         assert_eq!(
-            map.resolve(Focus::Explorer, combo("ctrl+k")),
+            map.resolve(Focus::Explorer, entered, combo("ctrl+k")),
             Some(Command::Quit)
         );
         assert_eq!(map.shadowed().len(), 1);

@@ -6,7 +6,7 @@ use crate::editor::document::Document;
 use crate::editor::text as textutil;
 use crate::error::{Error, Result};
 use crate::input::PromptKind;
-use crate::state::{AppState, DocumentId, Focus};
+use crate::state::{AppState, DocumentId, Focus, FocusMode};
 
 use super::App;
 
@@ -285,16 +285,34 @@ impl App {
         if !self.state.explorer.visible {
             self.state.explorer.visible = true;
             self.state.focus = Focus::Explorer;
+            self.state.focus_mode = FocusMode::Select;
             return;
         }
         if !matches!(self.state.focus, Focus::Explorer) {
             self.state.focus = Focus::Explorer;
+            self.state.focus_mode = FocusMode::Select;
             return;
         }
         self.state.explorer.visible = false;
         if let Ok(id) = self.focused_or_first_pane() {
             self.state.focus = Focus::Pane(id);
         }
+    }
+
+    /// Enter dismisses the panel-selection layer and lets keys act inside the
+    /// focused panel. Shell and AI focus own their keys already.
+    pub(crate) fn enter_panel(&mut self) {
+        match self.state.focus {
+            Focus::Explorer if self.state.explorer.visible => {
+                self.state.focus_mode = FocusMode::Entered;
+            }
+            Focus::Pane(_) => self.state.focus_mode = FocusMode::Entered,
+            _ => {}
+        }
+    }
+
+    pub(crate) fn leave_panel(&mut self) {
+        self.state.focus_mode = FocusMode::Select;
     }
 
     pub(crate) fn explorer_open(&mut self) -> Result<()> {
