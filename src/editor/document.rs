@@ -1074,6 +1074,37 @@ mod tests {
     }
 
     #[test]
+    fn structural_spans_cover_php_yaml_and_dockerfile() {
+        use crate::syntax::TokenKind;
+
+        let cases = [
+            (
+                "/tmp/site.php",
+                "<?php\nfunction greet($name) { return \"hi\"; }\n",
+                1,
+                TokenKind::Keyword,
+            ),
+            ("/tmp/config.yaml", "name: \"demo\"\n", 0, TokenKind::String),
+            (
+                "/tmp/Dockerfile",
+                "FROM alpine:3.20\nRUN echo \"hi\"\n",
+                0,
+                TokenKind::Keyword,
+            ),
+        ];
+        for (path, text, line, kind) in cases {
+            let mut document = Document::empty(DocumentId(1), Some(PathBuf::from(path)));
+            document.rope = Rope::from_str(text);
+            let spans = document.syntax_spans_range(line, 1);
+            assert!(
+                spans[0].iter().any(|span| span.kind == kind),
+                "{path}: {:?}",
+                spans[0]
+            );
+        }
+    }
+
+    #[test]
     fn structural_spans_cover_shell_heredocs() {
         use crate::syntax::{Span, TokenKind};
 

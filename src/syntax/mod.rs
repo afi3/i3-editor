@@ -63,8 +63,11 @@ pub enum Language {
     TypeScript,
     Go,
     C,
+    Php,
+    Dockerfile,
     Shell,
     Toml,
+    Yaml,
     Json,
     Lua,
     Markdown,
@@ -74,7 +77,20 @@ pub enum Language {
 
 impl Language {
     pub fn from_path(path: Option<&Path>) -> Language {
-        let Some(extension) = path.and_then(|path| path.extension()) else {
+        let Some(path) = path else {
+            return Language::Unknown;
+        };
+        if let Some(name) = path.file_name().map(|name| name.to_string_lossy()) {
+            let lower = name.to_ascii_lowercase();
+            if lower == "dockerfile"
+                || lower == "containerfile"
+                || lower.starts_with("dockerfile.")
+                || lower.starts_with("containerfile.")
+            {
+                return Language::Dockerfile;
+            }
+        }
+        let Some(extension) = path.extension() else {
             return Language::Unknown;
         };
         match extension.to_string_lossy().to_ascii_lowercase().as_str() {
@@ -84,8 +100,11 @@ impl Language {
             "ts" | "tsx" | "mts" | "cts" => Language::TypeScript,
             "go" => Language::Go,
             "c" | "h" | "cc" | "cpp" | "hpp" | "cxx" => Language::C,
+            "php" | "php3" | "php4" | "php5" | "phtml" => Language::Php,
+            "dockerfile" => Language::Dockerfile,
             "sh" | "bash" | "zsh" => Language::Shell,
             "toml" => Language::Toml,
+            "yml" | "yaml" => Language::Yaml,
             "json" => Language::Json,
             "lua" => Language::Lua,
             "md" | "markdown" => Language::Markdown,
@@ -102,8 +121,11 @@ impl Language {
             "typescript" | "ts" | "tsx" => Language::TypeScript,
             "go" => Language::Go,
             "c" | "h" | "cpp" => Language::C,
+            "php" => Language::Php,
+            "dockerfile" | "docker" => Language::Dockerfile,
             "shell" | "sh" | "bash" | "zsh" => Language::Shell,
             "toml" => Language::Toml,
+            "yaml" | "yml" => Language::Yaml,
             "json" => Language::Json,
             "lua" => Language::Lua,
             "markdown" | "md" => Language::Markdown,
@@ -119,7 +141,11 @@ impl Language {
     fn multiline_strings(self) -> bool {
         matches!(
             self,
-            Language::Python | Language::JavaScript | Language::TypeScript | Language::Go
+            Language::Python
+                | Language::JavaScript
+                | Language::TypeScript
+                | Language::Go
+                | Language::Php
         )
     }
 
@@ -129,8 +155,13 @@ impl Language {
             | Language::JavaScript
             | Language::TypeScript
             | Language::Go
-            | Language::C => Some("//"),
-            Language::Python | Language::Shell | Language::Toml => Some("#"),
+            | Language::C
+            | Language::Php => Some("//"),
+            Language::Python
+            | Language::Shell
+            | Language::Toml
+            | Language::Dockerfile
+            | Language::Yaml => Some("#"),
             Language::Lua => Some("--"),
             _ => None,
         }
@@ -143,9 +174,15 @@ impl Language {
             Language::JavaScript | Language::TypeScript => JS_KEYWORDS,
             Language::Go => GO_KEYWORDS,
             Language::C => C_KEYWORDS,
+            Language::Php => PHP_KEYWORDS,
+            Language::Dockerfile => DOCKERFILE_KEYWORDS,
             Language::Shell => SHELL_KEYWORDS,
-            Language::Toml | Language::Json | Language::Markdown | Language::Unknown => &[],
             Language::Lua => LUA_KEYWORDS,
+            Language::Toml
+            | Language::Yaml
+            | Language::Json
+            | Language::Markdown
+            | Language::Unknown => &[],
         }
     }
 
@@ -156,6 +193,7 @@ impl Language {
             Language::JavaScript | Language::TypeScript => ch == '"' || ch == '\'' || ch == '`',
             Language::Go => ch == '"' || ch == '\'' || ch == '`',
             Language::C => ch == '"' || ch == '\'',
+            Language::Php | Language::Dockerfile | Language::Yaml => ch == '"' || ch == '\'',
             Language::Shell => ch == '"' || ch == '\'',
             Language::Toml => ch == '"' || ch == '\'',
             Language::Json => ch == '"',
@@ -171,7 +209,8 @@ impl Language {
             | Language::JavaScript
             | Language::TypeScript
             | Language::Go
-            | Language::C => Some(("/*", "*/")),
+            | Language::C
+            | Language::Php => Some(("/*", "*/")),
             Language::Lua => Some(("--[[", "]]")),
             Language::Markdown => Some(("<!--", "-->")),
             _ => None,
@@ -186,6 +225,7 @@ impl Language {
                 | Language::TypeScript
                 | Language::Go
                 | Language::C
+                | Language::Php
         )
     }
 }
@@ -282,6 +322,101 @@ const C_KEYWORDS: &[&str] = &[
     "enum", "extern", "float", "for", "goto", "if", "inline", "int", "long", "register", "return",
     "short", "signed", "sizeof", "static", "struct", "switch", "typedef", "union", "unsigned",
     "void", "volatile", "while",
+];
+const PHP_KEYWORDS: &[&str] = &[
+    "abstract",
+    "and",
+    "array",
+    "as",
+    "break",
+    "callable",
+    "case",
+    "catch",
+    "class",
+    "clone",
+    "const",
+    "continue",
+    "declare",
+    "default",
+    "do",
+    "echo",
+    "else",
+    "elseif",
+    "empty",
+    "enddeclare",
+    "endfor",
+    "endforeach",
+    "endif",
+    "endswitch",
+    "endwhile",
+    "enum",
+    "eval",
+    "exit",
+    "extends",
+    "final",
+    "finally",
+    "fn",
+    "for",
+    "foreach",
+    "function",
+    "global",
+    "goto",
+    "if",
+    "implements",
+    "include",
+    "include_once",
+    "instanceof",
+    "insteadof",
+    "interface",
+    "isset",
+    "list",
+    "match",
+    "namespace",
+    "new",
+    "or",
+    "parent",
+    "print",
+    "private",
+    "protected",
+    "public",
+    "readonly",
+    "require",
+    "require_once",
+    "return",
+    "self",
+    "static",
+    "switch",
+    "throw",
+    "trait",
+    "try",
+    "unset",
+    "use",
+    "var",
+    "while",
+    "xor",
+    "yield",
+];
+const DOCKERFILE_KEYWORDS: &[&str] = &[
+    "FROM",
+    "AS",
+    "RUN",
+    "CMD",
+    "LABEL",
+    "EXPOSE",
+    "ENV",
+    "ADD",
+    "COPY",
+    "ENTRYPOINT",
+    "VOLUME",
+    "USER",
+    "WORKDIR",
+    "ARG",
+    "ONBUILD",
+    "STOPSIGNAL",
+    "HEALTHCHECK",
+    "SHELL",
+    "MAINTAINER",
+    "CROSS_BUILD",
 ];
 const LUA_KEYWORDS: &[&str] = &[
     "and", "break", "do", "else", "elseif", "end", "false", "for", "function", "goto", "if", "in",
@@ -444,7 +579,11 @@ fn scan_normal(language: Language, chars: &[char], start: usize) -> (Vec<Span>, 
             index = end;
             continue;
         }
-        if language == Language::Shell && ch == '$' {
+        if matches!(
+            language,
+            Language::Shell | Language::Dockerfile | Language::Php
+        ) && ch == '$'
+        {
             let end = identifier_end(chars, index + 1).max(index + 1);
             spans.push(Span {
                 start: index,
@@ -777,6 +916,35 @@ mod tests {
             Language::from_path(Some(Path::new("a.toml"))),
             Language::Toml
         );
+        assert_eq!(Language::from_path(Some(Path::new("a.php"))), Language::Php);
+        assert_eq!(
+            Language::from_path(Some(Path::new("a.phtml"))),
+            Language::Php
+        );
+        assert_eq!(
+            Language::from_path(Some(Path::new("a.yml"))),
+            Language::Yaml
+        );
+        assert_eq!(
+            Language::from_path(Some(Path::new("a.YAML"))),
+            Language::Yaml
+        );
+        assert_eq!(
+            Language::from_path(Some(Path::new("Dockerfile"))),
+            Language::Dockerfile
+        );
+        assert_eq!(
+            Language::from_path(Some(Path::new("Dockerfile.dev"))),
+            Language::Dockerfile
+        );
+        assert_eq!(
+            Language::from_path(Some(Path::new("Containerfile"))),
+            Language::Dockerfile
+        );
+        assert_eq!(
+            Language::from_path(Some(Path::new("app.dockerfile"))),
+            Language::Dockerfile
+        );
         assert_eq!(
             Language::from_path(Some(Path::new("a.xyz"))),
             Language::Unknown
@@ -830,6 +998,28 @@ mod tests {
         assert!(shell.contains(&("echo".to_string(), TokenKind::Keyword)));
         assert!(shell.contains(&("$HOME".to_string(), TokenKind::Constant)));
         assert!(shell.contains(&("# home".to_string(), TokenKind::Comment)));
+    }
+
+    #[test]
+    fn php_dockerfile_and_yaml_lexers_color_their_syntax() {
+        let php = kinds(
+            Language::Php,
+            "function greet($name) { return \"hi\"; } // c",
+        );
+        assert!(php.contains(&("function".to_string(), TokenKind::Keyword)));
+        assert!(php.contains(&("greet".to_string(), TokenKind::Function)));
+        assert!(php.contains(&("$name".to_string(), TokenKind::Constant)));
+        assert!(php.contains(&("\"hi\"".to_string(), TokenKind::String)));
+        assert!(php.contains(&("// c".to_string(), TokenKind::Comment)));
+
+        let docker = kinds(Language::Dockerfile, "RUN echo \"hi\" # note");
+        assert!(docker.contains(&("RUN".to_string(), TokenKind::Keyword)));
+        assert!(docker.contains(&("\"hi\"".to_string(), TokenKind::String)));
+        assert!(docker.contains(&("# note".to_string(), TokenKind::Comment)));
+
+        let yaml = kinds(Language::Yaml, "name: \"demo\" # note");
+        assert!(yaml.contains(&("\"demo\"".to_string(), TokenKind::String)));
+        assert!(yaml.contains(&("# note".to_string(), TokenKind::Comment)));
     }
 
     #[test]

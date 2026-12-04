@@ -14,6 +14,65 @@ use tree_sitter::{Node, Parser, Point, Query, QueryCursor, StreamingIterator, Tr
 
 use super::{Language, Span, TokenKind};
 
+/// The Dockerfile crate does not export its query, so keep the upstream
+/// highlights here.
+const DOCKERFILE_HIGHLIGHTS: &str = r#"
+[
+    "FROM"
+    "AS"
+    "RUN"
+    "CMD"
+    "LABEL"
+    "EXPOSE"
+    "ENV"
+    "ADD"
+    "COPY"
+    "ENTRYPOINT"
+    "VOLUME"
+    "USER"
+    "WORKDIR"
+    "ARG"
+    "ONBUILD"
+    "STOPSIGNAL"
+    "HEALTHCHECK"
+    "SHELL"
+    "MAINTAINER"
+    "CROSS_BUILD"
+    (heredoc_marker)
+    (heredoc_end)
+] @keyword
+
+[
+    ":"
+    "@"
+] @operator
+
+(comment) @comment
+
+(image_spec
+    (image_tag
+        ":" @punctuation.special)
+    (image_digest
+        "@" @punctuation.special))
+
+[
+    (double_quoted_string)
+    (single_quoted_string)
+    (json_string)
+    (heredoc_line)
+] @string
+
+(expansion
+    [
+        "$"
+        "{"
+        "}"
+    ] @punctuation.special) @none
+
+((variable) @constant
+    (#match? @constant "^[A-Z][A-Z_0-9]*$"))
+"#;
+
 struct Grammar {
     language: tree_sitter::Language,
     query: Query,
@@ -67,6 +126,21 @@ static GRAMMARS: LazyLock<HashMap<Language, Grammar>> = LazyLock::new(|| {
         Language::C,
         tree_sitter_c::LANGUAGE.into(),
         tree_sitter_c::HIGHLIGHT_QUERY,
+    );
+    add(
+        Language::Php,
+        tree_sitter_php::LANGUAGE_PHP.into(),
+        tree_sitter_php::HIGHLIGHTS_QUERY,
+    );
+    add(
+        Language::Dockerfile,
+        tree_sitter_dockerfile_updated::language(),
+        DOCKERFILE_HIGHLIGHTS,
+    );
+    add(
+        Language::Yaml,
+        tree_sitter_yaml::LANGUAGE.into(),
+        tree_sitter_yaml::HIGHLIGHTS_QUERY,
     );
     add(
         Language::Shell,
@@ -674,8 +748,11 @@ mod tests {
             Language::TypeScript,
             Language::Go,
             Language::C,
+            Language::Php,
+            Language::Dockerfile,
             Language::Shell,
             Language::Toml,
+            Language::Yaml,
             Language::Json,
             Language::Lua,
             Language::Markdown,

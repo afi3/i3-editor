@@ -1242,8 +1242,9 @@ Colors accept `#rgb`, `#rrggbb`, `indexed:0..255`, or names such as `reset`,
 
 ### Syntax highlighting
 
-Rust, Python, JavaScript/TypeScript, Go, C, Shell, TOML, JSON, and Markdown are
-highlighted from tree-sitter parse trees. The grammar's highlight query decides
+Rust, Python, JavaScript/TypeScript, Go, C, PHP, Shell, TOML, YAML, JSON,
+Dockerfile, and Markdown are highlighted from tree-sitter parse trees. The
+grammar's highlight query decides
 the token kind, so Rust raw strings, shell heredocs, nested block comments, and
 template literals keep their color across line breaks, and identifiers are
 classified by their role in the tree rather than by naming convention. Each
@@ -1260,7 +1261,9 @@ parsed with the language named in its info string, so Rust, Python, Shell, TOML,
 JSON, and the other supported languages are highlighted structurally inside the
 fence. These secondary trees are cached by byte offset and dropped on edit.
 
-Files with other extensions render in the theme foreground.
+Files with other extensions render in the theme foreground. Dockerfile and
+Containerfile are detected by name, including `Dockerfile.dev` and
+`*.dockerfile`.
 
 Known limit: an unknown fence language stays plain text.
 

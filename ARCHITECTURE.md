@@ -143,8 +143,9 @@ Ratatui writes the style it is given per cell, so a `Style::default()` span woul
 erase a themed background.
 
 **Syntax highlighting is structural.** `syntax::tree` owns a tree-sitter parser
-per document; Rust, Python, JavaScript/TypeScript, Go, C, Shell, TOML, JSON, and
-Markdown load their highlight queries once in a `LazyLock`. `Document` hands every
+per document; Rust, Python, JavaScript/TypeScript, Go, C, PHP, Shell, TOML, YAML,
+JSON, Dockerfile, and Markdown load their highlight queries once in a `LazyLock`.
+`Document` hands every
 insert and removal to the tree as an `InputEdit`, so the next frame reparses only
 the changed region; the query cursor is bounded to the visible byte range.
 Captures map to `TokenKind` by capture-name prefix, and numbers captured as
