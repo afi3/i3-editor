@@ -1,17 +1,20 @@
 //! AI panel input, bounded MCP tool loop, and transcript.
 
+use nucleo::pattern::{CaseMatching, Normalization, Pattern};
+use nucleo::{Config, Matcher};
 use ratatui::crossterm::event::KeyCode;
 use serde_json::{Value, json};
 
 use crate::command::Command;
 use crate::input::{KeyCombo, PromptKind, PromptState};
 use crate::mcp::ToolContent;
-use crate::state::{AiToolCall, AiWaiting, HelpView, InputMode};
+use crate::state::{AiToolCall, AiWaiting, HelpView, InputMode, MentionPopup};
 
 use super::App;
 
 const MAX_ROUNDS: usize = 8;
 const MAX_MENTIONS: usize = 8;
+const MAX_MENTION_SUGGESTIONS: usize = 8;
 const IDLE_COMPACT_PERCENT: usize = 75;
 
 /// Fixed harness instructions; workspace rules are appended when enabled.
@@ -82,6 +85,7 @@ impl App {
         if self.state.ai.visible {
             self.state.ai.visible = false;
             self.state.ai.focused = false;
+            self.state.ai.mention = None;
         } else {
             self.open_ai();
         }
@@ -285,6 +289,9 @@ impl App {
                 _ => {}
             }
         }
+        if self.handle_mention_key(combo) {
+            return;
+        }
         let last = crate::ui::ai::max_scroll(&self.state);
         match combo.code {
             KeyCode::Up => {
@@ -316,8 +323,10 @@ impl App {
     }
 
     fn handle_ai_input(&mut self, combo: KeyCombo) {
+        let mut edited = false;
         match combo.code {
             KeyCode::Esc => {
+                self.state.ai.mention = None;
                 self.state.ai.focused = false;
             }
             KeyCode::Enter
@@ -327,6 +336,7 @@ impl App {
                 ) =>
             {
                 insert_ai_char(self, '\n');
+                edited = true;
             }
             KeyCode::Char('j')
                 if combo
@@ -334,6 +344,7 @@ impl App {
                     .contains(ratatui::crossterm::event::KeyModifiers::CONTROL) =>
             {
                 insert_ai_char(self, '\n');
+                edited = true;
             }
             KeyCode::Enter => self.submit_panel_input(),
             KeyCode::Backspace => {
@@ -342,6 +353,7 @@ impl App {
                     let next = char_byte(&self.state.ai.input, self.state.ai.cursor);
                     self.state.ai.input.replace_range(byte..next, "");
                     self.state.ai.cursor -= 1;
+                    edited = true;
                 }
             }
             KeyCode::Delete => {
@@ -349,12 +361,17 @@ impl App {
                 let next = char_byte(&self.state.ai.input, self.state.ai.cursor + 1);
                 if byte < next {
                     self.state.ai.input.replace_range(byte..next, "");
+                    edited = true;
                 }
             }
-            KeyCode::Left => self.state.ai.cursor = self.state.ai.cursor.saturating_sub(1),
+            KeyCode::Left => {
+                self.state.ai.cursor = self.state.ai.cursor.saturating_sub(1);
+                edited = true;
+            }
             KeyCode::Right => {
                 self.state.ai.cursor =
-                    (self.state.ai.cursor + 1).min(self.state.ai.input.chars().count())
+                    (self.state.ai.cursor + 1).min(self.state.ai.input.chars().count());
+                edited = true;
             }
             KeyCode::Char(ch)
                 if !combo.mods.intersects(
@@ -365,8 +382,12 @@ impl App {
                 let byte = char_byte(&self.state.ai.input, self.state.ai.cursor);
                 self.state.ai.input.insert(byte, ch);
                 self.state.ai.cursor += 1;
+                edited = true;
             }
             _ => {}
+        }
+        if edited {
+            self.refresh_mention_popup();
         }
     }
 
@@ -375,6 +396,148 @@ impl App {
         let byte = char_byte(&self.state.ai.input, self.state.ai.cursor);
         self.state.ai.input.insert_str(byte, text);
         self.state.ai.cursor += text.chars().count();
+        self.refresh_mention_popup();
+        self.dirty = true;
+    }
+
+    /// Recompute the `@path` token under the composer cursor and its file
+    /// suggestions. An active token keeps the popup open even with no matches.
+    pub(crate) fn refresh_mention_popup(&mut self) {
+        let Some((start, end, query)) = self.mention_token() else {
+            self.state.ai.mention = None;
+            return;
+        };
+        if self.state.ai.mention.is_none() {
+            let files = self.quick_open_candidates();
+            self.state.ai.mention = Some(MentionPopup {
+                start,
+                end,
+                query: String::new(),
+                selected: 0,
+                candidates: Vec::new(),
+                files,
+            });
+        }
+        let Some(popup) = self.state.ai.mention.as_mut() else {
+            return;
+        };
+        popup.start = start;
+        popup.end = end;
+        if popup.query != query {
+            popup.query = query;
+            popup.selected = 0;
+        }
+        popup.refilter();
+    }
+
+    fn mention_token(&self) -> Option<(usize, usize, String)> {
+        let chars: Vec<char> = self.state.ai.input.chars().collect();
+        let cursor = self.state.ai.cursor.min(chars.len());
+        let mut index = cursor;
+        let mut start = None;
+        while index > 0 {
+            let ch = chars[index - 1];
+            if ch == '@' {
+                let before = index.checked_sub(2).map(|before| chars[before]);
+                if before.is_none_or(|before| {
+                    before.is_whitespace() || matches!(before, '(' | '[' | '{' | '"' | '\'')
+                }) {
+                    start = Some(index - 1);
+                }
+                break;
+            }
+            if mention_delimiter(ch) {
+                break;
+            }
+            index -= 1;
+        }
+        let at = start?;
+        let mut end = at + 1;
+        while end < chars.len() && !mention_delimiter(chars[end]) {
+            end += 1;
+        }
+        let mut path_end = end;
+        let token: String = chars[at + 1..end].iter().collect();
+        if let Some((base, suffix)) = token.rsplit_once(':')
+            && parse_mention_range(suffix).is_some()
+        {
+            path_end = at + 1 + base.chars().count();
+        }
+        if cursor < at + 1 || cursor > path_end {
+            return None;
+        }
+        let query = chars[at + 1..cursor].iter().collect();
+        Some((at + 1, path_end, query))
+    }
+
+    fn handle_mention_key(&mut self, combo: KeyCombo) -> bool {
+        if self.state.ai.mention.is_none() {
+            return false;
+        }
+        match combo.code {
+            KeyCode::Esc => {
+                self.state.ai.mention = None;
+                true
+            }
+            KeyCode::Up => {
+                if let Some(popup) = self.state.ai.mention.as_mut() {
+                    popup.selected = popup.selected.saturating_sub(1);
+                }
+                true
+            }
+            KeyCode::Down => {
+                if let Some(popup) = self.state.ai.mention.as_mut() {
+                    popup.selected =
+                        (popup.selected + 1).min(popup.candidates.len().saturating_sub(1));
+                }
+                true
+            }
+            KeyCode::Tab if self.mention_has_candidate() => {
+                self.accept_mention();
+                true
+            }
+            KeyCode::Tab => false,
+            KeyCode::Enter
+                if !combo.mods.intersects(
+                    ratatui::crossterm::event::KeyModifiers::SHIFT
+                        | ratatui::crossterm::event::KeyModifiers::ALT,
+                ) && self.mention_has_candidate() =>
+            {
+                self.accept_mention();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn mention_has_candidate(&self) -> bool {
+        self.state
+            .ai
+            .mention
+            .as_ref()
+            .is_some_and(|popup| !popup.candidates.is_empty())
+    }
+
+    fn accept_mention(&mut self) {
+        let Some(popup) = self.state.ai.mention.take() else {
+            return;
+        };
+        let Some(path) = popup.candidates.get(popup.selected).cloned() else {
+            return;
+        };
+        let chars = self.state.ai.input.chars().count();
+        let start = popup.start.min(chars);
+        let end = popup.end.min(chars);
+        if start > end {
+            return;
+        }
+        let start_byte = char_byte(&self.state.ai.input, start);
+        let end_byte = char_byte(&self.state.ai.input, end);
+        self.state
+            .ai
+            .input
+            .replace_range(start_byte..end_byte, &path);
+        self.state.ai.cursor = start + path.chars().count();
         self.dirty = true;
     }
 
@@ -2220,6 +2383,7 @@ impl App {
     fn consume_ai_input(&mut self, question: &str) {
         self.state.ai.input.clear();
         self.state.ai.cursor = 0;
+        self.state.ai.mention = None;
         self.state.ai.scroll = 0;
         self.state.ai.scroll_x = 0;
         self.state.ai.follow = true;
@@ -5466,6 +5630,60 @@ pub(crate) fn manual_compaction_dropped(
     compact.max_history_turns = compact.max_history_turns.clamp(1, 2);
     compact.max_context_tokens = 1;
     crate::ai::trim_plan(messages, &[], &compact).dropped
+}
+
+fn mention_delimiter(ch: char) -> bool {
+    ch.is_whitespace()
+        || matches!(
+            ch,
+            ')' | ']' | '}' | ',' | ';' | '!' | '?' | '"' | '\'' | '<' | '>'
+        )
+}
+
+struct MentionCandidate<'a> {
+    index: usize,
+    text: &'a str,
+}
+
+impl AsRef<str> for MentionCandidate<'_> {
+    fn as_ref(&self) -> &str {
+        self.text
+    }
+}
+
+impl MentionPopup {
+    fn refilter(&mut self) {
+        if self.query.is_empty() {
+            self.candidates = self
+                .files
+                .iter()
+                .take(MAX_MENTION_SUGGESTIONS)
+                .cloned()
+                .collect();
+        } else {
+            let pattern = Pattern::parse(&self.query, CaseMatching::Smart, Normalization::Smart);
+            let mut matcher = Matcher::new(Config::DEFAULT);
+            let scored = pattern.match_list(
+                self.files
+                    .iter()
+                    .enumerate()
+                    .map(|(index, text)| MentionCandidate { index, text }),
+                &mut matcher,
+            );
+            let indices: Vec<usize> = scored
+                .into_iter()
+                .take(MAX_MENTION_SUGGESTIONS)
+                .map(|(candidate, _score)| candidate.index)
+                .collect();
+            self.candidates = indices
+                .into_iter()
+                .map(|index| self.files[index].clone())
+                .collect();
+        }
+        if self.selected >= self.candidates.len() {
+            self.selected = self.candidates.len().saturating_sub(1);
+        }
+    }
 }
 
 fn parse_mention_range(suffix: &str) -> Option<(usize, usize)> {

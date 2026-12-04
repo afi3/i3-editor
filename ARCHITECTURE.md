@@ -637,7 +637,10 @@ six-hex line hashes, and atomic writes; dirty open buffers are rejected and
 clean buffers reload after an edit. `native/list_dir` renders the bounded,
 ignore-aware workspace tree, and the dynamic system block names the root so
 paths in tool calls are unambiguous. `native/search` walks with `ignore` and
-matches per-line regexes without spawning `grep`. Native edit and write plans render a
+matches per-line regexes without spawning `grep`. The AI composer resolves an
+`@path` token against the same quick-open index and draws a bounded fuzzy picker
+above the input row; accepting one rewrites only the path, leaving a `:range`
+suffix intact. Native edit and write plans render a
 compact diff before confirmation, and successful operations push an undo record;
 `ai_undo_edit` restores or removes the file only while the post-edit snapshot
 still matches.

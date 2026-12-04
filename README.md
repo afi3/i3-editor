@@ -662,8 +662,10 @@ is unavailable; MCP servers are not sandboxed by this option.
   context is prefixed to the next user message as explicit `<context>` blocks
   and is consumed by that turn. Typing `@src/main.rs` in a question attaches
   that workspace file inline, up to eight mentions per turn; `@src/main.rs:10-20`
-  or `:10` attaches only those 1-based lines. Missing paths are reported in the
-  transcript, duplicates collapse, and emails are ignored.
+  or `:10` attaches only those 1-based lines. Typing `@` opens a fuzzy picker of
+  workspace files: Up/Down selects, Enter or Tab inserts the path, and Esc
+  closes the picker without leaving the composer. Missing paths are reported in
+  the transcript, duplicates collapse, and emails are ignored.
 - With `auto_context = true`, `ai_index_project` must have built the path index.
   On submit, the harness attaches matching indexed files by path/name terms,
   up to `auto_context_files` and `auto_context_chars`; explicit attachments

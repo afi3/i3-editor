@@ -324,6 +324,19 @@ pub struct AiAttachment {
     pub text: String,
 }
 
+/// File suggestions for an `@path` token in the AI composer.
+#[derive(Clone, Debug, Default)]
+pub struct MentionPopup {
+    /// Char index where the replaceable path starts (just after `@`).
+    pub start: usize,
+    /// Char index where the replaceable path ends (before a `:range` suffix).
+    pub end: usize,
+    pub query: String,
+    pub selected: usize,
+    pub candidates: Vec<String>,
+    pub(crate) files: Vec<String>,
+}
+
 #[derive(Debug)]
 pub struct AiPanel {
     pub visible: bool,
@@ -352,6 +365,7 @@ pub struct AiPanel {
     pub rounds: usize,
     pub queued_question: Option<String>,
     pub attachments: Vec<AiAttachment>,
+    pub mention: Option<MentionPopup>,
     pub tool_map: std::collections::BTreeMap<String, (String, String)>,
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
@@ -383,6 +397,7 @@ impl Default for AiPanel {
             rounds: 0,
             queued_question: None,
             attachments: Vec::new(),
+            mention: None,
             tool_map: std::collections::BTreeMap::new(),
             prompt_tokens: 0,
             completion_tokens: 0,

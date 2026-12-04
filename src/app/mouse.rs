@@ -114,6 +114,7 @@ impl App {
             return;
         }
         self.state.ai.focused = false;
+        self.state.ai.mention = None;
         if contains(self.state.ui.workspace_bar, mouse.column, mouse.row) {
             if let Some(index) = self
                 .state

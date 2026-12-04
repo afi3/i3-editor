@@ -3769,6 +3769,83 @@ fn at_mentions_attach_workspace_files_and_ignore_email() {
 }
 
 #[test]
+fn typing_at_shows_file_suggestions_and_enter_accepts() {
+    use ratatui::crossterm::event::KeyCode;
+
+    let (mut app, dir) = fixture("x\n");
+    std::fs::write(dir.join("alpha.rs"), "fn main() {}\n").expect("alpha");
+    app.dispatch(Command::AiChat).expect("open ai");
+
+    press(&mut app, KeyCode::Char('@'));
+    let popup = app.state.ai.mention.as_ref().expect("suggestions");
+    assert!(
+        popup.candidates.iter().any(|path| path == "alpha.rs"),
+        "{:?}",
+        popup.candidates
+    );
+
+    for ch in "alp".chars() {
+        press(&mut app, KeyCode::Char(ch));
+    }
+    let popup = app.state.ai.mention.as_ref().expect("filtered");
+    assert_eq!(
+        popup.candidates.first().map(String::as_str),
+        Some("alpha.rs")
+    );
+
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.state.ai.input, "@alpha.rs");
+    assert!(app.state.ai.mention.is_none());
+    assert!(
+        app.state.ai.conversation.is_empty(),
+        "Enter must accept the suggestion, not send the question"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn mention_suggestions_move_with_arrows_keep_ranges_and_close_on_escape() {
+    use ratatui::crossterm::event::KeyCode;
+
+    let (mut app, dir) = fixture("x\n");
+    std::fs::write(dir.join("alpha.rs"), "fn main() {}\n").expect("alpha");
+    app.dispatch(Command::AiChat).expect("open ai");
+
+    app.state.ai.input = "@".to_string();
+    app.state.ai.cursor = 1;
+    app.refresh_mention_popup();
+    let popup = app.state.ai.mention.as_ref().expect("suggestions");
+    assert_eq!(
+        popup.candidates.iter().take(2).cloned().collect::<Vec<_>>(),
+        vec!["alpha.rs".to_string(), "note.txt".to_string()]
+    );
+
+    press(&mut app, KeyCode::Down);
+    assert_eq!(
+        app.state.ai.mention.as_ref().map(|popup| popup.selected),
+        Some(1)
+    );
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.state.ai.input, "@note.txt");
+
+    app.state.ai.input = "@note:2".to_string();
+    app.state.ai.cursor = 5;
+    app.refresh_mention_popup();
+    assert!(app.state.ai.mention.is_some());
+    press(&mut app, KeyCode::Esc);
+    assert!(app.state.ai.mention.is_none());
+    assert!(
+        app.state.ai.focused,
+        "Escape must only close the suggestions"
+    );
+
+    app.refresh_mention_popup();
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.state.ai.input, "@note.txt:2", "keep the line range");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn plan_mode_offers_read_only_tools_and_blocks_writes() {
     let (mut app, dir) = fixture("x\n");
     let target = dir.join("target.txt");

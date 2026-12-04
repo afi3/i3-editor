@@ -4,7 +4,7 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph};
+use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 
 use crate::state::AppState;
 
@@ -117,6 +117,48 @@ pub fn render(frame: &mut Frame, state: &AppState) {
             frame.set_cursor_position((x, y));
         }
     }
+    if focused && let Some(mention) = &panel.mention {
+        render_mention_popup(frame, state, mention, inner, input_y);
+    }
+}
+
+fn render_mention_popup(
+    frame: &mut Frame,
+    state: &AppState,
+    mention: &crate::state::MentionPopup,
+    inner: Rect,
+    input_y: u16,
+) {
+    let rows = mention.candidates.len().min(8) as u16;
+    let available = input_y.saturating_sub(inner.y);
+    let height = (rows + 2).min(available);
+    if rows == 0 || height < 3 {
+        return;
+    }
+    let area = Rect::new(inner.x, input_y - height, inner.width, height);
+    frame.render_widget(Clear, area);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(state.theme.border_active))
+        .title(" files ")
+        .style(state.theme.base());
+    let list = block.inner(area);
+    frame.render_widget(block, area);
+    let lines: Vec<Line> = mention
+        .candidates
+        .iter()
+        .take((height - 2) as usize)
+        .enumerate()
+        .map(|(index, path)| {
+            let style = if index == mention.selected {
+                state.theme.selection_style()
+            } else {
+                state.theme.base()
+            };
+            Line::from(Span::styled(path.clone(), style))
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(lines), list);
 }
 
 struct InputDisplay {

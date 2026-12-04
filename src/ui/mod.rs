@@ -637,6 +637,27 @@ mod tests {
     }
 
     #[test]
+    fn renders_mention_file_suggestions() {
+        let (mut state, dir) = state("x\n");
+        state.ai.visible = true;
+        state.ai.focused = true;
+        state.ai.input = "@sug".to_string();
+        state.ai.cursor = 4;
+        state.ai.mention = Some(crate::state::MentionPopup {
+            start: 1,
+            end: 4,
+            query: "sug".to_string(),
+            selected: 0,
+            candidates: vec!["suggested-file.rs".to_string()],
+            files: Vec::new(),
+        });
+        let screen = draw(&mut state, 100, 24);
+        assert!(screen.contains("suggested-file.rs"), "{screen}");
+        assert!(screen.contains(" files "), "{screen}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn renders_markdown_blocks_and_inline_styles() {
         let (mut state, dir) = state("x\n");
         state.ai.visible = true;
