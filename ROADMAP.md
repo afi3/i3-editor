@@ -15,8 +15,10 @@ implemented and verified before the next one started.
   work after `v0.2.2` ships as `v0.2.3`, `v0.2.4`, and so on; `v0.2.4` is the
   AI panel follow-up, and `v0.2.5` fixes the explorer watcher panic on paths
   outside the workspace root. `v0.2.6` turns `ai_set_model` into a provider and
-  model picker. No `v0.3.0` is planned. Supported run targets are
-  macOS and Linux.
+  model picker. `v0.2.7` adds explorer-led panel selection, PHP/Dockerfile/YAML
+  highlighting, a bounded `list_dir` tool, `@mention` file suggestions, and
+  transcript colors with fullscreen. No `v0.3.0` is planned. Supported run
+  targets are macOS and Linux.
 
 ## Phase 1 — Terminal foundation and pane skeleton: done
 
@@ -1399,3 +1401,79 @@ right. No new dependency; `config.toml` gains an optional per-provider
 - [x] `cargo fmt --check` -> clean.
 - [x] The tagged release installs and reports `i3-editor 0.2.6`; the aarch64
       macOS asset passes its SHA-256 and `install.sh --version 0.2.6` installs it.
+
+## Post-v0.2.6 — daily-driver slices: done
+
+Landed on 2026-12-04 and 2026-12-05; released in v0.2.7.
+
+- **Panel selection layer** (2026-12-04). Startup selects the explorer instead
+  of entering it: arrows move between panels, Enter enters the focused panel,
+  Esc returns to selection, and the status bar shows `NAV` while selecting.
+  Typing, explorer shortcuts, plugin keys, and paste reach a panel only after
+  Enter; a file argument still starts in the editor. Clicking a panel focuses
+  and enters it, and opening a document enters its pane. Covered by
+  `startup_focuses_the_explorer_for_panel_selection`,
+  `a_file_argument_starts_in_the_editor`,
+  `panel_selection_moves_focus_without_touching_the_buffer`,
+  `typing_waits_for_enter_and_escape_returns_to_selection`,
+  `explorer_enter_enters_the_tree_then_opens_the_selected_file`, and
+  `clicking_a_pane_enters_it`.
+- **PHP, Dockerfile, and YAML highlighting** (2026-12-04). Adds `Php`,
+  `Dockerfile`, and `Yaml` languages with tree-sitter grammars and highlight
+  queries, plus lexer fallbacks for fenced snippets. Dockerfile and
+  Containerfile are detected by name, including `Dockerfile.*`,
+  `Containerfile.*`, and `*.dockerfile`. New dependencies:
+  `tree-sitter-php` and `tree-sitter-dockerfile-updated`; `tree-sitter-yaml`
+  already existed for Markdown front matter. Covered by
+  `structural_spans_cover_php_yaml_and_dockerfile` and
+  `php_dockerfile_and_yaml_lexers_color_their_syntax`.
+- **Bounded `list_dir` tool** (2026-12-04). `native__list_dir` lists depth 1–3
+  (200 entries by default) with ignore filtering and a workspace boundary;
+  read-only subagents get the same tool. The dynamic system block names the
+  workspace root and tells the model to inspect before answering. Covered by
+  `list_dir_lists_each_level_and_honors_ignores`,
+  `list_dir_is_offered_and_the_root_is_in_the_context`, and `list_dir_schema`.
+- **Workspace file mentions** (2026-12-04). An `@path` token in the AI composer
+  opens a fuzzy, ignore-aware file picker (at most eight rows): Up/Down select,
+  Enter/Tab insert, Esc closes without leaving the composer, and a `:range`
+  suffix survives insertion. The picker renders above the input row and clears
+  when the panel hides or loses focus. Covered by
+  `typing_at_shows_file_suggestions_and_enter_accepts`,
+  `mention_suggestions_move_with_arrows_keep_ranges_and_close_on_escape`, and
+  `renders_mention_file_suggestions`.
+- **AI transcript colors, scrolling, and fullscreen** (2026-12-05). Markdown
+  headings and bold text use the theme accent; fenced code is syntax-highlighted
+  from its info string (TOML keys included) with multi-line lexer state. Each
+  pump follows new output, scroll changes mark the panel dirty, max scroll uses
+  the real transcript height, and approval prompts and decisions stay at the
+  bottom. `ai_fullscreen` hides the explorer, panes, and shell; Escape restores.
+  Covered by `headings_and_bold_use_the_accent_color`,
+  `fenced_code_uses_syntax_colors`,
+  `max_scroll_matches_the_visible_transcript_height`,
+  `pump_ai_scrolls_to_the_bottom_and_requests_a_redraw`,
+  `ai_fullscreen_is_a_palette_command_that_opens_and_toggles`, and
+  `ai_fullscreen_uses_the_whole_body`.
+
+Verification: `cargo test` → 773 passed, 1 ignored (766 lib, 6 CLI, 1 PTY);
+`cargo fmt --check` clean; `cargo clippy --all-targets --all-features --locked`
+0 warnings.
+
+## Release v0.2.7 — shipped
+
+Shipped as `v0.2.7` on 2026-12-05. A batch release for the five post-`v0.2.6`
+slices above: explorer-led panel selection, PHP/Dockerfile/YAML highlighting
+with two new grammar dependencies, the bounded `native__list_dir` tool,
+`@mention` file suggestions, and transcript colors with `ai_fullscreen`. No new
+subsystem; the version stays on the `v0.2.x` line.
+
+### Delivery checklist
+
+- [x] Full suite, fmt, and clippy pass.
+- [x] README, ROADMAP, and the docs page updated for this release.
+- [x] Version `0.2.7` and tag `v0.2.7` point at the release commit.
+
+### Acceptance
+
+- [x] `cargo test` -> 773 passed, 1 ignored (766 lib, 6 CLI, 1 PTY).
+- [x] `cargo clippy --all-targets --all-features --locked` -> 0 warnings.
+- [x] `cargo fmt --check` -> clean.
