@@ -1,7 +1,6 @@
 class I3Editor < Formula
   desc "Keyboard-first terminal text editor"
   homepage "https://github.com/afi3/i3-editor"
-  version "0.2.7"
   license "MIT"
 
   on_macos do
