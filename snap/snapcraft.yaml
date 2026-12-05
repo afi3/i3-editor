@@ -1,0 +1,33 @@
+name: i3-editor
+base: core24
+version-script: |
+  sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1
+summary: Keyboard-first terminal text editor with panes, workspaces, LSP, Git, and AI
+description: |
+  i3-editor is a terminal text editor with i3-style tiling panes, tabbed
+  containers, workspaces with their own roots, a file explorer, Git markers and
+  hunk staging, LSP completion and diagnostics, Lua plugins, a built-in shell
+  panel, and an approval-gated AI harness.
+
+  Classic confinement is required because the editor spawns the host's shell,
+  git, language servers, and MCP servers, and edits files anywhere the user
+  opens a workspace.
+grade: stable
+confinement: classic
+license: MIT
+icon: assets/icon/i3-editor-256.png
+website: https://afi3.github.io/i3-editor/
+source-code: https://github.com/afi3/i3-editor
+issues: https://github.com/afi3/i3-editor/issues
+
+apps:
+  i3-editor:
+    command: bin/i3-editor
+
+parts:
+  i3-editor:
+    plugin: rust
+    source: .
+    rust-channel: stable
+    build-packages:
+      - build-essential

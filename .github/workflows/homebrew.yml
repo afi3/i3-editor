@@ -1,0 +1,28 @@
+name: homebrew
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "packaging/homebrew/**"
+      - ".github/workflows/homebrew.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Audit, install, and test the tap formula
+        run: |
+          set -eu
+          brew tap-new afi3/i3-editor
+          tapdir="$(brew --repository)/Library/Taps/afi3/homebrew-i3-editor"
+          mkdir -p "$tapdir/Formula"
+          cp packaging/homebrew/Formula/i3-editor.rb "$tapdir/Formula/i3-editor.rb"
+          brew audit --strict afi3/i3-editor/i3-editor
+          brew install afi3/i3-editor/i3-editor
+          brew test afi3/i3-editor/i3-editor

@@ -1563,6 +1563,13 @@ gh run list --workflow pages.yml -L 1
 
 # 5. verify the updater against the published release
 i3-editor --update
+
+# 6. packaging: a v* tag also builds and publishes Snap revisions when
+#    SNAPCRAFT_STORE_CREDENTIALS is configured; classic confinement needs the
+#    Store review. Refresh the Homebrew tap formula after the assets exist:
+scripts/update-homebrew-formula.sh 0.2.7
+#    copy packaging/homebrew/Formula/i3-editor.rb to afi3/homebrew-i3-editor
+#    (Formula/i3-editor.rb) and push the tap.
 ```
 
 The version in `Cargo.toml` must match the tag. `--update` compares versions, so
