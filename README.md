@@ -50,6 +50,16 @@ curl -fsSL https://raw.githubusercontent.com/afi3/i3-editor/main/install.sh \
 `--uninstall` removes only the binary and reports the configuration directory,
 which stays on disk unless you delete it.
 
+### Homebrew
+
+```bash
+brew tap afi3/i3-editor
+brew install i3-editor
+```
+
+The tap formula installs the release binary for macOS (Intel or Apple Silicon)
+or Linux (x86_64 or aarch64).
+
 ### Self-update
 
 `i3-editor --update` performs the same update without the installer. Releases

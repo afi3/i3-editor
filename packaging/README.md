@@ -1,6 +1,7 @@
 # Packaging
 
-Local packaging sources for i3-editor. Neither channel is published yet.
+Local packaging sources for i3-editor. The Homebrew tap is published; Snap is
+pending Store registration and classic review.
 
 ## Snap
 

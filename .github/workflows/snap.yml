@@ -25,6 +25,12 @@ jobs:
         id: build
         uses: snapcore/action-build@v1
 
+      - name: Smoke-test the snap
+        run: |
+          sudo snap install --dangerous --classic "${{ steps.build.outputs.snap }}"
+          i3-editor --version
+          sudo snap remove i3-editor
+
       - name: Publish to the Snap Store
         if: startsWith(github.ref, 'refs/tags/')
         uses: snapcore/action-publish@v1
