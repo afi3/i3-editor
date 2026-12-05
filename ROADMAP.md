@@ -1588,9 +1588,17 @@ with the joined-wing butterfly icon.
 - [x] Full suite, fmt, and clippy pass.
 - [x] README, ARCHITECTURE, ROADMAP, and the docs page updated.
 - [x] Tag `v0.2.8` points at a commit whose `Cargo.toml` version is `0.2.8`.
+- [x] Release workflow run `47469779556` published four assets plus checksums.
+- [x] Snap workflow run `47469779733` built amd64/arm64 and passed the classic
+      install smoke test; Store publishing waits for credentials and review.
+- [x] Homebrew workflow run `47470528742` passed audit, install, and test for
+      `0.2.8`; the tap formula was updated from the release assets.
+- [x] Pages deployment ran and https://afi3.github.io/i3-editor/ reports v0.2.8.
 
 ### Acceptance
 
 - [x] `cargo test` -> 789 passed, 1 ignored (782 lib, 6 CLI, 1 PTY).
 - [x] `cargo clippy --all-targets --all-features --locked` -> 0 warnings.
 - [x] `cargo fmt --check` -> clean.
+- [x] The tagged release installs and reports `i3-editor 0.2.8`; the aarch64
+      macOS asset passes its SHA-256 and `install.sh --version 0.2.8` installs it.
