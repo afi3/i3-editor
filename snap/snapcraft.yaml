@@ -1,6 +1,6 @@
 name: i3-editor
 base: core24
-version: "0.2.7"
+version: "0.2.8"
 summary: Keyboard-first terminal text editor with panes, workspaces, LSP, Git, and AI
 description: |
   i3-editor is a terminal text editor with i3-style tiling panes, tabbed

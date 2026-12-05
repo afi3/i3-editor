@@ -33,7 +33,7 @@ curl -fsSL https://raw.githubusercontent.com/afi3/i3-editor/main/install.sh \
 
 # pinned version
 curl -fsSL https://raw.githubusercontent.com/afi3/i3-editor/main/install.sh \
-  | sh -s -- --version 0.2.7
+  | sh -s -- --version 0.2.8
 
 # update an existing install (installer or the binary itself)
 i3-editor --update
@@ -1562,13 +1562,13 @@ cargo test
 cargo clippy --all-targets --all-features
 
 # 2. commit, then tag the same commit
-git tag -a v0.2.7 -m "v0.2.7"
+git tag -a v0.2.8 -m "v0.2.8"
 git push origin main
-git push origin v0.2.7
+git push origin v0.2.8
 
 # 3. the release workflow builds four targets and publishes assets:
 #    i3-editor-<target>.tar.gz + .sha256
-gh release view v0.2.7
+gh release view v0.2.8
 
 # 4. the docs page is deployed by .github/workflows/pages.yml whenever a push
 #    touches docs/. Pages uses GitHub Actions as its source (already enabled for
@@ -1581,7 +1581,7 @@ i3-editor --update
 # 6. packaging: a v* tag also builds and publishes Snap revisions when
 #    SNAPCRAFT_STORE_CREDENTIALS is configured; classic confinement needs the
 #    Store review. Refresh the Homebrew tap formula after the assets exist:
-scripts/update-homebrew-formula.sh 0.2.7
+scripts/update-homebrew-formula.sh 0.2.8
 #    copy packaging/homebrew/Formula/i3-editor.rb to afi3/homebrew-i3-editor
 #    (Formula/i3-editor.rb) and push the tap.
 ```

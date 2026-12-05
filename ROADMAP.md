@@ -17,9 +17,9 @@ implemented and verified before the next one started.
   outside the workspace root. `v0.2.6` turns `ai_set_model` into a provider and
   model picker. `v0.2.7` adds explorer-led panel selection, PHP/Dockerfile/YAML
   highlighting, a bounded `list_dir` tool, `@mention` file suggestions, and
-  transcript colors with fullscreen. Per-model `context_window`, `reasoning`,
-  and `input` capabilities land after `v0.2.7`. No `v0.3.0` is planned. Supported
-  run targets are macOS and Linux.
+  transcript colors with fullscreen. `v0.2.8` bundles per-model capabilities,
+  multi-root skill discovery, the pinned TODO widget, and Snap/Homebrew
+  packaging. No `v0.3.0` is planned. Supported run targets are macOS and Linux.
 
 ## Phase 1 — Terminal foundation and pane skeleton: done
 
@@ -1553,3 +1553,44 @@ Landed on 2026-12-05; unreleased.
 Verification: `cargo test` → 789 passed, 1 ignored (782 lib, 6 CLI, 1 PTY);
 `cargo fmt --check` clean; `cargo clippy --all-targets --all-features --locked`
 0 warnings.
+
+
+## Post-v0.2.7 — packaging: landed
+
+Landed on 2026-12-05; released in `v0.2.8`.
+
+- **Butterfly icon** (2026-12-05). The mark joins mirrored 3/E wing outlines at
+  a shared central body; the `I` is a green dot head. Dark, light, and mono SVG
+  masters ship with 512–16 px PNG exports. Covered by visual checks at 16, 32,
+  and 256 px.
+- **Snap** (2026-12-05). `snap/snapcraft.yaml` uses core24 with classic
+  confinement because the editor spawns the host shell, git, language servers,
+  and MCP servers. The `snap` workflow builds amd64 and arm64, installs the snap
+  with `--classic`, checks `--version`, and publishes on tags only when
+  `SNAPCRAFT_STORE_CREDENTIALS` is configured.
+- **Homebrew** (2026-12-05). The `afi3/homebrew-i3-editor` tap installs the
+  release binary for macOS and Linux; `scripts/update-homebrew-formula.sh`
+  rewrites the version and four SHA-256 values from a release. The `homebrew`
+  workflow audits, installs, and tests the formula on macOS.
+
+Verification: Snap run `47467439201` built both architectures and passed the
+install smoke test; Homebrew run `47468006189` passed audit, install, and test.
+
+## Release v0.2.8 — shipped
+
+Shipped as `v0.2.8` on 2026-12-05. A feature release for the post-`v0.2.7`
+slices: per-model context/reasoning/image capabilities, `.agents/skills` and
+`.claude/skills` discovery, the pinned TODO widget, and Snap/Homebrew packaging
+with the joined-wing butterfly icon.
+
+### Delivery checklist
+
+- [x] Full suite, fmt, and clippy pass.
+- [x] README, ARCHITECTURE, ROADMAP, and the docs page updated.
+- [x] Tag `v0.2.8` points at a commit whose `Cargo.toml` version is `0.2.8`.
+
+### Acceptance
+
+- [x] `cargo test` -> 789 passed, 1 ignored (782 lib, 6 CLI, 1 PTY).
+- [x] `cargo clippy --all-targets --all-features --locked` -> 0 warnings.
+- [x] `cargo fmt --check` -> clean.
