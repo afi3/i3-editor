@@ -35,6 +35,43 @@ Publish once:
    servers, and MCP child processes). Until it is approved, installation uses
    `sudo snap install i3-editor --classic`.
 
+### Classic confinement request
+
+The Store asks for a topic in the
+[classic-confinement category](https://forum.snapcraft.io/c/store-requests/classic-confinement/26).
+The forum account needs approval first. Use the supported categories from the
+[guidelines](https://snapcraft.io/docs/reference/administration/reviewing-classic-confinement-snaps):
+IDEs, AI agents running user-directed code, and shells/terminal multiplexers.
+Do not lead with "host git/LSP are required"; host-only tooling is an
+unsupported justification.
+
+Template:
+
+```markdown
+- name: i3-editor
+- description: Keyboard-first terminal text editor with tiling panes,
+  workspaces, LSP, Git, an integrated shell, Lua plugins, and an AI harness.
+- snapcraft: https://github.com/afi3/i3-editor/blob/main/snap/snapcraft.yaml
+- upstream: https://github.com/afi3/i3-editor
+- upstream-relation: I am the upstream author and publisher.
+- supported-category: IDEs; AI agent/assistant that runs arbitrary
+  user-directed code; terminal emulators, multiplexers and shells
+  (integrated shell pane)
+- reasoning: |
+  i3-editor is an IDE-like terminal editor. Its integrated shell pane runs
+  arbitrary commands chosen by the user, and its AI harness executes
+  user-directed tools and MCP servers. The editor also opens workspace roots
+  chosen at runtime and invokes the user's compiler/LSP toolchain. These
+  programs and paths are not known at build time, so they cannot be enumerated
+  or staged. There are no daemons, services, root operations, or privileged
+  helpers; every command and file access is user-initiated.
+
+[x] I understand that strict confinement is generally preferred over classic.
+[x] I've tried the existing interfaces to make the snap work under strict
+    confinement (home, removable-media, system-files, personal-files); they
+    cannot cover arbitrary command execution or arbitrary workspace roots.
+```
+
 Test locally with `snapcraft` inside LXD or Multipass:
 
 ```sh
