@@ -35,6 +35,7 @@ mod structure;
 mod syntax;
 mod terminal;
 mod theme;
+mod todo;
 mod ui;
 mod update;
 mod watch;

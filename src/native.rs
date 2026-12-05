@@ -34,7 +34,7 @@ pub fn capability(tool: &str) -> &'static str {
     match tool {
         "read_file" | "list_dir" | "search" | "read_output" | "git_status" | "git_diff"
         | "git_log" | "lsp_diagnostics" | "lsp_hover" | "lsp_definition" | "lsp_references"
-        | "memory_read" => "read-only",
+        | "memory_read" | "todo" => "read-only",
         "git_stage" | "git_unstage" | "memory_write" => "write",
         "edit_file" | "write_file" | "verify" | "task" | "tasks" | "git_commit" => "destructive",
         _ => "unknown",
@@ -57,6 +57,14 @@ pub fn description(tool: &str) -> &'static str {
         "git_stage" => "Stage one path in the repository",
         "git_unstage" => "Unstage one path in the repository",
         "git_commit" => "Commit the staged changes with a message",
+        _ => lsp_description(tool)
+            .or_else(|| aux_description(tool))
+            .unwrap_or("Native tool"),
+    }
+}
+
+fn lsp_description(tool: &str) -> Option<&'static str> {
+    Some(match tool {
         "lsp_diagnostics" => "Show current language-server diagnostics for open files",
         "lsp_hover" => "Show language-server hover text for an open file position",
         "lsp_definition" => "Show a language-server definition for an open file position",
@@ -69,6 +77,12 @@ pub fn description(tool: &str) -> &'static str {
         "lsp_code_actions" => "List language-server code actions for an open file position",
         "lsp_workspace_diagnostics" => "Pull workspace diagnostics through the language server",
         "lsp_apply_code_action" => "Apply an inline code-action edit for an open file position",
+        _ => return None,
+    })
+}
+
+fn aux_description(tool: &str) -> Option<&'static str> {
+    Some(match tool {
         "mcp_resources" => "List resources from a trusted MCP server",
         "mcp_resource_templates" => "List resource templates from a trusted MCP server",
         "mcp_resource" => "Read one MCP resource by URI",
@@ -76,11 +90,12 @@ pub fn description(tool: &str) -> &'static str {
         "mcp_prompt" => "Render one MCP prompt with optional arguments",
         "memory_read" => "Read the workspace MEMORY.md notes",
         "memory_write" => "Append to or replace the workspace MEMORY.md notes",
+        "todo" => "Replace the pinned TODO checklist; group items with an optional phase",
         "task" => "Run a subagent with its own conversation and budget",
         "tasks" => "Run up to four read-only subagents in parallel",
         "verify" => "Run a configured verification command by name",
-        _ => "Native tool",
-    }
+        _ => return None,
+    })
 }
 
 pub fn tools() -> Vec<(&'static str, Value)> {
@@ -116,6 +131,7 @@ pub fn tools() -> Vec<(&'static str, Value)> {
         ("mcp_prompt", mcp_prompt_schema()),
         ("memory_read", memory_read_schema()),
         ("memory_write", memory_write_schema()),
+        ("todo", todo_schema()),
         ("task", task_schema()),
         ("tasks", tasks_schema()),
     ]
@@ -368,6 +384,31 @@ fn memory_write_schema() -> Value {
             "replace": {"type": "boolean", "description": "Replace instead of appending"}
         },
         "required": ["text"]
+    })
+}
+
+fn todo_schema() -> Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": {
+            "items": {
+                "type": "array",
+                "maxItems": crate::todo::MAX_ITEMS,
+                "description": "Full checklist; replaces the pinned list",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "text": {"type": "string", "description": "One step"},
+                        "done": {"type": "boolean", "description": "Completed"},
+                        "phase": {"type": "string", "description": "Optional group name"}
+                    },
+                    "required": ["text"],
+                    "additionalProperties": false
+                }
+            }
+        },
+        "required": ["items"],
+        "additionalProperties": false
     })
 }
 
@@ -1926,6 +1967,18 @@ mod tests {
         let log = git_log("git", &root, &serde_json::json!({"limit": 5})).expect("log");
         assert!(log.contains("base"), "{log}");
         fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn todo_is_a_read_only_native_tool() {
+        assert_eq!(capability("todo"), "read-only");
+        let schema = tools()
+            .into_iter()
+            .find(|(name, _)| *name == "todo")
+            .map(|(_, schema)| schema)
+            .expect("todo schema");
+        assert_eq!(schema["required"], serde_json::json!(["items"]));
+        assert_eq!(schema["properties"]["items"]["type"], "array");
     }
 
     #[test]

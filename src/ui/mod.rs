@@ -747,6 +747,44 @@ mod tests {
     }
 
     #[test]
+    fn todo_panel_renders_phases_and_shrinks_the_transcript() {
+        let (mut state, dir) = state("x\n");
+        state.ai.visible = true;
+        state.ai.entries = (0..50).map(|index| format!("line {index}")).collect();
+        let before = crate::ui::ai::max_scroll(&state);
+        state.ai.todo = crate::todo::TodoList {
+            items: vec![
+                crate::todo::TodoItem {
+                    text: "Peta config".to_string(),
+                    done: false,
+                    phase: "Inspect".to_string(),
+                },
+                crate::todo::TodoItem {
+                    text: "Implement".to_string(),
+                    done: true,
+                    phase: "Implement".to_string(),
+                },
+                crate::todo::TodoItem {
+                    text: "Docs".to_string(),
+                    done: false,
+                    phase: String::new(),
+                },
+            ],
+        };
+        let screen = draw(&mut state, 100, 30);
+        assert!(screen.contains("TODO 1/3"), "{screen}");
+        assert!(screen.contains("Inspect · 0/1"), "{screen}");
+        assert!(screen.contains("Peta config"), "{screen}");
+        assert!(screen.contains("☑"), "{screen}");
+        assert!(screen.contains("☐"), "{screen}");
+        assert!(
+            crate::ui::ai::max_scroll(&state) > before,
+            "the pinned block must leave fewer transcript rows"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn ai_fullscreen_uses_the_whole_body() {
         let (mut state, dir) = state("x\n");
         state.ai.visible = true;

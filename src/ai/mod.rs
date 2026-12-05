@@ -257,7 +257,7 @@ pub(crate) fn request_body(
     format: ApiFormat,
 ) -> Value {
     let messages = trim_messages(messages, tools, config);
-    match format {
+    let mut body = match format {
         ApiFormat::OpenAi => {
             let mut body = json!({
                 "model": config.model,
@@ -283,8 +283,9 @@ pub(crate) fn request_body(
             if !instructions.is_empty() {
                 body["instructions"] = Value::String(instructions);
             }
-            if config.max_output_tokens > 0 {
-                body["max_output_tokens"] = json!(config.max_output_tokens);
+            let max_output = config.model_output_limit();
+            if max_output > 0 {
+                body["max_output_tokens"] = json!(max_output);
             }
             if !tools.is_empty() {
                 body["tools"] = Value::Array(responses_tools(tools));
@@ -298,7 +299,7 @@ pub(crate) fn request_body(
             let (system, messages) = anthropic_messages(&messages);
             let mut body = json!({
                 "model": config.model,
-                "max_tokens": config.max_output_tokens.max(1),
+                "max_tokens": config.model_output_limit().max(1),
                 "messages": messages,
                 "temperature": 0.2
             });
@@ -313,6 +314,45 @@ pub(crate) fn request_body(
             }
             body
         }
+    };
+    apply_reasoning(&mut body, format, config, !tools.is_empty());
+    body
+}
+
+/// Reason/thinking request fields for a model that declares `reasoning = true`.
+fn apply_reasoning(body: &mut Value, format: ApiFormat, config: &AiConfig, has_tools: bool) {
+    if !config.reasoning_enabled() {
+        return;
+    }
+    match format {
+        ApiFormat::OpenAi => {
+            body["reasoning_effort"] = json!("medium");
+            if let Some(object) = body.as_object_mut() {
+                object.remove("temperature");
+            }
+        }
+        ApiFormat::Responses => {
+            body["reasoning"] = json!({"effort": "medium"});
+            if let Some(object) = body.as_object_mut() {
+                object.remove("temperature");
+            }
+        }
+        ApiFormat::Anthropic => {
+            // Extended thinking needs a budget below max_tokens and forbids a
+            // custom temperature. Tool turns would also need the thinking
+            // blocks echoed back, which the harness does not keep.
+            if has_tools {
+                return;
+            }
+            let max_tokens = config.model_output_limit().max(1);
+            if max_tokens > 1024 {
+                let budget = (max_tokens / 2).clamp(1024, 4096).min(max_tokens - 1);
+                body["thinking"] = json!({"type": "enabled", "budget_tokens": budget});
+                if let Some(object) = body.as_object_mut() {
+                    object.remove("temperature");
+                }
+            }
+        }
     }
 }
 
@@ -322,6 +362,11 @@ fn openai_messages(messages: Vec<Value>) -> Vec<Value> {
     messages
         .into_iter()
         .map(|mut message| {
+            if message.get("role").and_then(Value::as_str) == Some("user")
+                && let Some(parts) = message.get("content").and_then(Value::as_array).cloned()
+            {
+                message["content"] = Value::Array(openai_content_parts(&parts));
+            }
             if message.get("role").and_then(Value::as_str) == Some("tool") {
                 if let Some(parts) = message.get("content").and_then(Value::as_array).cloned() {
                     let mut text = String::new();
@@ -354,6 +399,27 @@ fn openai_messages(messages: Vec<Value>) -> Vec<Value> {
                 }
             }
             message
+        })
+        .collect()
+}
+
+fn openai_content_parts(parts: &[Value]) -> Vec<Value> {
+    parts
+        .iter()
+        .filter_map(|part| match part.get("type").and_then(Value::as_str) {
+            Some("text") => part
+                .get("text")
+                .and_then(Value::as_str)
+                .map(|text| json!({"type": "text", "text": text})),
+            Some("image") => {
+                let mime = part.get("mimeType").and_then(Value::as_str)?;
+                let data = part.get("data").and_then(Value::as_str)?;
+                Some(json!({
+                    "type": "image_url",
+                    "image_url": {"url": format!("data:{mime};base64,{data}")}
+                }))
+            }
+            _ => None,
         })
         .collect()
 }
@@ -521,129 +587,158 @@ fn anthropic_messages(messages: &[Value]) -> (String, Vec<Value>) {
     let mut system = Vec::new();
     let mut out: Vec<Value> = Vec::new();
     for message in messages {
-        let role = message
+        match message
             .get("role")
             .and_then(Value::as_str)
-            .unwrap_or_default();
-        match role {
+            .unwrap_or_default()
+        {
             "system" => {
                 if let Some(text) = content_text(message).filter(|text| !text.is_empty()) {
                     system.push(text);
                 }
             }
-            "user" => {
-                let text = content_text(message).unwrap_or_default();
-                if let Some(last) = out.last_mut()
-                    && last.get("role").and_then(Value::as_str) == Some("user")
-                {
-                    append_user_block(last, json!({"type": "text", "text": text}));
-                } else {
-                    out.push(json!({"role": "user", "content": [{"type": "text", "text": text}]}));
-                }
-            }
-            "assistant" => {
-                let mut blocks = Vec::new();
-                if let Some(text) = content_text(message).filter(|text| !text.is_empty()) {
-                    blocks.push(json!({"type": "text", "text": text}));
-                }
-                if let Some(calls) = message.get("tool_calls").and_then(Value::as_array) {
-                    for call in calls {
-                        let function = call.get("function").cloned().unwrap_or(Value::Null);
-                        let id = call.get("id").and_then(Value::as_str).unwrap_or_default();
-                        let name = function
-                            .get("name")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default();
-                        let input = function
-                            .get("arguments")
-                            .and_then(Value::as_str)
-                            .and_then(|arguments| serde_json::from_str::<Value>(arguments).ok())
-                            .unwrap_or_else(|| json!({}));
-                        blocks.push(json!({
-                            "type": "tool_use",
-                            "id": id,
-                            "name": name,
-                            "input": input
-                        }));
-                    }
-                }
-                if blocks.is_empty() {
-                    blocks.push(json!({"type": "text", "text": ""}));
-                }
-                out.push(json!({"role": "assistant", "content": blocks}));
-            }
-            "tool" => {
-                let id = message
-                    .get("tool_call_id")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                let text = content_text(message).unwrap_or_default();
-                let content = match message.get("content").and_then(Value::as_array) {
-                    Some(parts) => {
-                        let mut blocks = Vec::new();
-                        for part in parts {
-                            match part.get("type").and_then(Value::as_str) {
-                                Some("text") => {
-                                    if let Some(text) = part.get("text").and_then(Value::as_str) {
-                                        blocks.push(json!({"type": "text", "text": text}));
-                                    }
-                                }
-                                Some("image") => {
-                                    if let (Some(mime), Some(data)) = (
-                                        part.get("mimeType").and_then(Value::as_str),
-                                        part.get("data").and_then(Value::as_str),
-                                    ) {
-                                        blocks.push(json!({
-                                            "type": "image",
-                                            "source": {
-                                                "type": "base64",
-                                                "media_type": mime,
-                                                "data": data
-                                            }
-                                        }));
-                                    }
-                                }
-                                _ => {}
-                            }
-                        }
-                        if blocks.is_empty() {
-                            Value::String(text)
-                        } else {
-                            Value::Array(blocks)
-                        }
-                    }
-                    None => Value::String(text),
-                };
-                let mut block = json!({
-                    "type": "tool_result",
-                    "tool_use_id": id,
-                    "content": content
-                });
-                if message.get("is_error").and_then(Value::as_bool) == Some(true) {
-                    block["is_error"] = Value::Bool(true);
-                }
-                if let Some(last) = out.last_mut()
-                    && last.get("role").and_then(Value::as_str) == Some("user")
-                {
-                    append_user_block(last, block);
-                } else {
-                    out.push(json!({"role": "user", "content": [block]}));
-                }
-            }
+            "user" => push_anthropic_user(&mut out, message),
+            "assistant" => push_anthropic_assistant(&mut out, message),
+            "tool" => push_anthropic_tool(&mut out, message),
             _ => {}
         }
     }
     (system.join("\n\n"), out)
 }
 
-fn append_user_block(message: &mut Value, block: Value) {
-    match message.get_mut("content") {
-        Some(Value::Array(blocks)) => blocks.push(block),
-        Some(content) => {
-            let previous = std::mem::take(content);
-            *content = Value::Array(vec![previous, block]);
+fn push_anthropic_user(out: &mut Vec<Value>, message: &Value) {
+    let mut blocks = anthropic_user_blocks(message.get("content"));
+    if blocks.is_empty() {
+        blocks.push(json!({"type": "text", "text": ""}));
+    }
+    push_anthropic_user_blocks(out, blocks);
+}
+
+fn push_anthropic_user_blocks(out: &mut Vec<Value>, blocks: Vec<Value>) {
+    if let Some(last) = out
+        .last_mut()
+        .filter(|message| message.get("role").and_then(Value::as_str) == Some("user"))
+    {
+        if let Some(Value::Array(existing)) = last.get_mut("content") {
+            existing.extend(blocks);
         }
-        None => message["content"] = Value::Array(vec![block]),
+        return;
+    }
+    out.push(json!({"role": "user", "content": blocks}));
+}
+
+fn push_anthropic_assistant(out: &mut Vec<Value>, message: &Value) {
+    let mut blocks = Vec::new();
+    if let Some(text) = content_text(message).filter(|text| !text.is_empty()) {
+        blocks.push(json!({"type": "text", "text": text}));
+    }
+    for call in message
+        .get("tool_calls")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let function = call.get("function").cloned().unwrap_or(Value::Null);
+        let id = call.get("id").and_then(Value::as_str).unwrap_or_default();
+        let name = function
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let input = function
+            .get("arguments")
+            .and_then(Value::as_str)
+            .and_then(|arguments| serde_json::from_str::<Value>(arguments).ok())
+            .unwrap_or_else(|| json!({}));
+        blocks.push(json!({
+            "type": "tool_use",
+            "id": id,
+            "name": name,
+            "input": input
+        }));
+    }
+    if blocks.is_empty() {
+        blocks.push(json!({"type": "text", "text": ""}));
+    }
+    out.push(json!({"role": "assistant", "content": blocks}));
+}
+
+fn push_anthropic_tool(out: &mut Vec<Value>, message: &Value) {
+    let id = message
+        .get("tool_call_id")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let text = content_text(message).unwrap_or_default();
+    let content = anthropic_tool_content(message.get("content"), text);
+    let mut block = json!({
+        "type": "tool_result",
+        "tool_use_id": id,
+        "content": content
+    });
+    if message.get("is_error").and_then(Value::as_bool) == Some(true) {
+        block["is_error"] = Value::Bool(true);
+    }
+    push_anthropic_user_blocks(out, vec![block]);
+}
+
+fn anthropic_tool_content(content: Option<&Value>, text: String) -> Value {
+    let Some(parts) = content.and_then(Value::as_array) else {
+        return Value::String(text);
+    };
+    let mut blocks = Vec::new();
+    for part in parts {
+        match part.get("type").and_then(Value::as_str) {
+            Some("text") => {
+                if let Some(text) = part.get("text").and_then(Value::as_str) {
+                    blocks.push(json!({"type": "text", "text": text}));
+                }
+            }
+            Some("image") => {
+                if let (Some(mime), Some(data)) = (
+                    part.get("mimeType").and_then(Value::as_str),
+                    part.get("data").and_then(Value::as_str),
+                ) {
+                    blocks.push(json!({
+                        "type": "image",
+                        "source": {
+                            "type": "base64",
+                            "media_type": mime,
+                            "data": data
+                        }
+                    }));
+                }
+            }
+            _ => {}
+        }
+    }
+    if blocks.is_empty() {
+        Value::String(text)
+    } else {
+        Value::Array(blocks)
+    }
+}
+
+fn anthropic_user_blocks(content: Option<&Value>) -> Vec<Value> {
+    match content {
+        Some(Value::String(text)) => vec![json!({"type": "text", "text": text})],
+        Some(Value::Array(parts)) => parts
+            .iter()
+            .filter_map(|part| match part.get("type").and_then(Value::as_str) {
+                Some("text") => part
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .map(|text| json!({"type": "text", "text": text})),
+                Some("image") => {
+                    let mime = part.get("mimeType").and_then(Value::as_str)?;
+                    let data = part.get("data").and_then(Value::as_str)?;
+                    Some(json!({
+                        "type": "image",
+                        "source": {"type": "base64", "media_type": mime, "data": data}
+                    }))
+                }
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
     }
 }
 
@@ -1188,7 +1283,7 @@ pub(crate) fn trim_plan(messages: &[Value], tools: &[Value], config: &AiConfig) 
     let system_tokens = estimate_messages(system);
     let tool_tokens = tools.iter().map(estimate_tokens).sum::<usize>() + tools.len();
     let budget = config
-        .max_context_tokens
+        .context_limit()
         .saturating_sub(tool_tokens)
         .saturating_sub(system_tokens)
         .saturating_sub(128)
@@ -1614,6 +1709,81 @@ mod tests {
     use super::*;
     use std::io::Read;
     use std::net::TcpListener;
+
+    #[test]
+    fn model_capabilities_set_reasoning_and_output_limits() {
+        let mut config = AiConfig {
+            model: "reasoner".to_string(),
+            max_output_tokens: 2048,
+            ..AiConfig::default()
+        };
+        config.model_configs.insert(
+            "reasoner".to_string(),
+            crate::config::ModelConfig {
+                context_window: 1_048_576,
+                max_output_tokens: 65_536,
+                reasoning: true,
+                input: vec!["text".to_string(), "image".to_string()],
+            },
+        );
+        assert_eq!(config.context_limit(), 1_048_576);
+        let messages = vec![json!({"role": "user", "content": "hi"})];
+        let openai = request_body(&config, &messages, &[], false, ApiFormat::OpenAi);
+        assert_eq!(openai["reasoning_effort"], "medium");
+        assert!(
+            openai.get("max_tokens").is_none(),
+            "the OpenAI dialect does not carry a max_tokens field"
+        );
+        let responses = request_body(&config, &messages, &[], false, ApiFormat::Responses);
+        assert_eq!(responses["max_output_tokens"], 65_536);
+        assert_eq!(responses["reasoning"]["effort"], "medium");
+        let anthropic = request_body(&config, &messages, &[], false, ApiFormat::Anthropic);
+        assert_eq!(anthropic["max_tokens"], 65_536);
+        assert_eq!(anthropic["thinking"]["type"], "enabled");
+        assert_eq!(anthropic["thinking"]["budget_tokens"], 4096);
+        assert!(
+            anthropic.get("temperature").is_none(),
+            "extended thinking forbids a custom temperature"
+        );
+        let tools = vec![
+            json!({"type": "function", "function": {"name": "t", "parameters": {"type": "object"}}}),
+        ];
+        let anthropic_with_tools =
+            request_body(&config, &messages, &tools, false, ApiFormat::Anthropic);
+        assert!(
+            anthropic_with_tools.get("thinking").is_none(),
+            "tool turns cannot round-trip thinking blocks"
+        );
+        assert_eq!(anthropic_with_tools["temperature"], 0.2);
+    }
+
+    #[test]
+    fn user_images_use_each_dialects_shape() {
+        let config = AiConfig::default();
+        let messages = vec![json!({"role": "user", "content": [
+            {"type": "text", "text": "look"},
+            {"type": "image", "mimeType": "image/png", "data": "YWJj"}
+        ]})];
+        let openai = request_body(&config, &messages, &[], false, ApiFormat::OpenAi);
+        assert_eq!(openai["messages"][0]["content"][1]["type"], "image_url");
+        assert_eq!(
+            openai["messages"][0]["content"][1]["image_url"]["url"],
+            "data:image/png;base64,YWJj"
+        );
+        let responses = request_body(&config, &messages, &[], false, ApiFormat::Responses);
+        assert_eq!(responses["input"][0]["content"][1]["type"], "input_image");
+        assert_eq!(
+            responses["input"][0]["content"][1]["image_url"],
+            "data:image/png;base64,YWJj"
+        );
+        let anthropic = request_body(&config, &messages, &[], false, ApiFormat::Anthropic);
+        assert_eq!(anthropic["messages"][0]["content"][0]["text"], "look");
+        assert_eq!(anthropic["messages"][0]["content"][1]["type"], "image");
+        assert_eq!(
+            anthropic["messages"][0]["content"][1]["source"]["data"],
+            "YWJj"
+        );
+    }
 
     #[test]
     fn asks_an_openai_compatible_endpoint() {

@@ -325,76 +325,50 @@ impl App {
             self.submit_mcp_prompt(prompt);
             return Ok(());
         }
-        if prompt.kind == PromptKind::AiBackground {
-            self.submit_ai_background(prompt);
+        let Some(prompt) = self.submit_ai_query_prompt(prompt)? else {
             return Ok(());
-        }
-        if prompt.kind == PromptKind::AiObjectiveAdd {
-            self.submit_ai_objective_add(prompt);
-            return Ok(());
-        }
-        if prompt.kind == PromptKind::AiObjectives {
-            self.submit_ai_objective(prompt);
-            return Ok(());
-        }
-        if prompt.kind == PromptKind::AiObjectiveLink {
-            self.submit_ai_objective_link(prompt);
-            return Ok(());
-        }
-        if prompt.kind == PromptKind::AiContextFiles {
-            self.submit_ai_context_file(prompt);
-            return Ok(());
-        }
-        if prompt.kind == PromptKind::AiBranches {
-            self.submit_ai_branch(prompt);
-            return Ok(());
-        }
-        if prompt.kind == PromptKind::AiArchive {
-            self.submit_ai_archive(prompt);
-            return Ok(());
-        }
-        if prompt.kind == PromptKind::AiNote {
-            self.submit_ai_note(prompt);
-            return Ok(());
-        }
-        if prompt.kind == PromptKind::AiImport {
-            self.submit_ai_import(prompt);
-            return Ok(());
-        }
-        if prompt.kind == PromptKind::AiExport {
-            self.submit_ai_export(prompt);
-            return Ok(());
-        }
-        if prompt.kind == PromptKind::AiFind {
-            self.submit_ai_find(prompt);
-            return Ok(());
-        }
-        if prompt.kind == PromptKind::AiFindSessions {
-            self.submit_ai_find_sessions(prompt);
-            return Ok(());
-        }
-        if prompt.kind == PromptKind::AiLabel {
-            self.submit_ai_label(prompt);
-            return Ok(());
-        }
-        if prompt.kind == PromptKind::AiRewind {
-            self.submit_ai_rewind(prompt);
-            return Ok(());
-        }
-        if prompt.kind == PromptKind::AiApproval {
-            self.submit_ai_forget_approval(prompt);
-            return Ok(());
-        }
-        if prompt.kind == PromptKind::AiProviderAdd {
-            return self.submit_ai_provider_add(prompt);
-        }
-        if prompt.kind == PromptKind::AiModel {
-            return self.submit_ai_model_picker(prompt);
-        }
-        if prompt.kind == PromptKind::AiKey {
-            return self.submit_ai_key(prompt);
-        }
+        };
         self.submit_regular_query(prompt)
+    }
+
+    fn submit_ai_query_prompt(&mut self, prompt: PromptState) -> Result<Option<PromptState>> {
+        let Some(prompt) = self.submit_ai_context_prompt(prompt)? else {
+            return Ok(None);
+        };
+        self.submit_ai_session_prompt(prompt)
+    }
+
+    fn submit_ai_context_prompt(&mut self, prompt: PromptState) -> Result<Option<PromptState>> {
+        match prompt.kind {
+            PromptKind::AiBackground => self.submit_ai_background(prompt),
+            PromptKind::AiObjectiveAdd => self.submit_ai_objective_add(prompt),
+            PromptKind::AiObjectives => self.submit_ai_objective(prompt),
+            PromptKind::AiObjectiveLink => self.submit_ai_objective_link(prompt),
+            PromptKind::AiContextFiles => self.submit_ai_context_file(prompt),
+            PromptKind::AiAttachImage => self.submit_ai_attach_image(prompt),
+            PromptKind::AiBranches => self.submit_ai_branch(prompt),
+            _ => return Ok(Some(prompt)),
+        }
+        Ok(None)
+    }
+
+    fn submit_ai_session_prompt(&mut self, prompt: PromptState) -> Result<Option<PromptState>> {
+        match prompt.kind {
+            PromptKind::AiArchive => self.submit_ai_archive(prompt),
+            PromptKind::AiNote => self.submit_ai_note(prompt),
+            PromptKind::AiImport => self.submit_ai_import(prompt),
+            PromptKind::AiExport => self.submit_ai_export(prompt),
+            PromptKind::AiFind => self.submit_ai_find(prompt),
+            PromptKind::AiFindSessions => self.submit_ai_find_sessions(prompt),
+            PromptKind::AiLabel => self.submit_ai_label(prompt),
+            PromptKind::AiRewind => self.submit_ai_rewind(prompt),
+            PromptKind::AiApproval => self.submit_ai_forget_approval(prompt),
+            PromptKind::AiProviderAdd => return self.submit_ai_provider_add(prompt).map(|()| None),
+            PromptKind::AiModel => return self.submit_ai_model_picker(prompt).map(|()| None),
+            PromptKind::AiKey => return self.submit_ai_key(prompt).map(|()| None),
+            _ => return Ok(Some(prompt)),
+        }
+        Ok(None)
     }
 
     fn submit_regular_query(&mut self, prompt: PromptState) -> Result<()> {

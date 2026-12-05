@@ -477,9 +477,17 @@ summaries can use a cheaper model while the main conversation keeps its active
 provider; `subagent_config` does the same for `native/task` through
 `[ai] subagent_provider`, and `vision_config` for requests containing image
 parts through `[ai] vision_provider`. `ai_roles` renders those effective
-models, the chat provider, and the fallback order without exposing keys. With
-`[ai] idle_compact`, a completed foreground turn at 75% of
-`max_context_tokens` triggers that manual path automatically once; it never
+models, the chat provider, and the fallback order without exposing keys.
+`[ai] model_configs` and `[ai.providers.*]` `model_configs` key per-model
+capabilities by model id; the active provider's entry wins over a top-level
+entry. A declared `context_window` replaces `max_context_tokens` as the prompt
+budget, `max_output_tokens` overrides the provider cap, `reasoning = true`
+adds `reasoning_effort` (OpenAI), `reasoning.effort` (Responses), or a
+`thinking` budget (Anthropic, omitted when `max_tokens` cannot exceed 1024 or
+when tools are offered, because thinking blocks would have to round-trip), and
+`input = ["text"]` refuses image parts. An omitted or zero field keeps the
+provider defaults. With `[ai] idle_compact`, a completed foreground turn at 75%
+of `context_limit()` triggers that manual path automatically once; it never
 runs while a background objective is active.
 Each request starts with two system blocks. The first is the static prompt:
 workspace `SYSTEM.md`, else user `SYSTEM.md`, else the built-in harness prompt,
@@ -516,13 +524,17 @@ uniqueness, object property counts, and `additionalProperties`; a malformed
 call becomes one `tool` error result instead of reaching the executor. Every call closes with
 exactly one tool result; failures, denials, cancellations, invalid arguments,
 and repair placeholders carry `is_error` in the stored message. Anthropic maps
-that to `tool_result.is_error`; the OpenAI wire body strips it. MCP image content under
-8 MiB is stored as a typed part, sent as an Anthropic base64 image block, and
-flattened to a text descriptor for OpenAI; context trimming elides image
-payloads first. Resource text is inlined, blobs/resource links/audio become
+that to `tool_result.is_error`; the OpenAI wire body strips it. `ai_attach_image`
+reads a workspace PNG/JPEG/GIF/WebP up to 6 MiB, base64-encodes it, and keeps it
+as a pending typed part; user messages then send `image_url` data URIs (OpenAI),
+`input_image` (Responses), or base64 `image` blocks (Anthropic). MCP image
+content under 8 MiB is stored as a typed part; Anthropic tool results carry a
+base64 image block, while OpenAI and Responses flatten tool images to a text
+descriptor because tool-result messages cannot carry images. Context trimming
+elides image payloads first. Resource text is inlined, blobs/resource links/audio become
 bounded descriptors, and `structuredContent` is appended as JSON. MCP results carry the AI call id so a late result cannot
 satisfy a newer call. The last provider prompt-token count adds context
-pressure: at 90% of `max_context_tokens` the next trim budget drops to 75%, so
+pressure: at 90% of `context_limit()` the next trim budget drops to 75%, so
 whole turns are compacted before an over-limit request is sent. Results above
 `max_tool_output_chars` are written under the config `ai_output/` directory and
 replaced with a preview plus an id; `native/read_output` reads them by id.
@@ -534,7 +546,10 @@ SSE; `responses` uses `/responses`, `instructions` for system text, flat
 `response.completed` SSE events; Anthropic uses `/messages`, `x-api-key` plus
 `anthropic-version`, a top-level system string, `tool_use`/`tool_result`
 content blocks, `max_tokens`, and its
-`message_start`/`content_block_delta`/`message_stop` SSE events. Replies are normalized back to the OpenAI-shaped `Reply` so the
+`message_start`/`content_block_delta`/`message_stop` SSE events. Models marked
+`reasoning = true` adds `reasoning_effort` (OpenAI), `reasoning.effort`
+(Responses), or a `thinking` budget (Anthropic, only when the request carries no
+tools). It also drops `temperature`. Replies are normalized back to the OpenAI-shaped `Reply` so the
 conversation, session log, and provider switching stay dialect-independent.
 Read-only `native/git_status`, `native/git_diff`, and `native/git_log` reuse the
 editor's git adapter with `GIT_OPTIONAL_LOCKS=0`; the subagent receives the same
@@ -616,9 +631,12 @@ fallback when the session log is absent. `ai_export` renders the transcript and
 normalized conversation to a timestamped Markdown file under
 `<config>/i3-editor/exports/`. `ai_cleanup` applies fixed retention: spill
 `.log` files older than 14 days, `.jsonl.corrupt` files older than 30 days, then
-empty workspace buckets. Workspace skills are discovered
-from `skills/<name>/SKILL.md`; only name, description, and path enter the
-dynamic system block, and the body is read on demand. Streaming tool-call
+empty workspace buckets. Workspace skills are discovered from
+`skills/<name>/SKILL.md`, then `.agents/skills/`, then `.claude/skills/`;
+the first name wins. Only name, description, and path enter the dynamic system
+block, the header is read up to 8 KiB, and the body is read on demand. The
+candidate list is cached per root by path, size, and mtime, so a changed or new
+`SKILL.md` refreshes it. Streaming tool-call
 fragments update one preview line per call, removed when the final reply
 arrives.
 Each decision and result is appended to `<config>/i3-editor/audit.jsonl` with
@@ -643,7 +661,11 @@ above the input row; accepting one rewrites only the path, leaving a `:range`
 suffix intact. Native edit and write plans render a
 compact diff before confirmation, and successful operations push an undo record;
 `ai_undo_edit` restores or removes the file only while the post-edit snapshot
-still matches.
+still matches. `native/todo` replaces a pinned checklist above the composer:
+each item carries text, done, and an optional phase, the panel groups phases
+with done/total counts, caps the block at 10 rows, and subtracts those rows
+from the transcript. The tool is read-only tier and the list is per
+conversation, cleared by `ai_clear` or a new context.
 Rust edits in a Cargo workspace start a background `cargo check
 --message-format=short` (20-second timeout); its output is appended to the edit
 result before the next model turn. Configured `[ai.verify.<name>]` entries add

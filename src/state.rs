@@ -319,9 +319,17 @@ pub struct AiCheckpoint {
 }
 
 #[derive(Clone, Debug)]
+pub struct AiImage {
+    pub mime: String,
+    /// Base64 payload, bounded before it enters the conversation.
+    pub data: String,
+}
+
+#[derive(Clone, Debug)]
 pub struct AiAttachment {
     pub path: String,
     pub text: String,
+    pub image: Option<AiImage>,
 }
 
 /// File suggestions for an `@path` token in the AI composer.
@@ -365,8 +373,10 @@ pub struct AiPanel {
     /// Actual provider prompt tokens from the latest reply.
     pub last_prompt_tokens: u64,
     pub rounds: usize,
-    pub queued_question: Option<String>,
+    pub queued_question: Option<serde_json::Value>,
     pub attachments: Vec<AiAttachment>,
+    /// Pinned checklist maintained by the native `todo` tool.
+    pub todo: crate::todo::TodoList,
     pub mention: Option<MentionPopup>,
     pub tool_map: std::collections::BTreeMap<String, (String, String)>,
     pub prompt_tokens: u64,
@@ -400,6 +410,7 @@ impl Default for AiPanel {
             rounds: 0,
             queued_question: None,
             attachments: Vec::new(),
+            todo: crate::todo::TodoList::default(),
             mention: None,
             tool_map: std::collections::BTreeMap::new(),
             prompt_tokens: 0,

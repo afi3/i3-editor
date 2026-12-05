@@ -3,6 +3,119 @@ use crate::state::AiToolCall;
 use serde_json::{Value, json};
 
 #[test]
+fn an_image_attachment_is_encoded_from_the_workspace() {
+    let (mut app, dir) = fixture("x\n");
+    std::fs::write(dir.join("shot.png"), b"\x89PNG\r\n\x1a\n").expect("image");
+    let mut prompt = crate::input::PromptState::new(crate::input::PromptKind::AiAttachImage);
+    prompt.fields[0] = "shot.png".to_string();
+    app.submit_ai_attach_image(prompt);
+    let image = app
+        .state
+        .ai
+        .attachments
+        .first()
+        .and_then(|attachment| attachment.image.as_ref())
+        .expect("image attachment");
+    assert_eq!(image.mime, "image/png");
+    assert_eq!(image.data, "iVBORw0KGgo=");
+    assert!(
+        app.state
+            .ai
+            .entries
+            .iter()
+            .any(|line| line.contains("attached image"))
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_todo_tool_updates_the_pinned_list_and_clears_with_the_conversation() {
+    let (mut app, dir) = fixture("x\n");
+    let summary = app
+        .apply_todo(&json!({
+            "items": [
+                {"text": "Inspect", "phase": "Inspect"},
+                {"text": "Ship", "done": true}
+            ]
+        }))
+        .expect("todo");
+    assert_eq!(summary, "todo: 1/2 done");
+    assert_eq!(app.state.ai.todo.total(), 2);
+    assert!(app.state.ai.todo.items[1].done);
+    assert!(app.apply_todo(&json!({})).is_err());
+    app.clear_ai();
+    assert!(app.state.ai.todo.is_empty());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn an_image_question_reaches_the_conversation_as_parts() {
+    let (mut app, dir) = fixture("x\n");
+    app.state.config.ai.base_url.clear();
+    app.state.config.ai.api_key.clear();
+    app.state.config.ai.api_key_env.clear();
+    app.finish_ai_question(
+        "look".to_string(),
+        vec![crate::state::AiAttachment {
+            path: "shot.png".to_string(),
+            text: String::new(),
+            image: Some(crate::state::AiImage {
+                mime: "image/png".to_string(),
+                data: "YWJj".to_string(),
+            }),
+        }],
+    );
+    let content = app
+        .state
+        .ai
+        .conversation
+        .last()
+        .map(|message| message["content"].clone())
+        .or_else(|| app.state.ai.queued_question.clone())
+        .expect("user content");
+    assert_eq!(content[0]["text"], "look");
+    assert_eq!(content[1]["type"], "image");
+    assert_eq!(content[1]["mimeType"], "image/png");
+    assert_eq!(content[1]["data"], "YWJj");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_text_only_model_keeps_the_image_attachment() {
+    let (mut app, dir) = fixture("x\n");
+    let model = app.state.config.ai.model.clone();
+    app.state.config.ai.model_configs.insert(
+        model,
+        crate::config::ModelConfig {
+            input: vec!["text".to_string()],
+            ..Default::default()
+        },
+    );
+    app.state.ai.attachments.push(crate::state::AiAttachment {
+        path: "shot.png".to_string(),
+        text: String::new(),
+        image: Some(crate::state::AiImage {
+            mime: "image/png".to_string(),
+            data: "YWJj".to_string(),
+        }),
+    });
+    app.state.ai.input = "what is this?".to_string();
+    app.submit_panel_input();
+    assert!(app.ai_task.is_none());
+    assert_eq!(
+        app.state.ai.attachments.len(),
+        1,
+        "a refused attachment stays pending"
+    );
+    assert!(
+        app.state.ui.message.contains("accepts no image input"),
+        "{}",
+        app.state.ui.message
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn the_provider_picker_selects_and_persists_a_provider() {
     let (mut app, dir) = fixture("x\n");
     {
@@ -591,7 +704,7 @@ fn an_mcp_notice_does_not_abort_the_running_call() {
         tool: "tool".to_string(),
         capability: "read".to_string(),
     });
-    app.state.ai.queued_question = Some("next question".to_string());
+    app.state.ai.queued_question = Some(json!("next question"));
     app.handle_mcp_notice("MCP srv: tool list changed; refresh tools".to_string());
     assert!(app.state.ai.waiting.is_some(), "a notice is not a failure");
     assert!(app.state.ai.queued_question.is_some());
@@ -605,7 +718,7 @@ fn an_mcp_notice_does_not_abort_the_running_call() {
 #[test]
 fn a_queued_question_is_resumed_when_a_server_failure_ends_tool_loading() {
     let (mut app, dir) = fixture("x\n");
-    app.state.ai.queued_question = Some("what now?".to_string());
+    app.state.ai.queued_question = Some(json!("what now?"));
     app.handle_mcp_failure("srv", "server stopped".to_string());
     assert!(
         app.state.ai.queued_question.is_none(),

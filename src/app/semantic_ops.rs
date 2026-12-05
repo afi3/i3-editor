@@ -388,7 +388,11 @@ fn semantic_hits(
             entry.chunk.end_line
         );
         notes.push(format!("[context] semantic attached {label}"));
-        attachments.push(AiAttachment { path: label, text });
+        attachments.push(AiAttachment {
+            path: label,
+            text,
+            image: None,
+        });
     }
     Hit { attachments, notes }
 }

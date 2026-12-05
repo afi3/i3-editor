@@ -78,6 +78,7 @@ impl App {
             | Command::AiScrollRight
             | Command::AiAttachFile
             | Command::AiAttachSelection
+            | Command::AiAttachImage
             | Command::AiClearContext
             | Command::AiUndoEdit
             | Command::AiBackground
@@ -146,40 +147,80 @@ impl App {
     }
 
     fn dispatch_ai_workflow(&mut self, command: Command) {
+        if self.dispatch_ai_context(&command)
+            || self.dispatch_ai_objectives(&command)
+            || self.dispatch_ai_session(&command)
+            || self.dispatch_ai_storage(&command)
+        {
+            return;
+        }
+        self.dispatch_ai_settings(&command);
+    }
+
+    fn dispatch_ai_context(&mut self, command: &Command) -> bool {
         match command {
             Command::AiAttachFile => self.attach_ai_file(),
             Command::AiAttachSelection => self.attach_ai_selection(),
+            Command::AiAttachImage => self.attach_ai_image(),
             Command::AiClearContext => self.clear_ai_context(),
             Command::AiUndoEdit => self.undo_ai_edit(),
+            Command::AiIndexProject => self.index_ai_context(),
+            Command::AiContextFiles => self.open_ai_context_files(),
+            _ => return false,
+        }
+        true
+    }
+
+    fn dispatch_ai_objectives(&mut self, command: &Command) -> bool {
+        match command {
             Command::AiBackground => self.open_ai_background(),
             Command::AiObjectiveAdd => self.open_ai_objective_add(),
             Command::AiObjectives => self.open_ai_objectives(),
             Command::AiQueueObjectives => self.start_objective_queue(),
             Command::AiParallelObjectives => self.run_parallel_objectives(),
             Command::AiObjectiveLink => self.open_ai_objective_link(),
-            Command::AiIndexProject => self.index_ai_context(),
-            Command::AiContextFiles => self.open_ai_context_files(),
+            Command::AiPlan => self.toggle_ai_plan(),
+            _ => return false,
+        }
+        true
+    }
+
+    fn dispatch_ai_session(&mut self, command: &Command) -> bool {
+        match command {
             Command::AiBranches => self.open_ai_branches(),
             Command::AiRestoreSession => self.open_ai_archives(),
             Command::AiImportSession => self.open_ai_import(),
             Command::AiExportSession => self.open_ai_export(),
             Command::AiNote => self.open_ai_note(),
-            Command::AiRoles => self.open_ai_roles(),
             Command::AiSessionInfo => self.open_ai_session_info(),
             Command::AiFind => self.open_ai_find(),
             Command::AiFindSessions => self.open_ai_find_sessions(),
             Command::AiLabel => self.open_ai_label(),
             Command::AiCheckpoint => self.set_ai_checkpoint(),
             Command::AiRewind => self.open_ai_rewind(),
-            Command::AiForgetApprovals => self.forget_ai_approvals(),
+            _ => return false,
+        }
+        true
+    }
+
+    fn dispatch_ai_storage(&mut self, command: &Command) -> bool {
+        match command {
             Command::AiCompactSession => self.rotate_ai_session(),
             Command::AiCompactHistory => self.compact_ai_history(),
-            Command::AiPlan => self.toggle_ai_plan(),
-            Command::AiApprovals => self.list_ai_approvals(),
-            Command::AiForgetApproval => self.open_ai_forget_approval(),
             Command::AiExport => self.export_ai_session(),
             Command::AiCleanup => self.cleanup_ai_storage(),
             Command::AiRules => self.open_ai_rules(),
+            _ => return false,
+        }
+        true
+    }
+
+    fn dispatch_ai_settings(&mut self, command: &Command) {
+        match command {
+            Command::AiRoles => self.open_ai_roles(),
+            Command::AiForgetApprovals => self.forget_ai_approvals(),
+            Command::AiApprovals => self.list_ai_approvals(),
+            Command::AiForgetApproval => self.open_ai_forget_approval(),
             Command::AiAddProvider => self.open_ai_provider_add(),
             Command::AiSetModel => self.open_ai_model_prompt(),
             Command::AiSetKey => self.open_ai_key_prompt(),

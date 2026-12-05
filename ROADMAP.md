@@ -17,8 +17,9 @@ implemented and verified before the next one started.
   outside the workspace root. `v0.2.6` turns `ai_set_model` into a provider and
   model picker. `v0.2.7` adds explorer-led panel selection, PHP/Dockerfile/YAML
   highlighting, a bounded `list_dir` tool, `@mention` file suggestions, and
-  transcript colors with fullscreen. No `v0.3.0` is planned. Supported run
-  targets are macOS and Linux.
+  transcript colors with fullscreen. Per-model `context_window`, `reasoning`,
+  and `input` capabilities land after `v0.2.7`. No `v0.3.0` is planned. Supported
+  run targets are macOS and Linux.
 
 ## Phase 1 — Terminal foundation and pane skeleton: done
 
@@ -1481,3 +1482,74 @@ subsystem; the version stays on the `v0.2.x` line.
 - [x] `cargo fmt --check` -> clean.
 - [x] The tagged release installs and reports `i3-editor 0.2.7`; the aarch64
       macOS asset passes its SHA-256 and `install.sh --version 0.2.7` installs it.
+
+## Post-v0.2.7 — model capabilities: landed
+
+Landed on 2026-12-05; unreleased.
+
+- **Per-model capabilities** (2026-12-05). `[ai.model_configs."<id>"]` and
+  `[ai.providers.<name>.model_configs."<id>"]` declare `context_window`,
+  `max_output_tokens`, `reasoning`, and `input`; the active provider's entry wins
+  over a top-level entry. A declared window replaces `max_context_tokens` for
+  trimming, the panel meter, pressure, and idle compaction, and the top-level
+  budget clamp rises to 10,000,000. Unknown modalities warn and are dropped;
+  omitted or zero fields keep provider defaults. Covered by
+  `model_capabilities_apply_context_window_reasoning_and_inputs` and
+  `model_capabilities_set_reasoning_and_output_limits`.
+- **Reasoning requests** (2026-12-05). `reasoning = true` sends
+  `reasoning_effort = "medium"` (OpenAI), `reasoning: {effort: "medium"}`
+  (Responses), or an Anthropic `thinking` block with a budget below
+  `max_tokens`; `temperature` is dropped. Anthropic thinking is skipped when
+  `max_tokens` cannot exceed 1024 or when tools are offered, because the
+  harness does not round-trip thinking blocks. Covered by the same test.
+- **Image input** (2026-12-05). `ai_attach_image` reads a workspace
+  PNG/JPEG/GIF/WebP up to 6 MiB (the 8 MiB base64 cap) and stores a typed part.
+  User messages send OpenAI `image_url` data URIs, Responses `input_image`, or
+  Anthropic base64 image blocks; a model whose `input` omits `image` refuses the
+  turn and keeps the attachment pending. Covered by
+  `user_images_use_each_dialects_shape`,
+  `an_image_attachment_is_encoded_from_the_workspace`, and
+  `a_text_only_model_keeps_the_image_attachment`.
+
+Verification: `cargo test` → 780 passed, 1 ignored (773 lib, 6 CLI, 1 PTY);
+`cargo fmt --check` clean; `cargo clippy --all-targets --all-features --locked`
+0 warnings.
+
+## Post-v0.2.7 — skill discovery: landed
+
+Landed on 2026-12-05; unreleased.
+
+- **Multi-root skill discovery** (2026-12-05). Skills are read from `skills/`,
+  then `.agents/skills/`, then `.claude/skills/`; the first name wins across
+  roots. Discovery stays one level deep and capped at 100 skills. Only the
+  first 8 KiB of each `SKILL.md` is read for frontmatter; the body remains on
+  disk for `native/read_file`. The candidate list is cached per workspace root
+  by path, size, and mtime, so adding or editing a skill refreshes it. Covered
+  by `fallback_roots_are_scanned_in_precedence_order`,
+  `a_large_skill_body_is_not_needed_for_discovery`, and
+  `discovery_cache_refreshes_when_the_skill_changes`.
+
+Verification: `cargo test` → 783 passed, 1 ignored (776 lib, 6 CLI, 1 PTY);
+`cargo fmt --check` clean; `cargo clippy --all-targets --all-features --locked`
+0 warnings.
+
+## Post-v0.2.7 — pinned TODO: landed
+
+Landed on 2026-12-05; unreleased.
+
+- **Pinned TODO widget** (2026-12-05). `native__todo` replaces a
+  conversation-scoped checklist drawn above the composer. Items carry text,
+  `done`, and an optional phase; phases render with done/total counts, the block
+  is capped at 10 rows, and those rows are subtracted from the transcript and
+  its max scroll. Text and phase are sanitized and capped at 200/60 characters,
+  with at most 100 items. The tool is read-only tier, so plan mode and
+  background agents may update it; `ai_clear`, a new context, and archive
+  restore clear the list. Covered by `parses_items_phases_and_done_flags`,
+  `rejects_bad_payloads`, `caps_item_count_and_field_lengths`,
+  `todo_is_a_read_only_native_tool`,
+  `todo_panel_renders_phases_and_shrinks_the_transcript`, and
+  `the_todo_tool_updates_the_pinned_list_and_clears_with_the_conversation`.
+
+Verification: `cargo test` → 789 passed, 1 ignored (782 lib, 6 CLI, 1 PTY);
+`cargo fmt --check` clean; `cargo clippy --all-targets --all-features --locked`
+0 warnings.

@@ -241,6 +241,23 @@ pub struct AiConfig {
     pub fallback_providers: Vec<String>,
     /// Name in `providers` to activate; empty keeps the top-level settings.
     pub active_provider: String,
+    /// Capabilities keyed by model id. A model entry in the active provider
+    /// wins over a top-level entry with the same id.
+    pub model_configs: std::collections::BTreeMap<String, ModelConfig>,
+}
+
+/// Per-model capabilities. Empty or zero fields keep the provider defaults.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct ModelConfig {
+    /// Advertised context window; overrides `max_context_tokens` for this model.
+    pub context_window: usize,
+    /// Zero keeps the provider's `max_output_tokens`.
+    pub max_output_tokens: usize,
+    /// Ask the provider to enable reasoning/thinking for this model.
+    pub reasoning: bool,
+    /// Declared input modalities: `text` and/or `image`. Empty means unset.
+    pub input: Vec<String>,
 }
 
 /// One named OpenAI-compatible endpoint and the key used to reach it.
@@ -260,6 +277,8 @@ pub struct ProviderConfig {
     pub api_key: String,
     pub keyring_service: String,
     pub keyring_account: String,
+    /// Capabilities for this provider's models.
+    pub model_configs: std::collections::BTreeMap<String, ModelConfig>,
 }
 
 impl Default for AiConfig {
@@ -316,6 +335,7 @@ impl Default for AiConfig {
             providers: BTreeMap::new(),
             fallback_providers: Vec::new(),
             active_provider: String::new(),
+            model_configs: BTreeMap::new(),
         }
     }
 }
@@ -356,6 +376,50 @@ impl AiConfig {
     /// Effective settings for a request that carries image parts.
     pub fn vision_config(&self) -> Self {
         self.role_config(&self.vision_provider)
+    }
+
+    /// Capabilities for the active model, preferring the provider table.
+    pub fn model_config(&self) -> Option<&ModelConfig> {
+        self.providers
+            .get(&self.active_provider)
+            .and_then(|provider| provider.model_configs.get(&self.model))
+            .or_else(|| self.model_configs.get(&self.model))
+    }
+
+    /// Prompt budget: the active model's window when declared.
+    pub fn context_limit(&self) -> usize {
+        self.model_config()
+            .map(|model| model.context_window)
+            .filter(|window| *window > 0)
+            .unwrap_or(self.max_context_tokens)
+    }
+
+    /// Output cap: the active model's limit when declared.
+    pub fn model_output_limit(&self) -> usize {
+        self.model_config()
+            .map(|model| model.max_output_tokens)
+            .filter(|limit| *limit > 0)
+            .unwrap_or(self.max_output_tokens)
+    }
+
+    /// Whether the active model asks for reasoning/thinking.
+    pub fn reasoning_enabled(&self) -> bool {
+        self.model_config().is_some_and(|model| model.reasoning)
+    }
+
+    /// False only when the model declares modalities without `image`.
+    pub fn accepts_image_input(&self) -> bool {
+        self.model_config().is_none_or(|model| {
+            model.input.is_empty() || model.input.iter().any(|input| input == "image")
+        })
+    }
+
+    /// Drop per-model overrides so an explicit `max_context_tokens` applies.
+    pub fn clear_model_configs(&mut self) {
+        self.model_configs.clear();
+        for provider in self.providers.values_mut() {
+            provider.model_configs.clear();
+        }
     }
 
     fn role_config(&self, provider: &str) -> Self {
@@ -963,7 +1027,7 @@ pub fn load_from(path: &Path) -> (AppConfig, Vec<String>) {
     config.terminal.height = config.terminal.height.clamp(3, 60);
     config.terminal.scrollback = config.terminal.scrollback.clamp(100, 100_000);
     config.ai.timeout_secs = config.ai.timeout_secs.clamp(1, 600);
-    config.ai.max_context_tokens = config.ai.max_context_tokens.clamp(512, 1_000_000);
+    config.ai.max_context_tokens = config.ai.max_context_tokens.clamp(512, 10_000_000);
     config.ai.max_tool_output_chars = config.ai.max_tool_output_chars.clamp(500, 1_000_000);
     config.ai.max_history_turns = config.ai.max_history_turns.clamp(1, 500);
     config.ai.auto_context_files = config.ai.auto_context_files.clamp(1, 20);
@@ -998,72 +1062,12 @@ pub fn load_from(path: &Path) -> (AppConfig, Vec<String>) {
         .ai
         .restricted_folders
         .retain(|folder| !folder.trim().is_empty());
-    let api_format = config.ai.api_format.trim().to_ascii_lowercase();
-    if matches!(
-        api_format.as_str(),
-        "openai" | "responses" | "openai-responses" | "anthropic"
-    ) {
-        config.ai.api_format = api_format;
-    } else {
-        warnings.push(format!(
-            "ai.api_format [{}] is not openai, responses, or anthropic; using openai",
-            config.ai.api_format
-        ));
-        config.ai.api_format = "openai".to_string();
-    }
-    config.ai.max_output_tokens = config.ai.max_output_tokens.clamp(1, 65_536);
+    normalize_ai_format(&mut config.ai, &mut warnings);
     config.ai.subagent_max_rounds = config.ai.subagent_max_rounds.clamp(1, 32);
     config.ai.subagent_max_tokens = config.ai.subagent_max_tokens.min(1_000_000_000);
     config.ai.semantic_top_k = config.ai.semantic_top_k.clamp(1, 50);
     config.ai.semantic_max_chars = config.ai.semantic_max_chars.clamp(500, 100_000);
-    let mut seen = std::collections::BTreeSet::new();
-    config.ai.fallback_providers = config
-        .ai
-        .fallback_providers
-        .iter()
-        .map(|name| name.trim().to_string())
-        .filter(|name| !name.is_empty() && seen.insert(name.clone()))
-        .collect();
-    for name in &config.ai.fallback_providers {
-        if !config.ai.providers.contains_key(name) {
-            warnings.push(format!(
-                "ai.fallback_providers [{name}] is not defined under [ai.providers]; ignored"
-            ));
-        }
-    }
-    config
-        .ai
-        .fallback_providers
-        .retain(|name| config.ai.providers.contains_key(name));
-    for (label, provider) in [
-        ("compaction_provider", &mut config.ai.compaction_provider),
-        ("subagent_provider", &mut config.ai.subagent_provider),
-        ("vision_provider", &mut config.ai.vision_provider),
-    ] {
-        *provider = provider.trim().to_string();
-        if !provider.is_empty() && !config.ai.providers.contains_key(provider) {
-            warnings.push(format!(
-                "ai.{label} [{provider}] is not defined under [ai.providers]; using the active provider"
-            ));
-            provider.clear();
-        }
-    }
-    let active = config.ai.active_provider.trim().to_string();
-    for provider in config.ai.providers.values_mut() {
-        let mut seen = std::collections::BTreeSet::new();
-        provider.models = provider
-            .models
-            .iter()
-            .map(|model| model.trim().to_string())
-            .filter(|model| !model.is_empty() && seen.insert(model.clone()))
-            .collect();
-    }
-    if !active.is_empty() && !config.ai.activate(&active) {
-        warnings.push(format!(
-            "ai.active_provider [{active}] is not defined under [ai.providers]; \
-             using the top-level settings"
-        ));
-    }
+    normalize_ai_providers(&mut config.ai, &mut warnings);
     if !config.ai.api_key.trim().is_empty() && readable_by_others(path) {
         warnings.push(format!(
             "{} stores ai.api_key and is readable by other users; use keyring_service or \
@@ -1104,8 +1108,125 @@ const APPEARANCE_KEYS: &[&str] = &[
 ];
 const TERMINAL_KEYS: &[&str] = &["height", "shell", "scrollback"];
 const GIT_KEYS: &[&str] = &["binary"];
+fn normalize_ai_format(ai: &mut AiConfig, warnings: &mut Vec<String>) {
+    let api_format = ai.api_format.trim().to_ascii_lowercase();
+    if matches!(
+        api_format.as_str(),
+        "openai" | "responses" | "openai-responses" | "anthropic"
+    ) {
+        ai.api_format = api_format;
+    } else {
+        warnings.push(format!(
+            "ai.api_format [{}] is not openai, responses, or anthropic; using openai",
+            ai.api_format
+        ));
+        ai.api_format = "openai".to_string();
+    }
+    ai.max_output_tokens = ai.max_output_tokens.clamp(1, 65_536);
+    normalize_model_configs(&mut ai.model_configs, warnings);
+    for provider in ai.providers.values_mut() {
+        normalize_model_configs(&mut provider.model_configs, warnings);
+    }
+}
+
+fn normalize_ai_providers(ai: &mut AiConfig, warnings: &mut Vec<String>) {
+    let mut seen = std::collections::BTreeSet::new();
+    ai.fallback_providers = ai
+        .fallback_providers
+        .iter()
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty() && seen.insert(name.clone()))
+        .collect();
+    for name in &ai.fallback_providers {
+        if !ai.providers.contains_key(name) {
+            warnings.push(format!(
+                "ai.fallback_providers [{name}] is not defined under [ai.providers]; ignored"
+            ));
+        }
+    }
+    ai.fallback_providers
+        .retain(|name| ai.providers.contains_key(name));
+    for (label, provider) in [
+        ("compaction_provider", &mut ai.compaction_provider),
+        ("subagent_provider", &mut ai.subagent_provider),
+        ("vision_provider", &mut ai.vision_provider),
+    ] {
+        *provider = provider.trim().to_string();
+        if !provider.is_empty() && !ai.providers.contains_key(provider) {
+            warnings.push(format!(
+                "ai.{label} [{provider}] is not defined under [ai.providers]; using the active provider"
+            ));
+            provider.clear();
+        }
+    }
+    let active = ai.active_provider.trim().to_string();
+    for provider in ai.providers.values_mut() {
+        let mut seen = std::collections::BTreeSet::new();
+        provider.models = provider
+            .models
+            .iter()
+            .map(|model| model.trim().to_string())
+            .filter(|model| !model.is_empty() && seen.insert(model.clone()))
+            .collect();
+    }
+    if !active.is_empty() && !ai.activate(&active) {
+        warnings.push(format!(
+            "ai.active_provider [{active}] is not defined under [ai.providers]; \
+             using the top-level settings"
+        ));
+    }
+}
+
+fn normalize_model_configs(
+    models: &mut std::collections::BTreeMap<String, ModelConfig>,
+    warnings: &mut Vec<String>,
+) {
+    let trimmed: std::collections::BTreeMap<String, ModelConfig> = std::mem::take(models)
+        .into_iter()
+        .filter_map(|(name, model)| {
+            let name = name.trim().to_string();
+            (!name.is_empty()).then_some((name, model))
+        })
+        .collect();
+    *models = trimmed;
+    for (name, model) in models.iter_mut() {
+        if model.context_window > 0 {
+            model.context_window = model.context_window.clamp(512, 10_000_000);
+        }
+        if model.max_output_tokens > 0 {
+            model.max_output_tokens = model.max_output_tokens.clamp(1, 65_536);
+        }
+        model.input = normalize_model_inputs(name, &model.input, warnings);
+    }
+}
+
+fn normalize_model_inputs(
+    name: &str,
+    raw_inputs: &[String],
+    warnings: &mut Vec<String>,
+) -> Vec<String> {
+    let mut inputs = Vec::new();
+    for raw in raw_inputs {
+        let input = raw.trim().to_ascii_lowercase();
+        if input.is_empty() {
+            continue;
+        }
+        if !matches!(input.as_str(), "text" | "image") {
+            warnings.push(format!(
+                "ai model [{name}] input [{raw}] is not text or image; ignored"
+            ));
+            continue;
+        }
+        if !inputs.contains(&input) {
+            inputs.push(input);
+        }
+    }
+    inputs
+}
+
 const AI_KEYS: &[&str] = &[
     "providers",
+    "model_configs",
     "active_provider",
     "fallback_providers",
     "verify_after_edit",
@@ -1994,6 +2115,88 @@ mod strict_tests {
             "{warnings:?}"
         );
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn model_capabilities_apply_context_window_reasoning_and_inputs() {
+        let dir = config_dir("model-capabilities");
+        let path = dir.join("config.toml");
+        std::fs::write(
+            &path,
+            r#"[ai]
+active_provider = "main"
+model = "top-model"
+max_context_tokens = 32000
+max_output_tokens = 2048
+
+[ai.model_configs."top-model"]
+context_window = 1048576
+max_output_tokens = 65536
+reasoning = true
+input = ["text", "Image", "audio"]
+
+[ai.providers.main]
+base_url = "http://main/v1"
+model = "main-model"
+
+[ai.providers.main.model_configs."main-model"]
+context_window = 200000
+input = ["text", "image"]
+"#,
+        )
+        .expect("write");
+        let (config, warnings) = load_from(&path);
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.contains("audio") && warning.contains("model")),
+            "{warnings:?}"
+        );
+        assert_eq!(config.ai.model, "main-model");
+        let model = config.ai.model_config().expect("provider model entry");
+        assert_eq!(model.context_window, 200_000);
+        assert_eq!(
+            model.input,
+            vec!["text".to_string(), "image".to_string()],
+            "unknown modalities are dropped"
+        );
+        assert_eq!(config.ai.context_limit(), 200_000);
+        assert_eq!(
+            config.ai.model_output_limit(),
+            2_048,
+            "the provider default applies when the model sets no cap"
+        );
+        assert!(!config.ai.reasoning_enabled());
+        assert!(config.ai.accepts_image_input());
+
+        let top = config
+            .ai
+            .model_configs
+            .get("top-model")
+            .expect("top-level entry");
+        assert_eq!(top.context_window, 1_048_576);
+        assert_eq!(top.max_output_tokens, 65_536);
+        assert!(top.reasoning);
+        assert_eq!(top.input, vec!["text".to_string(), "image".to_string()]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_text_only_model_rejects_image_input() {
+        let mut config = AiConfig {
+            model: "text-only".to_string(),
+            ..AiConfig::default()
+        };
+        config.model_configs.insert(
+            "text-only".to_string(),
+            ModelConfig {
+                input: vec!["text".to_string()],
+                ..Default::default()
+            },
+        );
+        assert!(!config.accepts_image_input());
+        assert_eq!(config.context_limit(), config.max_context_tokens);
+        assert_eq!(config.model_output_limit(), config.max_output_tokens);
     }
 
     #[test]

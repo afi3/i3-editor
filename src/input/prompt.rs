@@ -61,6 +61,7 @@ pub enum PromptKind {
     AiObjectives,
     AiObjectiveLink,
     AiContextFiles,
+    AiAttachImage,
     AiBranches,
     AiArchive,
     AiImport,
@@ -141,6 +142,7 @@ impl PromptKind {
                 | PromptKind::AiObjectives
                 | PromptKind::AiObjectiveLink
                 | PromptKind::AiContextFiles
+                | PromptKind::AiAttachImage
                 | PromptKind::AiBranches
                 | PromptKind::AiArchive
                 | PromptKind::AiImport
@@ -230,6 +232,11 @@ impl PromptKind {
     }
 
     fn ai_query_title(self) -> Option<&'static str> {
+        self.ai_query_title_context()
+            .or_else(|| self.ai_query_title_session())
+    }
+
+    fn ai_query_title_context(self) -> Option<&'static str> {
         Some(match self {
             PromptKind::AiProviderAdd => "Add AI Provider",
             PromptKind::AiModel => "AI Model",
@@ -239,7 +246,14 @@ impl PromptKind {
             PromptKind::AiObjectives => "Agent Objectives",
             PromptKind::AiObjectiveLink => "Link Objective Dependencies",
             PromptKind::AiContextFiles => "Indexed Context Files",
+            PromptKind::AiAttachImage => "Attach Image",
             PromptKind::AiBranches => "Conversation Branches",
+            _ => return None,
+        })
+    }
+
+    fn ai_query_title_session(self) -> Option<&'static str> {
+        Some(match self {
             PromptKind::AiArchive => "Archived Sessions",
             PromptKind::AiImport => "Import AI Session",
             PromptKind::AiExport => "Export AI Session",

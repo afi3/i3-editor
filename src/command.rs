@@ -92,6 +92,7 @@ pub enum Command {
     AiScrollRight,
     AiAttachFile,
     AiAttachSelection,
+    AiAttachImage,
     AiClearContext,
     AiUndoEdit,
     AiBackground,
@@ -336,18 +337,14 @@ impl Command {
     }
 
     fn ai_spec_workflow(&self) -> Option<(&'static str, &'static str)> {
+        self.ai_spec_workflow_io()
+            .or_else(|| self.ai_spec_workflow_objectives())
+            .or_else(|| self.ai_spec_workflow_session())
+            .or_else(|| self.ai_spec_workflow_settings())
+    }
+
+    fn ai_spec_workflow_objectives(&self) -> Option<(&'static str, &'static str)> {
         Some(match self {
-            Command::AiAttachFile => (
-                "ai_attach_file",
-                "Attach the active file to the next AI prompt",
-            ),
-            Command::AiAttachSelection => (
-                "ai_attach_selection",
-                "Attach the editor selection to the next AI prompt",
-            ),
-            Command::AiClearContext => ("ai_clear_context", "Clear pending AI attachments"),
-            Command::AiUndoEdit => ("ai_undo_edit", "Undo the last native AI edit"),
-            Command::AiBackground => ("ai_background", "Start a read-only background agent"),
             Command::AiObjectiveAdd => ("ai_objective_add", "Add a persistent agent objective"),
             Command::AiObjectives => ("ai_objectives", "List and run agent objectives"),
             Command::AiQueueObjectives => {
@@ -358,6 +355,24 @@ impl Command {
                 "Run ready objectives with parallel read-only subagents",
             ),
             Command::AiObjectiveLink => ("ai_objective_link", "Link objective dependencies"),
+            _ => return None,
+        })
+    }
+
+    fn ai_spec_workflow_io(&self) -> Option<(&'static str, &'static str)> {
+        Some(match self {
+            Command::AiAttachFile => (
+                "ai_attach_file",
+                "Attach the active file to the next AI prompt",
+            ),
+            Command::AiAttachSelection => (
+                "ai_attach_selection",
+                "Attach the editor selection to the AI panel",
+            ),
+            Command::AiAttachImage => ("ai_attach_image", "Attach an image file to the AI panel"),
+            Command::AiClearContext => ("ai_clear_context", "Clear pending AI attachments"),
+            Command::AiUndoEdit => ("ai_undo_edit", "Undo the last native AI edit"),
+            Command::AiBackground => ("ai_background", "Start a read-only background agent"),
             Command::AiIndexProject => ("ai_index_project", "Build the workspace metadata index"),
             Command::AiContextFiles => {
                 ("ai_context_files", "Choose an indexed file for AI context")
@@ -372,6 +387,12 @@ impl Command {
                 "ai_export_session",
                 "Export the AI session JSONL to the workspace",
             ),
+            _ => return None,
+        })
+    }
+
+    fn ai_spec_workflow_session(&self) -> Option<(&'static str, &'static str)> {
+        Some(match self {
             Command::AiNote => ("ai_note", "Add a workspace memory note"),
             Command::AiRoles => ("ai_roles", "Show AI provider roles"),
             Command::AiSessionInfo => ("ai_session_info", "Show AI session storage statistics"),
@@ -392,6 +413,12 @@ impl Command {
                 "Summarize older AI turns and keep recent context",
             ),
             Command::AiPlan => ("ai_plan", "Toggle read-only planning mode"),
+            _ => return None,
+        })
+    }
+
+    fn ai_spec_workflow_settings(&self) -> Option<(&'static str, &'static str)> {
+        Some(match self {
             Command::AiApprovals => ("ai_approvals", "List remembered AI tool approvals"),
             Command::AiForgetApproval => {
                 ("ai_forget_approval", "Remove one remembered AI approval")
@@ -446,6 +473,7 @@ impl Command {
             | Command::AiScrollRight
             | Command::AiAttachFile
             | Command::AiAttachSelection
+            | Command::AiAttachImage
             | Command::AiClearContext
             | Command::AiUndoEdit
             | Command::AiBackground
@@ -736,6 +764,7 @@ impl Command {
             Command::AiScrollRight,
             Command::AiAttachFile,
             Command::AiAttachSelection,
+            Command::AiAttachImage,
             Command::AiClearContext,
             Command::AiUndoEdit,
             Command::AiBackground,
@@ -939,6 +968,7 @@ mod tests {
             Command::AiScrollRight,
             Command::AiAttachFile,
             Command::AiAttachSelection,
+            Command::AiAttachImage,
             Command::AiClearContext,
             Command::AiUndoEdit,
             Command::AiBackground,

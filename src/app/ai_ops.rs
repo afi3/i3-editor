@@ -25,7 +25,8 @@ edits scoped to the user's request. For questions about the project, inspect
 it first: native__list_dir shows the tree, native__search finds text, and
 native__read_file reads a file. Tool calls can be denied: never claim a
 tool ran unless its result is present. Writes and destructive tools require
-explicit user approval. Stay inside the workspace root.";
+explicit user approval. Stay inside the workspace root.
+For multi-step work, keep the pinned TODO list current with native__todo; send the full list on every update.";
 
 fn append_instruction_block(
     prompt: &mut String,
@@ -124,6 +125,7 @@ impl App {
         self.ai_compact_manual = false;
         self.state.ai.tool_map.clear();
         self.state.ai.attachments.clear();
+        self.state.ai.todo = crate::todo::TodoList::default();
         self.remove_ai_history();
         self.dirty = true;
     }
@@ -717,7 +719,7 @@ impl App {
             .ai
             .entries
             .push("[background] started; only read-only tools run automatically".to_string());
-        self.start_ai_question(task);
+        self.start_ai_question(json!(task));
     }
 
     pub(crate) fn index_ai_context(&mut self) {
@@ -866,6 +868,7 @@ impl App {
                 self.state.ai.waiting = None;
                 self.state.ai.checkpoint = None;
                 self.state.ai.attachments.clear();
+                self.state.ai.todo = crate::todo::TodoList::default();
                 self.state.ai.busy = false;
                 self.state.ai.rounds = 0;
                 self.state.ai.last_prompt_tokens = 0;
@@ -1400,6 +1403,7 @@ impl App {
         self.state.ai.session_grants.clear();
         self.state.ai.tool_map.clear();
         self.state.ai.attachments.clear();
+        self.state.ai.todo = crate::todo::TodoList::default();
         self.state.ai.tool_preview.clear();
         self.state.ai.busy = false;
         self.ai_branch_pending = None;
@@ -2215,10 +2219,71 @@ impl App {
         self.attach_ai_context(label, text);
     }
 
+    pub(crate) fn attach_ai_image(&mut self) {
+        self.open_prompt(PromptKind::AiAttachImage);
+    }
+
+    pub(crate) fn submit_ai_attach_image(&mut self, prompt: PromptState) {
+        let raw = prompt.fields.first().map_or("", String::as_str).trim();
+        if raw.is_empty() {
+            return;
+        }
+        let path = match crate::native::resolve_path(&self.state.explorer.root, raw) {
+            Ok(path) => path,
+            Err(error) => {
+                self.notify(error);
+                return;
+            }
+        };
+        let Some(mime) = image_mime(&path) else {
+            self.notify("image must be PNG, JPEG, GIF, or WebP");
+            return;
+        };
+        // Keep the base64 payload under the same cap as MCP image content.
+        let max_bytes = crate::mcp::MAX_IMAGE_BASE64 / 4 * 3;
+        match std::fs::metadata(&path) {
+            Ok(metadata) if metadata.len() > max_bytes as u64 => {
+                self.notify(format!(
+                    "image is larger than {} MiB",
+                    max_bytes / (1024 * 1024)
+                ));
+                return;
+            }
+            Ok(_) => {}
+            Err(error) => {
+                self.notify(format!("image not read: {error}"));
+                return;
+            }
+        }
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                self.notify(format!("image not read: {error}"));
+                return;
+            }
+        };
+        let label = path.display().to_string();
+        self.state.ai.attachments.push(crate::state::AiAttachment {
+            path: label.clone(),
+            text: String::new(),
+            image: Some(crate::state::AiImage {
+                mime: mime.to_string(),
+                data: crate::clipboard::base64(&bytes),
+            }),
+        });
+        self.state
+            .ai
+            .entries
+            .push(format!("[context] attached image {label}"));
+        self.notify(format!("attached image {label}"));
+        self.dirty = true;
+    }
+
     fn attach_ai_context(&mut self, label: String, text: String) {
         self.state.ai.attachments.push(crate::state::AiAttachment {
             path: label.clone(),
             text,
+            image: None,
         });
         self.state
             .ai
@@ -2291,6 +2356,7 @@ impl App {
                     attached.push(crate::state::AiAttachment {
                         path: format!("{label} (mention)"),
                         text,
+                        image: None,
                     });
                 }
                 Err(error) => self
@@ -2335,6 +2401,7 @@ impl App {
             attached.push(crate::state::AiAttachment {
                 path: format!("{} (auto)", entry.path),
                 text,
+                image: None,
             });
         }
         attached
@@ -2358,6 +2425,19 @@ impl App {
             return;
         }
         let question = self.state.ai.input.trim().to_string();
+        let has_images = self
+            .state
+            .ai
+            .attachments
+            .iter()
+            .any(|attachment| attachment.image.is_some());
+        if has_images {
+            let config = self.state.config.ai.vision_config();
+            if !config.accepts_image_input() {
+                self.notify(format!("model {} accepts no image input", config.model));
+                return;
+            }
+        }
         let mut attachments = std::mem::take(&mut self.state.ai.attachments);
         let mentions = self.mention_attachments(&question, &attachments);
         attachments.extend(mentions);
@@ -2426,7 +2506,15 @@ impl App {
         question: String,
         attachments: Vec<crate::state::AiAttachment>,
     ) {
-        let context = attachments
+        let mut text_attachments = Vec::new();
+        let mut images = Vec::new();
+        for attachment in attachments {
+            match attachment.image {
+                Some(image) => images.push(image),
+                None => text_attachments.push(attachment),
+            }
+        }
+        let context = text_attachments
             .iter()
             .map(|attachment| {
                 format!(
@@ -2436,12 +2524,28 @@ impl App {
             })
             .collect::<Vec<_>>()
             .join("\n\n");
-        let content = if context.is_empty() {
+        let text = if context.is_empty() {
             question.clone()
         } else if question.is_empty() {
             context
         } else {
             format!("{context}\n\n{question}")
+        };
+        let content = if images.is_empty() {
+            json!(text)
+        } else {
+            let mut parts = Vec::new();
+            if !text.is_empty() {
+                parts.push(json!({"type": "text", "text": text}));
+            }
+            for image in images {
+                parts.push(json!({
+                    "type": "image",
+                    "mimeType": image.mime,
+                    "data": image.data
+                }));
+            }
+            json!(parts)
         };
         self.prime_ai_tools();
         if self.ai_tools_pending() {
@@ -2452,7 +2556,7 @@ impl App {
         self.start_ai_question(content);
     }
 
-    fn start_ai_question(&mut self, question: String) {
+    fn start_ai_question(&mut self, content: Value) {
         self.state.ai.rounds = 0;
         self.ai_fallback_next = None;
         self.ai_compacted = false;
@@ -2461,7 +2565,7 @@ impl App {
         self.state
             .ai
             .conversation
-            .push(json!({"role": "user", "content": question}));
+            .push(json!({"role": "user", "content": content}));
         self.save_ai_history();
         self.start_ai_request();
     }
@@ -2479,7 +2583,7 @@ impl App {
     }
 
     pub(crate) fn ai_context_pressure(&self, config: &crate::config::AiConfig) -> bool {
-        let max = config.max_context_tokens as u64;
+        let max = config.context_limit() as u64;
         max > 0
             && self.state.ai.last_prompt_tokens > 0
             && self.state.ai.last_prompt_tokens.saturating_mul(10) >= max.saturating_mul(9)
@@ -2552,10 +2656,18 @@ impl App {
         } else {
             base_config
         };
+        if crate::ai::messages_have_images(&messages) && !config.accepts_image_input() {
+            let message = format!("model {} accepts no image input", config.model);
+            self.state.ai.entries.push(format!("[limit] {message}"));
+            self.notify(message);
+            self.state.ai.busy = false;
+            return;
+        }
         let mut trim_config = config.clone();
         if self.ai_context_pressure(&config) {
+            trim_config.clear_model_configs();
             trim_config.max_context_tokens =
-                (config.max_context_tokens.saturating_mul(3) / 4).max(512);
+                (config.context_limit().saturating_mul(3) / 4).max(512);
         }
         let plan = crate::ai::trim_plan(&messages, &tools, &trim_config);
         if config.compact_history && !self.ai_compacted && !plan.dropped.is_empty() {
@@ -3930,27 +4042,26 @@ impl App {
         }
     }
 
-    fn allow_native_tool(&mut self, call: AiToolCall) {
-        super::audit::decision(&self.state, &call, "allowed");
+    fn start_special_native_tool(&mut self, call: &AiToolCall) -> bool {
         if call.tool == "lsp_apply_code_action" {
-            self.start_native_lsp_apply_code_action(&call);
-            return;
+            self.start_native_lsp_apply_code_action(call);
+            return true;
         }
         if call.tool == "lsp_workspace_diagnostics" {
-            self.start_native_lsp_workspace_diagnostics(&call);
-            return;
+            self.start_native_lsp_workspace_diagnostics(call);
+            return true;
         }
         if call.tool == "lsp_workspace_symbols" {
-            self.start_native_lsp_workspace_symbols(&call);
-            return;
+            self.start_native_lsp_workspace_symbols(call);
+            return true;
         }
         if call.tool == "lsp_symbols" {
-            self.start_native_lsp_symbols(&call);
-            return;
+            self.start_native_lsp_symbols(call);
+            return true;
         }
         if call.tool == "tasks" {
-            self.start_native_tasks(&call);
-            return;
+            self.start_native_tasks(call);
+            return true;
         }
         if matches!(
             call.tool.as_str(),
@@ -3960,142 +4071,189 @@ impl App {
                 | "mcp_prompts"
                 | "mcp_prompt"
         ) {
-            self.start_native_mcp(&call);
+            self.start_native_mcp(call);
+            return true;
+        }
+        if matches!(
+            call.tool.as_str(),
+            "lsp_hover"
+                | "lsp_definition"
+                | "lsp_references"
+                | "lsp_declaration"
+                | "lsp_type_definition"
+                | "lsp_implementation"
+                | "lsp_code_actions"
+        ) {
+            self.start_native_lsp(call);
+            return true;
+        }
+        false
+    }
+
+    fn start_native_git_commit(&mut self, call: &AiToolCall, root: &std::path::Path) {
+        self.state.ai.waiting = Some(AiWaiting {
+            id: call.id.clone(),
+            server: call.server.clone(),
+            tool: call.tool.clone(),
+            capability: call.capability.clone(),
+        });
+        let binary = self.state.config.git.binary.clone();
+        match crate::native::git_commit_target(&binary, root, &call.arguments) {
+            Ok((repo, message)) => {
+                self.native_git_commit =
+                    Some(crate::git::CommandTask::commit(binary, repo, message));
+                self.state.ai.busy = true;
+                self.state
+                    .ai
+                    .entries
+                    .push("[git] committing staged changes...".to_string());
+            }
+            Err(error) => {
+                self.finish_ai_tool(
+                    &call.id,
+                    crate::native::SERVER,
+                    "git_commit",
+                    &[ToolContent::Text(error)],
+                    true,
+                );
+            }
+        }
+        self.dirty = true;
+    }
+
+    fn start_native_task(&mut self, call: &AiToolCall, root: std::path::PathBuf) {
+        let prompt = call
+            .arguments
+            .get("prompt")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let allow_write = call
+            .arguments
+            .get("allow_write")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if prompt.is_empty() {
+            self.finish_ai_tool(
+                &call.id,
+                crate::native::SERVER,
+                "task",
+                &[ToolContent::Text(
+                    "prompt must be a non-empty string".to_string(),
+                )],
+                true,
+            );
             return;
         }
-        if call.tool == "lsp_hover"
-            || call.tool == "lsp_definition"
-            || call.tool == "lsp_references"
-            || call.tool == "lsp_declaration"
-            || call.tool == "lsp_type_definition"
-            || call.tool == "lsp_implementation"
-            || call.tool == "lsp_code_actions"
-        {
-            self.start_native_lsp(&call);
+        self.state.ai.waiting = Some(AiWaiting {
+            id: call.id.clone(),
+            server: call.server.clone(),
+            tool: call.tool.clone(),
+            capability: call.capability.clone(),
+        });
+        let context = self.ai_workspace_context();
+        self.native_subagent = Some(crate::ai::subagent::SubagentTask::spawn(
+            root,
+            self.state.config.ai.subagent_config(),
+            context,
+            prompt,
+            self.state.config.git.binary.clone(),
+            allow_write,
+        ));
+        self.state.ai.busy = true;
+        self.state.ai.entries.push(if allow_write {
+            "[task] running write-enabled subagent...".to_string()
+        } else {
+            "[task] running read-only subagent...".to_string()
+        });
+        self.dirty = true;
+    }
+
+    fn start_native_verify(&mut self, call: &AiToolCall, root: std::path::PathBuf) {
+        self.state.ai.waiting = Some(AiWaiting {
+            id: call.id.clone(),
+            server: call.server.clone(),
+            tool: call.tool.clone(),
+            capability: call.capability.clone(),
+        });
+        let name = call
+            .arguments
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let spec = name
+            .as_ref()
+            .and_then(|name| self.state.config.ai.verify.get(name))
+            .cloned();
+        match (name, spec) {
+            (Some(name), Some(spec)) => {
+                let max_chars = self.state.config.ai.max_tool_output_chars;
+                self.native_verify = Some(crate::native::VerifyTask::spawn(
+                    root, name, spec, max_chars,
+                ));
+                self.state.ai.busy = true;
+                self.state
+                    .ai
+                    .entries
+                    .push("[verify] running configured command...".to_string());
+            }
+            _ => {
+                self.finish_ai_tool(
+                    &call.id,
+                    crate::native::SERVER,
+                    "verify",
+                    &[ToolContent::Text(
+                        "unknown verification command name".to_string(),
+                    )],
+                    true,
+                );
+            }
+        }
+        self.dirty = true;
+    }
+
+    fn allow_native_tool(&mut self, call: AiToolCall) {
+        super::audit::decision(&self.state, &call, "allowed");
+        if call.tool == "todo" {
+            self.state.ai.waiting = Some(AiWaiting {
+                id: call.id.clone(),
+                server: call.server.clone(),
+                tool: call.tool.clone(),
+                capability: call.capability.clone(),
+            });
+            match self.apply_todo(&call.arguments) {
+                Ok(text) => self.finish_ai_tool(
+                    &call.id,
+                    crate::native::SERVER,
+                    "todo",
+                    &[ToolContent::Text(text)],
+                    false,
+                ),
+                Err(error) => self.finish_ai_tool(
+                    &call.id,
+                    crate::native::SERVER,
+                    "todo",
+                    &[ToolContent::Text(error)],
+                    true,
+                ),
+            }
+            return;
+        }
+        if self.start_special_native_tool(&call) {
             return;
         }
         let root = self.state.explorer.root.clone();
         if call.tool == "git_commit" {
-            self.state.ai.waiting = Some(AiWaiting {
-                id: call.id.clone(),
-                server: call.server.clone(),
-                tool: call.tool.clone(),
-                capability: call.capability.clone(),
-            });
-            let binary = self.state.config.git.binary.clone();
-            match crate::native::git_commit_target(&binary, &root, &call.arguments) {
-                Ok((repo, message)) => {
-                    self.native_git_commit =
-                        Some(crate::git::CommandTask::commit(binary, repo, message));
-                    self.state.ai.busy = true;
-                    self.state
-                        .ai
-                        .entries
-                        .push("[git] committing staged changes...".to_string());
-                }
-                Err(error) => {
-                    self.finish_ai_tool(
-                        &call.id,
-                        crate::native::SERVER,
-                        "git_commit",
-                        &[ToolContent::Text(error)],
-                        true,
-                    );
-                }
-            }
-            self.dirty = true;
+            self.start_native_git_commit(&call, &root);
             return;
         }
         if call.tool == "task" {
-            let prompt = call
-                .arguments
-                .get("prompt")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .trim()
-                .to_string();
-            let allow_write = call
-                .arguments
-                .get("allow_write")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            if prompt.is_empty() {
-                self.finish_ai_tool(
-                    &call.id,
-                    crate::native::SERVER,
-                    "task",
-                    &[ToolContent::Text(
-                        "prompt must be a non-empty string".to_string(),
-                    )],
-                    true,
-                );
-                return;
-            }
-            self.state.ai.waiting = Some(AiWaiting {
-                id: call.id.clone(),
-                server: call.server.clone(),
-                tool: call.tool.clone(),
-                capability: call.capability.clone(),
-            });
-            let context = self.ai_workspace_context();
-            self.native_subagent = Some(crate::ai::subagent::SubagentTask::spawn(
-                root,
-                self.state.config.ai.subagent_config(),
-                context,
-                prompt,
-                self.state.config.git.binary.clone(),
-                allow_write,
-            ));
-            self.state.ai.busy = true;
-            self.state.ai.entries.push(if allow_write {
-                "[task] running write-enabled subagent...".to_string()
-            } else {
-                "[task] running read-only subagent...".to_string()
-            });
-            self.dirty = true;
+            self.start_native_task(&call, root);
             return;
         }
         if call.tool == "verify" {
-            self.state.ai.waiting = Some(AiWaiting {
-                id: call.id.clone(),
-                server: call.server.clone(),
-                tool: call.tool.clone(),
-                capability: call.capability.clone(),
-            });
-            let name = call
-                .arguments
-                .get("name")
-                .and_then(Value::as_str)
-                .map(str::to_string);
-            let spec = name
-                .as_ref()
-                .and_then(|name| self.state.config.ai.verify.get(name))
-                .cloned();
-            match (name, spec) {
-                (Some(name), Some(spec)) => {
-                    let max_chars = self.state.config.ai.max_tool_output_chars;
-                    self.native_verify = Some(crate::native::VerifyTask::spawn(
-                        root, name, spec, max_chars,
-                    ));
-                    self.state.ai.busy = true;
-                    self.state
-                        .ai
-                        .entries
-                        .push("[verify] running configured command...".to_string());
-                }
-                _ => {
-                    self.finish_ai_tool(
-                        &call.id,
-                        crate::native::SERVER,
-                        "verify",
-                        &[ToolContent::Text(
-                            "unknown verification command name".to_string(),
-                        )],
-                        true,
-                    );
-                }
-            }
-            self.dirty = true;
+            self.start_native_verify(&call, root);
             return;
         }
         let result = self.run_native_tool(&root, &call);
@@ -5033,6 +5191,14 @@ impl App {
         );
     }
 
+    pub(crate) fn apply_todo(&mut self, arguments: &Value) -> Result<String, String> {
+        let todo = crate::todo::TodoList::parse(arguments)?;
+        let summary = format!("todo: {}/{} done", todo.done(), todo.total());
+        self.state.ai.todo = todo;
+        self.dirty = true;
+        Ok(summary)
+    }
+
     pub(crate) fn run_native_tool(
         &mut self,
         root: &std::path::Path,
@@ -5596,9 +5762,7 @@ pub(crate) fn idle_compact_due(messages: &[Value], config: &crate::config::AiCon
         return false;
     }
     crate::ai::context_tokens(messages).saturating_mul(100)
-        >= config
-            .max_context_tokens
-            .saturating_mul(IDLE_COMPACT_PERCENT)
+        >= config.context_limit().saturating_mul(IDLE_COMPACT_PERCENT)
 }
 
 pub(crate) fn format_objective_reports(
@@ -5661,6 +5825,7 @@ pub(crate) fn manual_compaction_dropped(
     let mut compact = config.clone();
     compact.max_history_turns = compact.max_history_turns.clamp(1, 2);
     compact.max_context_tokens = 1;
+    compact.clear_model_configs();
     crate::ai::trim_plan(messages, &[], &compact).dropped
 }
 
@@ -5726,6 +5891,17 @@ fn parse_mention_range(suffix: &str) -> Option<(usize, usize)> {
     let start = start.parse::<usize>().ok()?;
     let end = end.parse::<usize>().ok()?;
     (start >= 1 && end >= start).then_some((start, end))
+}
+
+fn image_mime(path: &std::path::Path) -> Option<&'static str> {
+    let extension = path.extension()?.to_string_lossy().to_ascii_lowercase();
+    match extension.as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        _ => None,
+    }
 }
 
 fn attachment_path(label: &str) -> &str {

@@ -1,13 +1,21 @@
 //! Workspace skill discovery.
 //!
-//! A skill is `skills/<name>/SKILL.md` beside the workspace root. Only the
-//! frontmatter name/description enters the prompt; the body stays on disk and
-//! is read through `native/read_file` when the model needs it.
+//! A skill is `skills/<name>/SKILL.md` beside the workspace root, with
+//! `.agents/skills/` and `.claude/skills/` as fallback roots in that order.
+//! Only the frontmatter name/description enters the prompt; the body stays on
+//! disk and is read through `native/read_file` when the model needs it.
 
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const MAX_SKILL_BYTES: u64 = 64 << 10;
+/// Skill roots in precedence order. The first skill with a given name wins.
+pub const SKILL_DIRS: [&str; 3] = ["skills", ".agents/skills", ".claude/skills"];
+/// Only the header is read for discovery; the body is read on demand.
+pub const MAX_SKILL_HEADER_BYTES: u64 = 8 << 10;
 const MAX_SKILLS: usize = 100;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -17,33 +25,82 @@ pub struct Skill {
     pub path: PathBuf,
 }
 
+type Fingerprint = Vec<(PathBuf, Option<(u64, SystemTime)>)>;
+
+struct Cached {
+    fingerprint: Fingerprint,
+    skills: Vec<Skill>,
+}
+
+static CACHE: OnceLock<Mutex<HashMap<PathBuf, Cached>>> = OnceLock::new();
+
 pub fn load(root: &Path) -> Vec<Skill> {
-    let dir = root.join("skills");
-    let entries = match fs::read_dir(&dir) {
-        Ok(entries) => entries,
-        Err(_) => return Vec::new(),
+    let key = root.to_path_buf();
+    let fingerprint = candidates(&key);
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(cache) = cache.lock()
+        && let Some(entry) = cache.get(&key)
+        && entry.fingerprint == fingerprint
+    {
+        return entry.skills.clone();
+    }
+    let skills = discover(&fingerprint);
+    if let Ok(mut cache) = cache.lock() {
+        cache.insert(
+            key,
+            Cached {
+                fingerprint,
+                skills: skills.clone(),
+            },
+        );
+    }
+    skills
+}
+
+fn candidates(root: &Path) -> Fingerprint {
+    SKILL_DIRS
+        .iter()
+        .flat_map(|dir| dir_candidates(root, dir))
+        .collect()
+}
+
+fn dir_candidates(root: &Path, dir: &str) -> Fingerprint {
+    let Ok(entries) = fs::read_dir(root.join(dir)) else {
+        return Vec::new();
     };
-    let mut skills = Vec::new();
-    let mut seen = std::collections::BTreeSet::new();
     let mut paths: Vec<PathBuf> = entries
         .flatten()
         .map(|entry| entry.path())
         .filter(|path| path.is_dir())
         .collect();
     paths.sort();
-    for path in paths {
+    paths
+        .into_iter()
+        .filter_map(|path| {
+            let file = path.join("SKILL.md");
+            let metadata = fs::metadata(&file).ok()?;
+            if !metadata.is_file() {
+                return None;
+            }
+            let modified = metadata.modified().unwrap_or(UNIX_EPOCH);
+            Some((file, Some((metadata.len(), modified))))
+        })
+        .collect()
+}
+
+fn discover(candidates: &[(PathBuf, Option<(u64, SystemTime)>)]) -> Vec<Skill> {
+    let mut skills = Vec::new();
+    let mut seen = BTreeSet::new();
+    for (file, _) in candidates {
         if skills.len() >= MAX_SKILLS {
             break;
         }
-        let file = path.join("SKILL.md");
-        if !file.is_file() {
-            continue;
-        }
-        let Some(text) = read(&file) else {
+        let Some(text) = read_header(file) else {
             continue;
         };
-        let fallback = path
-            .file_name()
+        let fallback = file
+            .parent()
+            .and_then(Path::file_name)
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
         let (name, description) = parse(&text, &fallback);
@@ -53,10 +110,30 @@ pub fn load(root: &Path) -> Vec<Skill> {
         skills.push(Skill {
             name,
             description,
-            path: file,
+            path: file.clone(),
         });
     }
     skills
+}
+
+fn read_header(path: &Path) -> Option<String> {
+    let file = fs::File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    file.take(MAX_SKILL_HEADER_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    let truncated = bytes.len() as u64 > MAX_SKILL_HEADER_BYTES;
+    if truncated {
+        bytes.truncate(MAX_SKILL_HEADER_BYTES as usize);
+    }
+    let text = match std::str::from_utf8(&bytes) {
+        Ok(text) => text,
+        Err(error) if truncated && error.error_len().is_none() => {
+            std::str::from_utf8(&bytes[..error.valid_up_to()]).ok()?
+        }
+        Err(_) => return None,
+    };
+    Some(text.strip_prefix('\u{feff}').unwrap_or(text).to_string())
 }
 
 /// Metadata block for the dynamic system prompt. An empty list adds nothing.
@@ -82,16 +159,6 @@ pub fn block(skills: &[Skill]) -> String {
 
 pub fn discover_block(root: &Path) -> String {
     block(&load(root))
-}
-
-fn read(path: &Path) -> Option<String> {
-    let metadata = fs::metadata(path).ok()?;
-    if !metadata.is_file() || metadata.len() > MAX_SKILL_BYTES {
-        return None;
-    }
-    let bytes = fs::read(path).ok()?;
-    let text = String::from_utf8(bytes).ok()?;
-    Some(text.strip_prefix('\u{feff}').unwrap_or(&text).to_string())
 }
 
 fn parse(text: &str, fallback: &str) -> (String, String) {
@@ -169,6 +236,76 @@ mod tests {
         assert!(block.contains("ownership bugs"), "{block}");
         assert!(!block.contains("SECRET BODY"), "{block}");
         assert!(block.contains("skills/rust-review/SKILL.md"), "{block}");
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn fallback_roots_are_scanned_in_precedence_order() {
+        let dir = temp_dir("fallback-roots");
+        for (root, description) in [
+            ("skills", "project copy"),
+            (".agents/skills", "agents copy"),
+        ] {
+            let skill = dir.join(root).join("shared");
+            fs::create_dir_all(&skill).expect("skill dir");
+            fs::write(
+                skill.join("SKILL.md"),
+                format!("---\nname: shared\ndescription: {description}\n---\n"),
+            )
+            .expect("skill");
+        }
+        let claude = dir.join(".claude/skills/claude-only");
+        fs::create_dir_all(&claude).expect("skill dir");
+        fs::write(
+            claude.join("SKILL.md"),
+            "---\nname: claude-only\ndescription: claude copy\n---\n",
+        )
+        .expect("skill");
+        let skills = load(&dir);
+        assert_eq!(skills.len(), 2);
+        assert_eq!(skills[0].name, "shared");
+        assert_eq!(skills[0].description, "project copy");
+        assert_eq!(skills[1].name, "claude-only");
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_large_skill_body_is_not_needed_for_discovery() {
+        let dir = temp_dir("large-body");
+        let skill = dir.join(".agents/skills/big");
+        fs::create_dir_all(&skill).expect("skill dir");
+        fs::write(
+            skill.join("SKILL.md"),
+            format!(
+                "---\nname: big\ndescription: Big skill\n---\n{}",
+                "x".repeat(100 * 1024)
+            ),
+        )
+        .expect("skill");
+        let skills = load(&dir);
+        assert_eq!(skills.len(), 1);
+        assert_eq!(skills[0].name, "big");
+        assert_eq!(skills[0].description, "Big skill");
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn discovery_cache_refreshes_when_the_skill_changes() {
+        let dir = temp_dir("cache");
+        let skill = dir.join(".claude/skills/notes");
+        fs::create_dir_all(&skill).expect("skill dir");
+        fs::write(
+            skill.join("SKILL.md"),
+            "---\nname: notes\ndescription: first\n---\n",
+        )
+        .expect("skill");
+        assert_eq!(load(&dir)[0].description, "first");
+        fs::write(
+            skill.join("SKILL.md"),
+            "---\nname: notes\ndescription: second version\n---\n",
+        )
+        .expect("skill");
+        assert_eq!(load(&dir)[0].description, "second version");
         fs::remove_dir_all(dir).ok();
     }
 

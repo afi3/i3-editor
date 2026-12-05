@@ -32,7 +32,7 @@ pub fn render(frame: &mut Frame, state: &AppState) {
     let title = format!(
         " {model} {}/{}{}{}{} ",
         compact(tokens),
-        compact(state.config.ai.max_context_tokens),
+        compact(state.config.ai.context_limit()),
         usage,
         cost,
         marker
@@ -56,7 +56,11 @@ pub fn render(frame: &mut Frame, state: &AppState) {
         .is_none()
         .then(|| input_display(&panel.input, panel.cursor, inner.width as usize));
     let visible_input_rows = input_rows(state) as usize;
-    let transcript_height = inner.height.saturating_sub(visible_input_rows as u16);
+    let todo_rows = todo_height(state);
+    let transcript_height = inner
+        .height
+        .saturating_sub(visible_input_rows as u16)
+        .saturating_sub(todo_rows);
     let rows = build_rows(state);
     let max_scroll = rows.len().saturating_sub(transcript_height as usize);
     let scroll = panel.scroll.min(max_scroll) as u16;
@@ -65,7 +69,15 @@ pub fn render(frame: &mut Frame, state: &AppState) {
         Rect::new(inner.x, inner.y, inner.width, transcript_height),
     );
 
-    let input_y = inner.y.saturating_add(transcript_height);
+    let todo_y = inner.y.saturating_add(transcript_height);
+    if todo_rows > 0 {
+        frame.render_widget(
+            Paragraph::new(todo_lines(state)),
+            Rect::new(inner.x, todo_y, inner.width, todo_rows),
+        );
+    }
+
+    let input_y = todo_y.saturating_add(todo_rows);
     let style = if focused {
         state.theme.base().add_modifier(Modifier::BOLD)
     } else {
@@ -202,8 +214,88 @@ fn input_display(text: &str, cursor: usize, width: usize) -> InputDisplay {
 
 pub(crate) fn max_scroll(state: &AppState) -> usize {
     let inner_height = state.ui.ai.height.saturating_sub(2) as usize;
-    let height = inner_height.saturating_sub(input_rows(state) as usize);
+    let height = inner_height
+        .saturating_sub(input_rows(state) as usize)
+        .saturating_sub(todo_height(state) as usize);
     build_rows(state).len().saturating_sub(height)
+}
+
+const MAX_TODO_ROWS: u16 = 10;
+
+/// Fixed rows above the composer; 0 hides the block.
+pub(crate) fn todo_height(state: &AppState) -> u16 {
+    let lines = todo_lines(state);
+    if lines.is_empty() {
+        return 0;
+    }
+    let inner_height = state.ui.ai.height.saturating_sub(2);
+    let available = inner_height.saturating_sub(input_rows(state).saturating_add(2));
+    (lines.len() as u16).min(MAX_TODO_ROWS).min(available)
+}
+
+fn todo_lines(state: &AppState) -> Vec<Line<'static>> {
+    let todo = &state.ai.todo;
+    if todo.is_empty() {
+        return Vec::new();
+    }
+    let mut phases: std::collections::BTreeMap<&str, (usize, usize)> = Default::default();
+    for item in &todo.items {
+        let counts = phases.entry(item.phase.as_str()).or_default();
+        counts.1 += 1;
+        if item.done {
+            counts.0 += 1;
+        }
+    }
+    let mut lines = vec![Line::from(vec![
+        Span::styled(
+            " TODO ",
+            Style::default()
+                .fg(state.theme.border_active)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!("{}/{}", todo.done(), todo.total()),
+            Style::default().fg(state.theme.gutter),
+        ),
+    ])];
+    let mut phase = "";
+    for (index, item) in todo.items.iter().enumerate() {
+        if lines.len() >= MAX_TODO_ROWS as usize - 1 {
+            lines.push(Line::from(Span::styled(
+                format!(" … +{} more", todo.total() - index),
+                Style::default().fg(state.theme.gutter),
+            )));
+            break;
+        }
+        if !item.phase.is_empty() && item.phase != phase {
+            phase = &item.phase;
+            let (done, total) = phases.get(phase).copied().unwrap_or((0, 0));
+            lines.push(Line::from(Span::styled(
+                format!(" {} · {done}/{total}", todo_text(&item.phase)),
+                Style::default()
+                    .fg(state.theme.explorer_dir)
+                    .add_modifier(Modifier::BOLD),
+            )));
+        }
+        let (icon, text_style) = if item.done {
+            ("☑", Style::default().fg(state.theme.gutter))
+        } else {
+            ("☐", Style::default())
+        };
+        lines.push(Line::from(vec![
+            Span::raw("  "),
+            Span::styled(
+                format!("{icon} "),
+                Style::default().fg(state.theme.explorer_dir),
+            ),
+            Span::styled(todo_text(&item.text), text_style),
+        ]));
+    }
+    lines
+}
+
+fn todo_text(text: &str) -> String {
+    text.chars().filter(|ch| !ch.is_control()).collect()
 }
 
 fn status_message(state: &AppState) -> Option<String> {

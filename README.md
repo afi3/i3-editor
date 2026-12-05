@@ -583,9 +583,19 @@ keyring_account = ""
 # api_format = "anthropic"
 # max_output_tokens = 4096
 # api_key_env = "ANTHROPIC_API_KEY"
+#
+# Per-model capabilities are optional. An entry in the active provider's table
+# wins over a top-level entry with the same model id.
+# [ai.model_configs."anthropic/claude-sonnet-4-5"]
+# context_window = 1048576   # prompt budget for this model (overrides max_context_tokens)
+# max_output_tokens = 65536  # overrides the provider/top-level output cap
+# reasoning = true           # reasoning_effort / reasoning.effort / thinking
+# input = ["text", "image"]  # declared modalities; omit to leave unrestricted
+# [ai.providers.anthropic.model_configs."claude-sonnet-4-5"]
+# context_window = 200000
 input_cost_per_million = 0.0     # optional USD pricing for the title cost meter
 output_cost_per_million = 0.0
-max_context_tokens = 16000       # prompt budget; old turns are dropped
+max_context_tokens = 16000       # prompt budget when the model declares no window
 max_tool_output_chars = 20000    # one MCP result kept in history
 max_history_turns = 24
 auto_context = false             # attach matching indexed files on submit
@@ -661,7 +671,9 @@ is unavailable; MCP servers are not sandboxed by this option.
   the env/keyring path. All three commands edit `config.toml` in place and apply
   immediately; without a config path they change the running session only.
 - `ai_attach_file` attaches the active document, `ai_attach_selection` attaches
-  the selected text, and `ai_clear_context` drops pending attachments. Attached
+  the selected text, `ai_attach_image` attaches a PNG, JPEG, GIF, or WebP file
+  by workspace path (up to 6 MiB before base64 encoding), and `ai_clear_context`
+  drops pending attachments. Attached
   context is prefixed to the next user message as explicit `<context>` blocks
   and is consumed by that turn. Typing `@src/main.rs` in a question attaches
   that workspace file inline, up to eight mentions per turn; `@src/main.rs:10-20`
@@ -748,15 +760,19 @@ is unavailable; MCP servers are not sandboxed by this option.
   the model. Failed, denied, blocked, cancelled, invalid, and synthetic results
   carry `is_error` in the stored conversation; Anthropic receives
   `tool_result.is_error`, while the OpenAI wire request strips that private
-  field. MCP image content up to 8 MiB base64 becomes a typed `image` part in
-  the stored tool message; Anthropic receives a base64 image block, OpenAI gets
-  a text descriptor, and the panel shows `[image mime; N bytes]`. Larger or
+  field. User-attached images are sent as `image_url` data URIs (OpenAI),
+  `input_image` (Responses), or base64 `image` blocks (Anthropic), and the panel
+  shows `[image mime; N bytes]`. MCP image content up to 8 MiB base64 becomes a
+  typed `image` part in the stored tool message; Anthropic receives a base64
+  image block, while OpenAI and Responses receive a text descriptor because
+  their tool-result messages cannot carry images. Larger or
   empty images become text placeholders. MCP `resource` results use their text
   or a descriptor, `resource_link` and `audio` become descriptors, and
   `structuredContent` is appended as JSON text for the model. A turn stops after 8 model round
   trips, on cancellation, or on an API/MCP error. Native edits and background agents are opt-in features; every
   write still needs confirmation or an explicit allowlist.
-- Before each request the conversation is capped by `max_context_tokens` and
+- Before each request the conversation is capped by the active model's
+  `context_window` when declared, else `max_context_tokens`, and by
   `max_history_turns`; whole turns are dropped, and a compaction summary is
   inserted as user context rather than a new system prompt. One result larger
   than `max_tool_output_chars` is written to the config `ai_output/` directory
@@ -814,8 +830,11 @@ is unavailable; MCP servers are not sandboxed by this option.
 
 ### Workspace skills
 
-A skill is `skills/<name>/SKILL.md` under the workspace root. Discovery is
-one level deep, capped at 100 skills, and reads only the first 64 KiB:
+A skill is `<name>/SKILL.md` under `skills/`, `.agents/skills/`, or
+`.claude/skills/`, searched in that order; the first skill with a given name
+wins. Discovery is one level deep, capped at 100 skills, and reads only the
+first 8 KiB of each file. The candidate list is cached per workspace root and
+rebuilt when a skill directory or `SKILL.md` changes:
 
 ```markdown
 ---
@@ -888,6 +907,13 @@ The harness also exposes built-in tools, independent of MCP:
   or replaces that file atomically. Memory is capped at 16 KiB; write is
   write-tier and needs approval under `always-ask`. The read tool is available
   to the read-only subagent.
+- `native/todo {"items": [{"text": "Inspect", "done": false, "phase": "Inspect"}]}`
+  replaces the pinned checklist drawn above the composer. Send the full list on
+  every update; at most 100 items, with text and phase capped at 200/60
+  characters. Items group under their phase with `done/total` counts, the block
+  is capped at 10 rows, and it is read-only tier (plan mode and background
+  agents may update it). The list is per conversation and cleared by `ai_clear`
+  or a new context.
 - `native/task {"prompt": "..."}` runs a subagent with its own conversation,
   `native__list_dir`/`native__read_file`/`native__search`/`native__read_output`/git tools, and the
   `subagent_max_rounds`/`subagent_max_tokens` budget. With
