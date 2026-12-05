@@ -7,20 +7,33 @@ pending Store registration and classic review.
 
 - Manifest: `snap/snapcraft.yaml` (core24, classic confinement).
 - Icon: `assets/icon/i3-editor-256.png`, from `assets/icon/i3-editor.svg`.
-- CI: `.github/workflows/snap.yml` builds amd64/arm64 and publishes on `v*` tags.
+- CI: `.github/workflows/snap.yml` builds amd64/arm64, smoke-tests the install,
+  and publishes on `v*` tags or a manual run with `publish = true`.
+
+The name `i3-editor` was free (Store API returned `resource-not-found`), but it
+must be claimed by the account that will publish.
 
 Publish once:
 
-1. Register `i3-editor` at https://snapcraft.io/register-snap.
-2. `snapcraft login` and export credentials:
+1. Log in at https://login.ubuntu.com/ and register `i3-editor` at
+   https://dashboard.snapcraft.io/register-snap/. On a Linux shell the
+   equivalent is `snapcraft login` then `snapcraft register i3-editor`.
+2. Export credentials and store them as the `SNAPCRAFT_STORE_CREDENTIALS`
+   repository secret:
    ```sh
    snapcraft export-login --snaps i3-editor --acls package_access,package_push,package_release -
    ```
-   Store the output as the `SNAPCRAFT_STORE_CREDENTIALS` repository secret.
-3. Push a `v*` tag. The workflow uploads to `stable`.
-4. Classic confinement needs manual Store review. Until approved, users install
-   with `sudo snap install i3-editor --classic` only after the revision is
-   released.
+   Snapcraft is available on macOS with `brew install snapcraft` for login and
+   credential export; builds still run in CI.
+3. Run the workflow manually with the secret in place:
+   ```sh
+   gh workflow run snap.yml --ref main -f publish=true
+   ```
+   A later `v*` tag publishes automatically.
+4. After the first revision, request **classic** review in the Store dashboard.
+   `snapcraft.yaml` explains why classic is required (host shell, git, language
+   servers, and MCP child processes). Until it is approved, installation uses
+   `sudo snap install i3-editor --classic`.
 
 Test locally with `snapcraft` inside LXD or Multipass:
 
