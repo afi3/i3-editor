@@ -23,6 +23,7 @@ jobs:
           tapdir="$(brew --repository)/Library/Taps/afi3/homebrew-i3-editor"
           mkdir -p "$tapdir/Formula"
           cp packaging/homebrew/Formula/i3-editor.rb "$tapdir/Formula/i3-editor.rb"
+          brew trust afi3/i3-editor
           brew audit --strict afi3/i3-editor/i3-editor
           brew install afi3/i3-editor/i3-editor
           brew test afi3/i3-editor/i3-editor

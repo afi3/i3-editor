@@ -57,6 +57,9 @@ brew tap afi3/i3-editor
 brew install i3-editor
 ```
 
+Recent Homebrew releases may ask you to trust the tap first; run
+`brew trust afi3/i3-editor` once if prompted.
+
 The tap formula installs the release binary for macOS (Intel or Apple Silicon)
 or Linux (x86_64 or aarch64).
 
@@ -1553,7 +1556,8 @@ Users receive a new version only after a `v*` tag publishes a release; pushing
 commits to `main` changes neither the latest release nor `--update`.
 
 ```bash
-# 1. bump the version in Cargo.toml (Cargo.lock follows)
+# 1. bump the version in Cargo.toml (Cargo.lock follows) and in
+#    snap/snapcraft.yaml; Snapcraft 9 has no version-script
 cargo test
 cargo clippy --all-targets --all-features
 

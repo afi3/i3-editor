@@ -1,7 +1,6 @@
 name: i3-editor
 base: core24
-version-script: |
-  sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1
+version: "0.2.7"
 summary: Keyboard-first terminal text editor with panes, workspaces, LSP, Git, and AI
 description: |
   i3-editor is a terminal text editor with i3-style tiling panes, tabbed
