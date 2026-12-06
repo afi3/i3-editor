@@ -1,7 +1,8 @@
 # Packaging
 
-Local packaging sources for i3-editor. The Homebrew tap is published; Snap is
-pending Store registration and classic review.
+Local packaging sources for i3-editor. The Homebrew tap is published. The
+`i3-editor` Snap name is registered and revisions are uploaded; the Store still
+holds them as `NEEDS REVIEW` until classic confinement is approved.
 
 ## Snap
 
@@ -10,8 +11,10 @@ pending Store registration and classic review.
 - CI: `.github/workflows/snap.yml` builds amd64/arm64, smoke-tests the install,
   and publishes on `v*` tags or a manual run with `publish = true`.
 
-The name `i3-editor` was free (Store API returned `resource-not-found`), but it
-must be claimed by the account that will publish.
+The name `i3-editor` is claimed by the publishing account. Workflow run
+`47474120301` uploaded the v0.2.8 revisions and reported `(NEEDS REVIEW)
+confinement 'classic' not allowed`; the remaining step is the forum request
+below, which needs an approved forum account.
 
 Publish once:
 

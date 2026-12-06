@@ -63,6 +63,20 @@ Recent Homebrew releases may ask you to trust the tap first; run
 The tap formula installs the release binary for macOS (Intel or Apple Silicon)
 or Linux (x86_64 or aarch64).
 
+### Snap (Linux)
+
+The snap uses classic confinement and is built for amd64 and arm64 on every
+release. It is published to the Snap Store after the classic-confinement review;
+once available:
+
+```bash
+sudo snap install i3-editor --classic
+```
+
+Until that review lands, use the installer or the Homebrew tap above. The
+manifest, Store credentials, and review notes live in
+[`packaging/README.md`](packaging/README.md).
+
 ### Self-update
 
 `i3-editor --update` performs the same update without the installer. Releases
