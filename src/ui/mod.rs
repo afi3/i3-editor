@@ -981,11 +981,11 @@ mod tests {
         state.keymap = KeyMap::preset(false);
         state.mode = InputMode::Prompt(PromptState::new(PromptKind::CommandPalette));
         if let InputMode::Prompt(prompt) = &mut state.mode {
-            prompt.set_candidates(vec!["save".to_string(), "explorer_rename".to_string()]);
+            prompt.set_candidates(vec!["save".to_string(), "rename_file".to_string()]);
         }
         let screen = draw(&mut state, 100, 24);
         assert!(screen.contains("[Ctrl+S]"), "{screen}");
-        assert!(screen.contains("explorer_rename"), "{screen}");
+        assert!(screen.contains("rename_file"), "{screen}");
         std::fs::remove_dir_all(&dir).ok();
     }
 

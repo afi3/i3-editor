@@ -606,8 +606,8 @@ impl Command {
                 "explorer_new_dir",
                 "New directory in the selected directory",
             ),
-            Command::ExplorerRename => ("explorer_rename", "Rename the selected entry"),
-            Command::ExplorerDelete => ("explorer_delete", "Delete the selected entry"),
+            Command::ExplorerRename => ("rename_file", "Rename the selected entry"),
+            Command::ExplorerDelete => ("delete_file", "Delete the selected entry"),
             Command::UndoDelete => ("undo_delete", "Restore the last deleted entry"),
             Command::ExplorerRefresh => ("explorer_refresh", "Reload the explorer"),
             Command::ExplorerToggleHidden => {

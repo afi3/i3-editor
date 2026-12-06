@@ -1532,7 +1532,7 @@ find = "ctrl+f"
 replace = "ctrl+r"
 
 [keys.explorer]
-rename = "r"
+rename_file = "r"
 
 ```
 
