@@ -165,11 +165,18 @@ pub fn discover_block(root: &Path) -> String {
 pub const INSTALL_DIR: &str = "skills";
 
 /// Copy a skill directory (or a path to its `SKILL.md`) into `skills/<name>`.
-/// The destination must not exist yet, so an install never overwrites a skill.
+/// A `https://github.com/...` URL is downloaded through `curl` first. The
+/// destination must not exist yet, so an install never overwrites a skill.
 pub fn install(root: &Path, raw: &str) -> Result<String, String> {
     let raw = raw.trim();
     if raw.is_empty() {
         return Err("skill path is empty".to_string());
+    }
+    if raw.starts_with("https://github.com/") {
+        return install_github(root, raw);
+    }
+    if raw.starts_with("http://") || raw.starts_with("https://") {
+        return Err("only https://github.com/... URLs are supported".to_string());
     }
     let candidate = Path::new(raw);
     let source = if candidate.is_absolute() {
@@ -195,6 +202,10 @@ pub fn install(root: &Path, raw: &str) -> Result<String, String> {
     } else {
         return Err(format!("not a skill directory: {}", source.display()));
     };
+    install_directory(root, &source)
+}
+
+fn install_directory(root: &Path, source: &Path) -> Result<String, String> {
     if !source.join("SKILL.md").is_file() {
         return Err(format!(
             "skill directory has no SKILL.md: {}",
@@ -234,7 +245,7 @@ pub fn install(root: &Path, raw: &str) -> Result<String, String> {
     if fs::symlink_metadata(&destination).is_ok() {
         return Err(format!("{} already exists", destination.display()));
     }
-    if let Err(error) = copy_tree(&source, &destination) {
+    if let Err(error) = copy_tree(source, &destination) {
         let _ = fs::remove_dir_all(&destination);
         return Err(error);
     }
@@ -252,6 +263,143 @@ pub fn install(root: &Path, raw: &str) -> Result<String, String> {
             Err("skill name is empty or already in use".to_string())
         }
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct GitHubSkill {
+    owner: String,
+    repo: String,
+    reference: String,
+    path: Vec<String>,
+}
+
+impl GitHubSkill {
+    fn archive_url(&self) -> String {
+        format!(
+            "https://codeload.github.com/{}/{}/tar.gz/{}",
+            self.owner, self.repo, self.reference
+        )
+    }
+}
+
+fn valid_github_segment(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment != "."
+        && segment != ".."
+        && segment
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
+}
+
+fn parse_github_url(url: &str) -> Result<GitHubSkill, String> {
+    let url = url.split(['?', '#']).next().unwrap_or("");
+    let rest = url
+        .strip_prefix("https://github.com/")
+        .ok_or_else(|| "only https://github.com/... URLs are supported".to_string())?;
+    let mut parts = rest.split('/').filter(|part| !part.is_empty());
+    let owner = parts
+        .next()
+        .ok_or_else(|| "GitHub URL has no owner".to_string())?
+        .to_string();
+    let repo = parts
+        .next()
+        .ok_or_else(|| "GitHub URL has no repository".to_string())?;
+    let repo = repo.strip_suffix(".git").unwrap_or(repo).to_string();
+    let mut reference = "HEAD".to_string();
+    let mut path = Vec::new();
+    if let Some(kind) = parts.next() {
+        match kind {
+            "tree" => {
+                reference = parts
+                    .next()
+                    .ok_or_else(|| "tree URL has no reference".to_string())?
+                    .to_string();
+                path.extend(parts.map(str::to_string));
+            }
+            "blob" => {
+                reference = parts
+                    .next()
+                    .ok_or_else(|| "blob URL has no reference".to_string())?
+                    .to_string();
+                path.extend(parts.map(str::to_string));
+                if path.pop().as_deref() != Some("SKILL.md") {
+                    return Err("blob URL must point at SKILL.md".to_string());
+                }
+            }
+            _ => return Err("URL must be a repository, tree, or blob URL".to_string()),
+        }
+    }
+    for segment in [&owner, &repo, &reference] {
+        if !valid_github_segment(segment) {
+            return Err(format!("invalid GitHub URL segment: {segment}"));
+        }
+    }
+    if path.iter().any(|segment| !valid_github_segment(segment)) {
+        return Err("invalid GitHub URL path".to_string());
+    }
+    Ok(GitHubSkill {
+        owner,
+        repo,
+        reference,
+        path,
+    })
+}
+
+fn install_github(root: &Path, url: &str) -> Result<String, String> {
+    let spec = parse_github_url(url)?;
+    let scratch = tempfile::Builder::new()
+        .prefix("i3-skill-download-")
+        .tempdir()
+        .map_err(|error| format!("create skill scratch: {error}"))?;
+    let archive = scratch.path().join("skill.tar.gz");
+    let output = std::process::Command::new("curl")
+        .args([
+            "-fsSL",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--connect-timeout",
+            "15",
+            "--max-time",
+            "120",
+            "--max-filesize",
+            "67108864",
+            "-o",
+        ])
+        .arg(&archive)
+        .arg(spec.archive_url())
+        .output()
+        .map_err(|error| format!("curl is required for skill URLs: {error}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stderr = stderr.trim();
+        return Err(format!(
+            "download {}: {}",
+            spec.archive_url(),
+            if stderr.is_empty() {
+                "no details"
+            } else {
+                stderr
+            }
+        ));
+    }
+    crate::update::safe_extract(&archive, scratch.path())?;
+    let mut roots = fs::read_dir(scratch.path())
+        .map_err(|error| format!("read downloaded skill: {error}"))?
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir());
+    let Some(mut source) = roots.next() else {
+        return Err("downloaded archive has no skill directory".to_string());
+    };
+    if roots.next().is_some() {
+        return Err("downloaded archive has multiple top-level directories".to_string());
+    }
+    for segment in spec.path {
+        source.push(segment);
+    }
+    install_directory(root, &source)
 }
 
 fn copy_tree(source: &Path, destination: &Path) -> Result<(), String> {
@@ -445,6 +593,45 @@ mod tests {
         assert_eq!(skills[0].name, "notes");
         assert_eq!(skills[0].description, "Keep notes short.");
         fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn parses_github_repository_tree_and_blob_urls() {
+        let bare = parse_github_url("https://github.com/multica-ai/andrej-karpathy-skills")
+            .expect("bare URL");
+        assert_eq!(
+            bare,
+            GitHubSkill {
+                owner: "multica-ai".to_string(),
+                repo: "andrej-karpathy-skills".to_string(),
+                reference: "HEAD".to_string(),
+                path: Vec::new(),
+            }
+        );
+        let tree = parse_github_url(
+            "https://github.com/multica-ai/andrej-karpathy-skills/tree/main/skills/karpathy-guidelines?plain=1",
+        )
+        .expect("tree URL");
+        assert_eq!(tree.reference, "main");
+        assert_eq!(tree.path, ["skills", "karpathy-guidelines"]);
+        assert_eq!(
+            tree.archive_url(),
+            "https://codeload.github.com/multica-ai/andrej-karpathy-skills/tar.gz/main"
+        );
+
+        let blob = parse_github_url(
+            "https://github.com/multica-ai/andrej-karpathy-skills/blob/main/skills/karpathy-guidelines/SKILL.md",
+        )
+        .expect("blob URL");
+        assert_eq!(blob.path, ["skills", "karpathy-guidelines"]);
+    }
+
+    #[test]
+    fn rejects_non_github_or_unsafe_urls() {
+        assert!(parse_github_url("https://example.com/skills/foo").is_err());
+        assert!(parse_github_url("https://github.com/owner/repo/tree/main/../escape").is_err());
+        assert!(parse_github_url("https://github.com/owner/repo/blob/main/README.md").is_err());
+        assert!(parse_github_url("https://github.com/owner/repo/issues").is_err());
     }
 
     #[test]

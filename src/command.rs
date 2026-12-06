@@ -445,7 +445,7 @@ impl Command {
             ),
             Command::SkillInstall => (
                 "skill_install",
-                "Install a workspace skill from a directory",
+                "Install a workspace skill from a path or GitHub URL",
             ),
             Command::SkillInvoke => ("skill_invoke", "Attach a workspace skill to the AI panel"),
             _ => return None,

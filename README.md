@@ -892,15 +892,19 @@ body line.
 
 Two palette commands manage skills:
 
-- `skill_install` asks for a local skill directory or its `SKILL.md`, then
-  copies the directory and its assets to `skills/<name>`. The name comes from
-  frontmatter (falling back to the source directory); an existing name is
-  refused rather than overwritten.
+- `skill_install` asks for a local skill directory, its `SKILL.md`, or a
+  GitHub URL, then copies the directory and its assets to `skills/<name>`. The
+  name comes from frontmatter (falling back to the source directory); an
+  existing name is refused rather than overwritten. GitHub forms:
+  `https://github.com/owner/repo`, `.../tree/<ref>/<path>`, and
+  `.../blob/<ref>/<path>/SKILL.md`; a bare repository uses its default branch.
+  Downloads need `curl` and `tar`, are HTTPS-only, and are capped at 64 MiB.
 - `skill_invoke` lists installed skills. Selecting one attaches its full
   `SKILL.md` body to the AI context and focuses the panel; type the task and
   press Enter. The attachment is bounded by `max_tool_output_chars`.
 
-The installer accepts local paths only; it does not download URLs.
+GitHub references with a slash in the branch name are not supported; use a
+simple branch or tag name.
 
 ### Native hashline tools
 

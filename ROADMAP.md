@@ -1663,12 +1663,15 @@ the validated backup/restore renames).
 Landed on 2026-12-06; unreleased.
 
 - **Install skills** (2026-12-06). `skill_install` accepts a local skill
-  directory or `SKILL.md`, validates the source, and copies the directory and
-  its assets into `skills/<frontmatter-name>`. Existing names are refused, and
-  a name shadowed by another root is rolled back after discovery. The
-  destination must stay inside the workspace and symlinks inside a skill are
-  rejected. Covered by `install_copies_a_skill_directory_and_its_assets` and
-  `install_accepts_a_skill_md_path`.
+  directory, `SKILL.md`, or a `https://github.com/...` URL (repository, tree,
+  or blob form); GitHub sources are downloaded through `curl`, extracted with
+  `tar`, and capped at 64 MiB over HTTPS. The directory and its assets are
+  copied into `skills/<frontmatter-name>`. Existing names are refused, and a
+  name shadowed by another root is rolled back after discovery. The destination
+  must stay inside the workspace and symlinks inside a skill are rejected.
+  Covered by `install_copies_a_skill_directory_and_its_assets`,
+  `install_accepts_a_skill_md_path`, `parses_github_repository_tree_and_blob_urls`,
+  and `rejects_non_github_or_unsafe_urls`.
 - **Invoke skills** (2026-12-06). `skill_invoke` lists discovered skills and
   attaches the selected `SKILL.md` body to the AI panel context, then focuses
   the composer; the user types the task. The attachment is bounded by
@@ -1676,7 +1679,6 @@ Landed on 2026-12-06; unreleased.
   `skill_install_prompt_copies_a_directory_into_skills` and
   `skill_invoke_attaches_the_skill_body_to_the_ai_panel`.
 
-Verification: `cargo test` → 804 passed, 1 ignored (797 lib, 6 CLI, 1 PTY);
+Verification: `cargo test` → 806 passed, 1 ignored (799 lib, 6 CLI, 1 PTY);
 `cargo fmt --check` clean; `cargo clippy --all-targets --all-features --locked`
-0 warnings; `forgeguard gate` 0 warnings (one informational tainted-path note
-on the validated skill body read).
+0 warnings; `forgeguard gate` 0 warnings.
