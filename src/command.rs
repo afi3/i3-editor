@@ -604,7 +604,7 @@ impl Command {
             Command::ExplorerRename => ("rename_file", "Rename the selected entry"),
             Command::ExplorerDelete => ("delete_file", "Delete the selected entry"),
             Command::UndoDelete => ("undo_delete", "Restore the last deleted entry"),
-            Command::ExplorerRefresh => ("explorer_refresh", "Reload the explorer"),
+            Command::ExplorerRefresh => ("refresh", "Reload the explorer"),
             Command::ExplorerToggleHidden => {
                 ("hidden_files", "Show or hide hidden and ignored files")
             }
