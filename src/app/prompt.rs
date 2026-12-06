@@ -79,7 +79,11 @@ impl App {
     fn handle_delete_confirmation(&mut self, combo: KeyCombo) -> bool {
         if !matches!(
             &self.state.mode,
-            InputMode::Prompt(prompt) if prompt.kind == PromptKind::Delete
+            InputMode::Prompt(prompt)
+                if matches!(
+                    prompt.kind,
+                    PromptKind::Delete | PromptKind::SkillUninstallConfirm
+                )
         ) {
             return false;
         }
@@ -452,7 +456,8 @@ impl App {
             PromptKind::GoToLine
             | PromptKind::CopyFileTo
             | PromptKind::SkillInstall
-            | PromptKind::SkillInvoke => self.submit_line_or_copy_query(prompt),
+            | PromptKind::SkillInvoke
+            | PromptKind::SkillUninstall => self.submit_line_or_copy_query(prompt),
             _ => Ok(()),
         };
         if result.is_ok()
@@ -475,6 +480,7 @@ impl App {
             PromptKind::CopyFileTo => self.copy_file_to(&prompt.fields[0]),
             PromptKind::SkillInstall => self.install_skill(&prompt.fields[0]),
             PromptKind::SkillInvoke => self.invoke_skill(prompt.selected_candidate()),
+            PromptKind::SkillUninstall => self.confirm_skill_uninstall(prompt.selected_candidate()),
             _ => Ok(()),
         }
     }
@@ -584,6 +590,10 @@ impl App {
             PromptKind::ExternalChange => self.submit_external_change(&prompt),
             PromptKind::Delete => match prompt.target.clone() {
                 Some(path) => self.dispatch(Command::DeleteTarget(path)),
+                None => Ok(()),
+            },
+            PromptKind::SkillUninstallConfirm => match prompt.target.clone() {
+                Some(path) => self.uninstall_skill(&path),
                 None => Ok(()),
             },
             _ => Ok(()),
@@ -838,7 +848,8 @@ impl App {
             | PromptKind::AiProviderAdd
             | PromptKind::AiModel
             | PromptKind::AiKey
-            | PromptKind::SkillInvoke => return self.fill_ai_query_prompt(kind, prompt),
+            | PromptKind::SkillInvoke
+            | PromptKind::SkillUninstall => return self.fill_ai_query_prompt(kind, prompt),
             PromptKind::McpSubscriptions => self.fill_subscription_candidates(prompt),
             PromptKind::Messages => return self.fill_messages_prompt(prompt),
             PromptKind::Find
@@ -867,7 +878,7 @@ impl App {
                 prompt.set_input(self.state.config.ai.api_key_env.clone());
                 true
             }
-            PromptKind::SkillInvoke => self.fill_skill_invoke(prompt),
+            PromptKind::SkillInvoke | PromptKind::SkillUninstall => self.fill_skill_invoke(prompt),
             _ => true,
         }
     }

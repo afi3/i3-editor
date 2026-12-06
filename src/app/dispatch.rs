@@ -115,7 +115,8 @@ impl App {
             | Command::AiSetModel
             | Command::AiSetKey
             | Command::SkillInstall
-            | Command::SkillInvoke => {
+            | Command::SkillInvoke
+            | Command::SkillUninstall => {
                 self.dispatch_ai(command);
                 return Ok(None);
             }
@@ -170,6 +171,7 @@ impl App {
             Command::AiContextFiles => self.open_ai_context_files(),
             Command::SkillInstall => self.open_skill_install(),
             Command::SkillInvoke => self.open_skill_invoke(),
+            Command::SkillUninstall => self.open_skill_uninstall(),
             _ => return false,
         }
         true

@@ -3043,6 +3043,58 @@ fn skill_install_prompt_copies_a_directory_into_skills() {
 }
 
 #[test]
+fn skill_uninstall_requires_confirmation_and_is_undoable() {
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let (mut app, dir) = fixture("x\n");
+    let skill = dir.join("skills/review");
+    std::fs::create_dir_all(&skill).expect("skill dir");
+    std::fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: review\ndescription: Review changes\n---\nbody\n",
+    )
+    .expect("skill");
+    let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+
+    app.dispatch(Command::SkillUninstall)
+        .expect("uninstall picker");
+    let InputMode::Prompt(prompt) = &app.state.mode else {
+        panic!("uninstall picker missing")
+    };
+    assert_eq!(prompt.kind, crate::input::PromptKind::SkillUninstall);
+    assert_eq!(prompt.selected_candidate(), Some("review"));
+    app.submit_prompt().expect("open confirmation");
+    let InputMode::Prompt(prompt) = &app.state.mode else {
+        panic!("confirmation missing")
+    };
+    assert_eq!(prompt.kind, crate::input::PromptKind::SkillUninstallConfirm);
+    assert!(
+        prompt
+            .target
+            .as_deref()
+            .is_some_and(|path| path.ends_with("skills/review"))
+    );
+
+    app.handle_key(key(KeyCode::Char('n')));
+    assert!(skill.exists(), "n cancels");
+
+    app.dispatch(Command::SkillUninstall)
+        .expect("uninstall picker");
+    app.submit_prompt().expect("open confirmation");
+    app.handle_key(key(KeyCode::Char('y')));
+    assert!(!skill.exists(), "y uninstalls");
+    assert!(
+        app.state.ui.message.contains("uninstalled skill review"),
+        "{}",
+        app.state.ui.message
+    );
+
+    app.dispatch(Command::UndoDelete).expect("undo uninstall");
+    assert!(skill.join("SKILL.md").is_file(), "undo restores the skill");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn skill_invoke_attaches_the_skill_body_to_the_ai_panel() {
     let (mut app, dir) = fixture("x\n");
     let skill = dir.join("skills/review");

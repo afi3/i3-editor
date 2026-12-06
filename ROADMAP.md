@@ -1678,7 +1678,13 @@ Landed on 2026-12-06; unreleased.
   `max_tool_output_chars`. Covered by
   `skill_install_prompt_copies_a_directory_into_skills` and
   `skill_invoke_attaches_the_skill_body_to_the_ai_panel`.
+- **Uninstall skills** (2026-12-06). `skill_uninstall` lists installed skills,
+  shows the skill directory, and requires `y`/`n` confirmation. `y` removes the
+  directory through the delete backup, so `undo_delete` restores it; dirty
+  buffers below the skill block removal. Covered by
+  `skill_uninstall_requires_confirmation_and_is_undoable` and
+  `skill_uninstall_prompt_names_the_target_path`.
 
-Verification: `cargo test` → 806 passed, 1 ignored (799 lib, 6 CLI, 1 PTY);
+Verification: `cargo test` → 808 passed, 1 ignored (801 lib, 6 CLI, 1 PTY);
 `cargo fmt --check` clean; `cargo clippy --all-targets --all-features --locked`
 0 warnings; `forgeguard gate` 0 warnings.

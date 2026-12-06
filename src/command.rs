@@ -130,6 +130,7 @@ pub enum Command {
     AiSetKey,
     SkillInstall,
     SkillInvoke,
+    SkillUninstall,
     GitStatus,
     GitDiff,
     GitLog,
@@ -448,6 +449,7 @@ impl Command {
                 "Install a workspace skill from a path or GitHub URL",
             ),
             Command::SkillInvoke => ("skill_invoke", "Attach a workspace skill to the AI panel"),
+            Command::SkillUninstall => ("skill_uninstall", "Uninstall a workspace skill"),
             _ => return None,
         })
     }
@@ -519,7 +521,8 @@ impl Command {
             | Command::AiSetModel
             | Command::AiSetKey
             | Command::SkillInstall
-            | Command::SkillInvoke => return self.ai_spec(),
+            | Command::SkillInvoke
+            | Command::SkillUninstall => return self.ai_spec(),
             Command::LspUninstall => (
                 "lsp_uninstall",
                 "Remove the installed language server for the active file",
@@ -808,6 +811,7 @@ impl Command {
             Command::AiSetKey,
             Command::SkillInstall,
             Command::SkillInvoke,
+            Command::SkillUninstall,
             Command::GitStatus,
             Command::GitDiff,
             Command::GitLog,
@@ -1015,6 +1019,7 @@ mod tests {
             Command::AiSetKey,
             Command::SkillInstall,
             Command::SkillInvoke,
+            Command::SkillUninstall,
             Command::GitStatus,
             Command::GitDiff,
             Command::GitLog,

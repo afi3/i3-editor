@@ -902,6 +902,10 @@ Two palette commands manage skills:
 - `skill_invoke` lists installed skills. Selecting one attaches its full
   `SKILL.md` body to the AI context and focuses the panel; type the task and
   press Enter. The attachment is bounded by `max_tool_output_chars`.
+- `skill_uninstall` lists installed skills and asks `y`/`n` after showing the
+  skill directory. `y` removes the directory and its assets through the delete
+  backup, so `undo_delete` restores it; dirty buffers below the skill block the
+  removal. `n` or `Esc` cancels.
 
 GitHub references with a slash in the branch name are not supported; use a
 simple branch or tag name.

@@ -78,6 +78,8 @@ pub enum PromptKind {
     AiKey,
     SkillInstall,
     SkillInvoke,
+    SkillUninstall,
+    SkillUninstallConfirm,
 }
 
 /// Grouping used by the prompt setup and submit code, so neither needs one
@@ -162,6 +164,7 @@ impl PromptKind {
                 | PromptKind::AiKey
                 | PromptKind::SkillInstall
                 | PromptKind::SkillInvoke
+                | PromptKind::SkillUninstall
         )
     }
 
@@ -176,6 +179,7 @@ impl PromptKind {
                 | PromptKind::NewFile
                 | PromptKind::NewDir
                 | PromptKind::Rename
+                | PromptKind::SkillUninstallConfirm
                 | PromptKind::Delete
                 | PromptKind::WorkspaceRoot
                 | PromptKind::WorkspaceTerminalDir
@@ -256,6 +260,7 @@ impl PromptKind {
             PromptKind::AiBranches => "Conversation Branches",
             PromptKind::SkillInstall => "Install Skill",
             PromptKind::SkillInvoke => "Invoke Skill",
+            PromptKind::SkillUninstall => "Uninstall Skill",
             _ => return None,
         })
     }
@@ -301,6 +306,7 @@ impl PromptKind {
             PromptKind::Rename => "Rename",
             PromptKind::CopyFileTo => "Copy File To Folder",
             PromptKind::Delete => "Delete? [y/n]",
+            PromptKind::SkillUninstallConfirm => "Uninstall skill? [y/n]",
             PromptKind::WorkspaceRoot => "Workspace Root",
             PromptKind::WorkspaceTerminalDir => "Terminal Directory",
             _ => "",
@@ -326,6 +332,7 @@ impl PromptKind {
         match self {
             PromptKind::Replace | PromptKind::ReplaceInFiles => 2,
             PromptKind::Delete
+            | PromptKind::SkillUninstallConfirm
             | PromptKind::Messages
             | PromptKind::Discard
             | PromptKind::QuitDirty
@@ -364,6 +371,7 @@ impl PromptKind {
                 | PromptKind::AiProvider
                 | PromptKind::AiModel
                 | PromptKind::SkillInvoke
+                | PromptKind::SkillUninstall
                 | PromptKind::McpSubscriptions
                 | PromptKind::McpTrust
                 | PromptKind::McpTools

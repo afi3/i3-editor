@@ -1793,6 +1793,43 @@ impl App {
         self.open_prompt(PromptKind::SkillInvoke);
     }
 
+    pub(crate) fn open_skill_uninstall(&mut self) {
+        self.open_prompt(PromptKind::SkillUninstall);
+    }
+
+    pub(crate) fn confirm_skill_uninstall(&mut self, name: Option<&str>) -> Result<()> {
+        let Some(name) = name else {
+            return Ok(());
+        };
+        let Some(skill) = crate::ai::skills::load(&self.state.explorer.root)
+            .into_iter()
+            .find(|skill| skill.name == name)
+        else {
+            self.notify(format!("skill {name} not found"));
+            return Ok(());
+        };
+        let Some(directory) = skill.path.parent() else {
+            return Ok(());
+        };
+        let mut prompt = PromptState::new(PromptKind::SkillUninstallConfirm);
+        prompt.target = Some(directory.to_path_buf());
+        self.state.mode = InputMode::Prompt(prompt);
+        self.dirty = true;
+        Ok(())
+    }
+
+    pub(crate) fn uninstall_skill(&mut self, path: &std::path::Path) -> Result<()> {
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "skill".to_string());
+        self.delete_target(path)?;
+        if !path.exists() {
+            self.notify(format!("uninstalled skill {name}"));
+        }
+        Ok(())
+    }
+
     pub(crate) fn install_skill(&mut self, raw: &str) -> Result<()> {
         match crate::ai::skills::install(&self.state.explorer.root, raw) {
             Ok(name) => self.notify(format!("installed skill {name}")),
