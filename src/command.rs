@@ -599,7 +599,7 @@ impl Command {
             Command::ExplorerDown => ("down", "Select the next entry"),
             Command::ExplorerSelect => ("select", "Open the selected entry"),
             Command::ExplorerExpand => ("expand", "Expand the selected directory"),
-            Command::ExplorerCollapse => ("explorer_collapse", "Collapse the selected directory"),
+            Command::ExplorerCollapse => ("collapse", "Collapse the selected directory"),
             Command::ExplorerNewDir => ("new_dir", "New directory in the selected directory"),
             Command::ExplorerRename => ("rename_file", "Rename the selected entry"),
             Command::ExplorerDelete => ("delete_file", "Delete the selected entry"),
