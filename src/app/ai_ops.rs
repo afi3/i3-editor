@@ -1797,6 +1797,32 @@ impl App {
         self.open_prompt(PromptKind::SkillUninstall);
     }
 
+    pub(crate) fn open_skill_update(&mut self) {
+        self.open_prompt(PromptKind::SkillUpdate);
+    }
+
+    pub(crate) fn update_skill(&mut self, name: Option<&str>) -> Result<()> {
+        let Some(name) = name else {
+            return Ok(());
+        };
+        let skill = crate::ai::skills::load(&self.state.explorer.root)
+            .into_iter()
+            .find(|skill| skill.name == name);
+        let Some(directory) = skill.as_ref().and_then(|skill| skill.path.parent()) else {
+            self.notify(format!("skill {name} not found"));
+            return Ok(());
+        };
+        if let Some(dirty) = self.dirty_document_under(directory) {
+            self.notify(format!("save {dirty} before updating"));
+            return Ok(());
+        }
+        match crate::ai::skills::update(&self.state.explorer.root, name) {
+            Ok(updated) => self.notify(format!("updated skill {updated}")),
+            Err(error) => self.notify(error),
+        }
+        Ok(())
+    }
+
     pub(crate) fn confirm_skill_uninstall(&mut self, name: Option<&str>) -> Result<()> {
         let Some(name) = name else {
             return Ok(());

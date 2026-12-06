@@ -895,7 +895,8 @@ Two palette commands manage skills:
 - `skill_install` asks for a local skill directory, its `SKILL.md`, or a
   GitHub URL, then copies the directory and its assets to `skills/<name>`. The
   name comes from frontmatter (falling back to the source directory); an
-  existing name is refused rather than overwritten. GitHub forms:
+  existing name is refused rather than overwritten. The source is recorded in
+  `.i3-skill-source` for later updates. GitHub forms:
   `https://github.com/owner/repo`, `.../tree/<ref>/<path>`, and
   `.../blob/<ref>/<path>/SKILL.md`; a bare repository uses its default branch.
   Downloads need `curl` and `tar`, are HTTPS-only, and are capped at 64 MiB.
@@ -906,6 +907,11 @@ Two palette commands manage skills:
   skill directory. `y` removes the directory and its assets through the delete
   backup, so `undo_delete` restores it; dirty buffers below the skill block the
   removal. `n` or `Esc` cancels.
+- `skill_update` lists skills with a recorded source, re-fetches that local
+  path or GitHub URL, stages the new copy, and replaces the skill directory.
+  A failed download, extraction, or copy leaves the installed skill untouched.
+  Dirty buffers below the skill block the update. Manually copied skills have
+  no recorded source and are not listed.
 
 GitHub references with a slash in the branch name are not supported; use a
 simple branch or tag name.

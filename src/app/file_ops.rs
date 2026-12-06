@@ -273,7 +273,7 @@ impl App {
         Ok(())
     }
 
-    fn dirty_document_under(&self, path: &Path) -> Option<String> {
+    pub(crate) fn dirty_document_under(&self, path: &Path) -> Option<String> {
         let resolved = resolve_entry(path);
         let is_dir = path.is_dir();
         self.state.documents.values().find_map(|document| {

@@ -80,6 +80,7 @@ pub enum PromptKind {
     SkillInvoke,
     SkillUninstall,
     SkillUninstallConfirm,
+    SkillUpdate,
 }
 
 /// Grouping used by the prompt setup and submit code, so neither needs one
@@ -165,6 +166,7 @@ impl PromptKind {
                 | PromptKind::SkillInstall
                 | PromptKind::SkillInvoke
                 | PromptKind::SkillUninstall
+                | PromptKind::SkillUpdate
         )
     }
 
@@ -247,6 +249,9 @@ impl PromptKind {
     }
 
     fn ai_query_title_context(self) -> Option<&'static str> {
+        if let Some(title) = self.ai_skill_title() {
+            return Some(title);
+        }
         Some(match self {
             PromptKind::AiProviderAdd => "Add AI Provider",
             PromptKind::AiModel => "AI Model",
@@ -258,9 +263,16 @@ impl PromptKind {
             PromptKind::AiContextFiles => "Indexed Context Files",
             PromptKind::AiAttachImage => "Attach Image",
             PromptKind::AiBranches => "Conversation Branches",
+            _ => return None,
+        })
+    }
+
+    fn ai_skill_title(self) -> Option<&'static str> {
+        Some(match self {
             PromptKind::SkillInstall => "Install Skill",
             PromptKind::SkillInvoke => "Invoke Skill",
             PromptKind::SkillUninstall => "Uninstall Skill",
+            PromptKind::SkillUpdate => "Update Skill",
             _ => return None,
         })
     }
@@ -372,6 +384,7 @@ impl PromptKind {
                 | PromptKind::AiModel
                 | PromptKind::SkillInvoke
                 | PromptKind::SkillUninstall
+                | PromptKind::SkillUpdate
                 | PromptKind::McpSubscriptions
                 | PromptKind::McpTrust
                 | PromptKind::McpTools

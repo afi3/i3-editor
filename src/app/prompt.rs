@@ -457,7 +457,8 @@ impl App {
             | PromptKind::CopyFileTo
             | PromptKind::SkillInstall
             | PromptKind::SkillInvoke
-            | PromptKind::SkillUninstall => self.submit_line_or_copy_query(prompt),
+            | PromptKind::SkillUninstall
+            | PromptKind::SkillUpdate => self.submit_line_or_copy_query(prompt),
             _ => Ok(()),
         };
         if result.is_ok()
@@ -481,6 +482,7 @@ impl App {
             PromptKind::SkillInstall => self.install_skill(&prompt.fields[0]),
             PromptKind::SkillInvoke => self.invoke_skill(prompt.selected_candidate()),
             PromptKind::SkillUninstall => self.confirm_skill_uninstall(prompt.selected_candidate()),
+            PromptKind::SkillUpdate => self.update_skill(prompt.selected_candidate()),
             _ => Ok(()),
         }
     }
@@ -849,7 +851,8 @@ impl App {
             | PromptKind::AiModel
             | PromptKind::AiKey
             | PromptKind::SkillInvoke
-            | PromptKind::SkillUninstall => return self.fill_ai_query_prompt(kind, prompt),
+            | PromptKind::SkillUninstall
+            | PromptKind::SkillUpdate => return self.fill_ai_query_prompt(kind, prompt),
             PromptKind::McpSubscriptions => self.fill_subscription_candidates(prompt),
             PromptKind::Messages => return self.fill_messages_prompt(prompt),
             PromptKind::Find
@@ -879,6 +882,7 @@ impl App {
                 true
             }
             PromptKind::SkillInvoke | PromptKind::SkillUninstall => self.fill_skill_invoke(prompt),
+            PromptKind::SkillUpdate => self.fill_skill_update(prompt),
             _ => true,
         }
     }
@@ -939,6 +943,21 @@ impl App {
             return false;
         }
         prompt.set_candidates(skills.into_iter().map(|skill| skill.name).collect());
+        true
+    }
+
+    fn fill_skill_update(&mut self, prompt: &mut PromptState) -> bool {
+        let root = &self.state.explorer.root;
+        let names: Vec<String> = crate::ai::skills::load(root)
+            .into_iter()
+            .filter(|skill| crate::ai::skills::source(root, &skill.name).is_some())
+            .map(|skill| skill.name)
+            .collect();
+        if names.is_empty() {
+            self.notify("no skills have a recorded install source");
+            return false;
+        }
+        prompt.set_candidates(names);
         true
     }
 

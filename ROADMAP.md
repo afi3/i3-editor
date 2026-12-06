@@ -1684,7 +1684,15 @@ Landed on 2026-12-06; unreleased.
   buffers below the skill block removal. Covered by
   `skill_uninstall_requires_confirmation_and_is_undoable` and
   `skill_uninstall_prompt_names_the_target_path`.
+- **Update skills** (2026-12-06). `skill_install` records the local path or
+  GitHub URL in `.i3-skill-source`; `skill_update` lists skills with a recorded
+  source, re-fetches it, stages a complete copy, and swaps it in. A failed
+  download, extraction, or copy leaves the installed skill untouched. Covered
+  by `install_records_the_source_and_update_replaces_the_skill`,
+  `update_failure_keeps_the_installed_skill`,
+  `skill_update_prompt_reloads_the_recorded_source`, and
+  `skill_update_refuses_a_dirty_skill_buffer`.
 
-Verification: `cargo test` → 808 passed, 1 ignored (801 lib, 6 CLI, 1 PTY);
+Verification: `cargo test` → 812 passed, 1 ignored (805 lib, 6 CLI, 1 PTY);
 `cargo fmt --check` clean; `cargo clippy --all-targets --all-features --locked`
 0 warnings; `forgeguard gate` 0 warnings.

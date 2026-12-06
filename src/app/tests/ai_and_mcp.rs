@@ -3043,6 +3043,85 @@ fn skill_install_prompt_copies_a_directory_into_skills() {
 }
 
 #[test]
+fn skill_update_prompt_reloads_the_recorded_source() {
+    let (mut app, dir) = fixture("x\n");
+    let source = dir.with_extension("skill-update-source");
+    std::fs::remove_dir_all(&source).ok();
+    std::fs::create_dir_all(&source).expect("source");
+    std::fs::write(
+        source.join("SKILL.md"),
+        "---\nname: review\ndescription: first\n---\nold body\n",
+    )
+    .expect("skill");
+    crate::ai::skills::install(&dir, &source.to_string_lossy()).expect("install");
+    std::fs::write(
+        source.join("SKILL.md"),
+        "---\nname: review\ndescription: second\n---\nnew body\n",
+    )
+    .expect("updated skill");
+
+    app.dispatch(Command::SkillUpdate).expect("update picker");
+    let InputMode::Prompt(prompt) = &app.state.mode else {
+        panic!("update picker missing")
+    };
+    assert_eq!(prompt.kind, crate::input::PromptKind::SkillUpdate);
+    assert_eq!(prompt.selected_candidate(), Some("review"));
+    app.submit_prompt().expect("update");
+
+    assert_eq!(
+        std::fs::read_to_string(dir.join("skills/review/SKILL.md")).expect("skill"),
+        "---\nname: review\ndescription: second\n---\nnew body\n"
+    );
+    assert!(
+        app.state.ui.message.contains("updated skill review"),
+        "{}",
+        app.state.ui.message
+    );
+    std::fs::remove_dir_all(&source).ok();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn skill_update_refuses_a_dirty_skill_buffer() {
+    let (mut app, dir) = fixture("x\n");
+    let source = dir.with_extension("skill-dirty-source");
+    std::fs::remove_dir_all(&source).ok();
+    std::fs::create_dir_all(&source).expect("source");
+    std::fs::write(
+        source.join("SKILL.md"),
+        "---\nname: review\ndescription: first\n---\nold body\n",
+    )
+    .expect("skill");
+    crate::ai::skills::install(&dir, &source.to_string_lossy()).expect("install");
+    let installed = dir.join("skills/review/SKILL.md");
+    app.open_document(installed.clone()).expect("open skill");
+    app.dispatch(Command::InsertText("x".to_string()))
+        .expect("dirty skill");
+    std::fs::write(
+        source.join("SKILL.md"),
+        "---\nname: review\ndescription: second\n---\nnew body\n",
+    )
+    .expect("updated source");
+
+    app.dispatch(Command::SkillUpdate).expect("update picker");
+    app.submit_prompt().expect("update");
+    assert!(
+        app.state
+            .ui
+            .message
+            .contains("save SKILL.md before updating"),
+        "{}",
+        app.state.ui.message
+    );
+    assert_eq!(
+        std::fs::read_to_string(&installed).expect("installed skill"),
+        "---\nname: review\ndescription: first\n---\nold body\n"
+    );
+    std::fs::remove_dir_all(&source).ok();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn skill_uninstall_requires_confirmation_and_is_undoable() {
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 

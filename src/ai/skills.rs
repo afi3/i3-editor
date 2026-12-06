@@ -168,12 +168,27 @@ pub const INSTALL_DIR: &str = "skills";
 /// A `https://github.com/...` URL is downloaded through `curl` first. The
 /// destination must not exist yet, so an install never overwrites a skill.
 pub fn install(root: &Path, raw: &str) -> Result<String, String> {
+    let source = resolve_source(root, raw)?;
+    install_directory(root, &source.directory, &source.label)
+}
+
+/// Metadata written beside an installed `SKILL.md`; update reads it to repeat
+/// the original local path or GitHub URL.
+const SOURCE_FILE: &str = ".i3-skill-source";
+
+struct ResolvedSource {
+    directory: PathBuf,
+    label: String,
+    _scratch: Option<tempfile::TempDir>,
+}
+
+fn resolve_source(root: &Path, raw: &str) -> Result<ResolvedSource, String> {
     let raw = raw.trim();
     if raw.is_empty() {
         return Err("skill path is empty".to_string());
     }
     if raw.starts_with("https://github.com/") {
-        return install_github(root, raw);
+        return resolve_github(raw);
     }
     if raw.starts_with("http://") || raw.starts_with("https://") {
         return Err("only https://github.com/... URLs are supported".to_string());
@@ -202,10 +217,14 @@ pub fn install(root: &Path, raw: &str) -> Result<String, String> {
     } else {
         return Err(format!("not a skill directory: {}", source.display()));
     };
-    install_directory(root, &source)
+    Ok(ResolvedSource {
+        label: source.to_string_lossy().into_owned(),
+        directory: source,
+        _scratch: None,
+    })
 }
 
-fn install_directory(root: &Path, source: &Path) -> Result<String, String> {
+fn install_directory(root: &Path, source: &Path, label: &str) -> Result<String, String> {
     if !source.join("SKILL.md").is_file() {
         return Err(format!(
             "skill directory has no SKILL.md: {}",
@@ -249,6 +268,10 @@ fn install_directory(root: &Path, source: &Path) -> Result<String, String> {
         let _ = fs::remove_dir_all(&destination);
         return Err(error);
     }
+    if let Err(error) = fs::write(destination.join(SOURCE_FILE), label) {
+        let _ = fs::remove_dir_all(&destination);
+        return Err(format!("write skill source: {error}"));
+    }
 
     // Discovery applies frontmatter names and precedence. If the new skill is
     // shadowed by an existing name, undo the copy instead of leaving a skill
@@ -263,6 +286,72 @@ fn install_directory(root: &Path, source: &Path) -> Result<String, String> {
             Err("skill name is empty or already in use".to_string())
         }
     }
+}
+
+/// The recorded source for an installed skill, if it was installed by
+/// `skill_install`. Manually copied skills have no metadata.
+pub fn source(root: &Path, name: &str) -> Option<String> {
+    let skill = load(root).into_iter().find(|skill| skill.name == name)?;
+    let path = skill.path.parent()?.join(SOURCE_FILE);
+    let raw = fs::read_to_string(path).ok()?;
+    let raw = raw.trim();
+    (!raw.is_empty()).then(|| raw.to_string())
+}
+
+/// Re-run the recorded install source and replace the skill directory. The
+/// old directory is kept until the new one is in place; a failed download,
+/// extraction, or copy leaves the installed skill untouched.
+pub fn update(root: &Path, name: &str) -> Result<String, String> {
+    let root = fs::canonicalize(root).map_err(|error| format!("workspace root: {error}"))?;
+    let skill = load(&root)
+        .into_iter()
+        .find(|skill| skill.name == name)
+        .ok_or_else(|| format!("skill {name} not found"))?;
+    let old_dir = skill
+        .path
+        .parent()
+        .ok_or_else(|| format!("skill {name} has no directory"))?
+        .to_path_buf();
+    let raw = fs::read_to_string(old_dir.join(SOURCE_FILE))
+        .map_err(|error| format!("skill {name} has no recorded source: {error}"))?;
+    let source = resolve_source(&root, raw.trim())?;
+    let staging = tempfile::Builder::new()
+        .prefix(".i3-skill-update-")
+        .tempdir_in(&root)
+        .map_err(|error| format!("create skill staging: {error}"))?;
+    copy_tree(&source.directory, staging.path())?;
+    if !staging.path().join("SKILL.md").is_file() {
+        return Err("updated source has no SKILL.md".to_string());
+    }
+    fs::write(staging.path().join(SOURCE_FILE), raw.trim())
+        .map_err(|error| format!("write skill source: {error}"))?;
+
+    let backup = tempfile::Builder::new()
+        .prefix(".i3-skill-backup-")
+        .tempdir_in(&root)
+        .map_err(|error| format!("create skill backup: {error}"))?;
+    let backup_dir = backup.path().join("skill");
+    fs::rename(&old_dir, &backup_dir)
+        .map_err(|error| format!("move old skill {} to backup: {error}", old_dir.display()))?;
+    if let Err(error) = fs::rename(staging.path(), &old_dir) {
+        let _ = fs::rename(&backup_dir, &old_dir);
+        return Err(format!("replace skill {}: {error}", old_dir.display()));
+    }
+    let installed = load(&root)
+        .into_iter()
+        .any(|skill| skill.path == old_dir.join("SKILL.md"));
+    if !installed {
+        // A changed frontmatter name can collide with another root. Put the
+        // old skill back instead of leaving an invisible update behind.
+        let discard = tempfile::Builder::new()
+            .prefix(".i3-skill-update-failed-")
+            .tempdir_in(&root)
+            .map_err(|error| format!("create skill rollback: {error}"))?;
+        let _ = fs::rename(&old_dir, discard.path().join("new"));
+        let _ = fs::rename(&backup_dir, &old_dir);
+        return Err("updated skill name is empty or already in use".to_string());
+    }
+    Ok(name.to_string())
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -345,7 +434,7 @@ fn parse_github_url(url: &str) -> Result<GitHubSkill, String> {
     })
 }
 
-fn install_github(root: &Path, url: &str) -> Result<String, String> {
+fn resolve_github(url: &str) -> Result<ResolvedSource, String> {
     let spec = parse_github_url(url)?;
     let scratch = tempfile::Builder::new()
         .prefix("i3-skill-download-")
@@ -399,7 +488,11 @@ fn install_github(root: &Path, url: &str) -> Result<String, String> {
     for segment in spec.path {
         source.push(segment);
     }
-    install_directory(root, &source)
+    Ok(ResolvedSource {
+        label: url.to_string(),
+        directory: source,
+        _scratch: Some(scratch),
+    })
 }
 
 fn copy_tree(source: &Path, destination: &Path) -> Result<(), String> {
@@ -485,6 +578,10 @@ fn first_body_line(body: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn source_for(root: &Path, name: &str) -> Option<String> {
+        super::source(root, name)
+    }
 
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("i3-skills-{}-{name}", std::process::id()));
@@ -593,6 +690,75 @@ mod tests {
         assert_eq!(skills[0].name, "notes");
         assert_eq!(skills[0].description, "Keep notes short.");
         fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn install_records_the_source_and_update_replaces_the_skill() {
+        let dir = temp_dir("update");
+        let source =
+            std::env::temp_dir().join(format!("i3-skill-update-{}-source", std::process::id()));
+        let _ = fs::remove_dir_all(&source);
+        fs::create_dir_all(&source).expect("source");
+        fs::write(
+            source.join("SKILL.md"),
+            "---\nname: updatable\ndescription: first\n---\nold body\n",
+        )
+        .expect("skill");
+        fs::write(source.join("asset.txt"), "old asset\n").expect("asset");
+
+        let name = install(&dir, &source.to_string_lossy()).expect("install");
+        assert_eq!(name, "updatable");
+        let recorded = source_for(&dir, "updatable").expect("source");
+        assert_eq!(
+            recorded,
+            fs::canonicalize(&source)
+                .expect("canonical source")
+                .to_string_lossy()
+        );
+
+        fs::write(
+            source.join("SKILL.md"),
+            "---\nname: updatable\ndescription: second\n---\nnew body\n",
+        )
+        .expect("updated skill");
+        fs::write(source.join("asset.txt"), "new asset\n").expect("updated asset");
+        let updated = update(&dir, "updatable").expect("update");
+        assert_eq!(updated, "updatable");
+        assert_eq!(
+            fs::read_to_string(dir.join("skills/updatable/SKILL.md")).expect("skill"),
+            "---\nname: updatable\ndescription: second\n---\nnew body\n"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join("skills/updatable/asset.txt")).expect("asset"),
+            "new asset\n"
+        );
+        assert_eq!(source_for(&dir, "updatable"), Some(recorded));
+        fs::remove_dir_all(&dir).ok();
+        fs::remove_dir_all(&source).ok();
+    }
+
+    #[test]
+    fn update_failure_keeps_the_installed_skill() {
+        let dir = temp_dir("update-fail");
+        let source =
+            std::env::temp_dir().join(format!("i3-skill-update-{}-missing", std::process::id()));
+        let _ = fs::remove_dir_all(&source);
+        fs::create_dir_all(&source).expect("source");
+        fs::write(
+            source.join("SKILL.md"),
+            "---\nname: stable\ndescription: keep me\n---\nold body\n",
+        )
+        .expect("skill");
+        install(&dir, &source.to_string_lossy()).expect("install");
+        fs::remove_dir_all(&source).expect("remove source");
+
+        let error = update(&dir, "stable").expect_err("missing source");
+        assert!(error.contains("resolve skill"), "{error}");
+        assert_eq!(
+            fs::read_to_string(dir.join("skills/stable/SKILL.md")).expect("old skill"),
+            "---\nname: stable\ndescription: keep me\n---\nold body\n"
+        );
+        fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
