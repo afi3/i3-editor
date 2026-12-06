@@ -595,8 +595,8 @@ impl Command {
 
     fn explorer_spec(&self) -> Option<(&'static str, &'static str)> {
         Some(match self {
-            Command::ExplorerUp => ("explorer_up", "Select the previous entry"),
-            Command::ExplorerDown => ("explorer_down", "Select the next entry"),
+            Command::ExplorerUp => ("up", "Select the previous entry"),
+            Command::ExplorerDown => ("down", "Select the next entry"),
             Command::ExplorerSelect => ("explorer_select", "Open the selected entry"),
             Command::ExplorerExpand => ("explorer_expand", "Expand the selected directory"),
             Command::ExplorerCollapse => ("explorer_collapse", "Collapse the selected directory"),
