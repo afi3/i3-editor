@@ -24,6 +24,7 @@ pub enum PromptKind {
     NewFile,
     NewDir,
     Rename,
+    CopyFileTo,
     Delete,
     Discard,
     QuitDirty,
@@ -141,6 +142,7 @@ impl PromptKind {
                 | PromptKind::AiObjectiveAdd
                 | PromptKind::AiObjectives
                 | PromptKind::AiObjectiveLink
+                | PromptKind::CopyFileTo
                 | PromptKind::AiContextFiles
                 | PromptKind::AiAttachImage
                 | PromptKind::AiBranches
@@ -291,6 +293,7 @@ impl PromptKind {
             PromptKind::NewFile => "New File",
             PromptKind::NewDir => "New Directory",
             PromptKind::Rename => "Rename",
+            PromptKind::CopyFileTo => "Copy File To Folder",
             PromptKind::Delete => "Delete",
             PromptKind::WorkspaceRoot => "Workspace Root",
             PromptKind::WorkspaceTerminalDir => "Terminal Directory",

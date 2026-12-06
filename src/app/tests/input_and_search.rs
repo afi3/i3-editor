@@ -707,6 +707,62 @@ fn duplicate_file_copies_with_unique_names_and_refuses_dirty_buffers() {
 }
 
 #[test]
+fn copy_file_to_prompt_copies_into_another_folder_and_renames_collisions() {
+    let (mut app, dir) = fixture("note\n");
+    std::fs::create_dir_all(dir.join("dest")).expect("dest");
+    app.dispatch(Command::CopyFileTo).expect("open copy prompt");
+    let InputMode::Prompt(prompt) = &mut app.state.mode else {
+        panic!("copy prompt missing")
+    };
+    assert_eq!(prompt.kind, crate::input::PromptKind::CopyFileTo);
+    prompt.set_input("dest");
+    app.submit_prompt().expect("copy");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("dest/note.txt")).expect("first copy"),
+        "note\n"
+    );
+
+    app.dispatch(Command::CopyFileTo).expect("open copy prompt");
+    let InputMode::Prompt(prompt) = &mut app.state.mode else {
+        panic!("copy prompt missing")
+    };
+    prompt.set_input("dest");
+    app.submit_prompt().expect("copy again");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("dest/note copy.txt")).expect("second copy"),
+        "note\n"
+    );
+
+    app.dispatch(Command::InsertText("x".to_string()))
+        .expect("dirty buffer");
+    app.dispatch(Command::CopyFileTo).expect("open copy prompt");
+    let InputMode::Prompt(prompt) = &mut app.state.mode else {
+        panic!("copy prompt missing")
+    };
+    prompt.set_input("dest");
+    app.submit_prompt().expect("refuse copy");
+    assert!(!dir.join("dest/note copy 2.txt").exists());
+    assert!(app.state.ui.message.contains("save the file"));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn copy_file_to_rejects_a_destination_outside_the_workspace() {
+    let (mut app, dir) = fixture("note\n");
+    let outside = dir.with_extension("outside-copy");
+    std::fs::create_dir_all(&outside).expect("outside");
+    app.copy_file_to(&outside.to_string_lossy()).expect("copy");
+    assert!(
+        app.state.ui.message.contains("outside workspace"),
+        "{}",
+        app.state.ui.message
+    );
+    assert!(!outside.join("note.txt").exists());
+    std::fs::remove_dir_all(&outside).ok();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn copy_path_targets_the_active_document_or_explorer_selection() {
     let (mut app, dir) = fixture("note\n");
     let active = app

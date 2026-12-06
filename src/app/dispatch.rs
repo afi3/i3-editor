@@ -349,6 +349,7 @@ impl App {
     fn dispatch_file_ops(&mut self, command: Command) -> Result<Option<Command>> {
         match command {
             Command::DuplicateFile => self.duplicate_file()?,
+            Command::CopyFileTo => self.open_copy_file_to(),
             Command::CopyPath => self.copy_path()?,
             Command::RevealInTerminal => self.reveal_in_terminal()?,
             other => return Ok(Some(other)),

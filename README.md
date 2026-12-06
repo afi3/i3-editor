@@ -333,14 +333,17 @@ These commands are palette-only (`F1`); bind them under `[keys.explorer]` or
 - `duplicate_file` copies the target file beside itself as `name copy.ext`, then
   `name copy 2.ext`, and so on. Only files inside the workspace root are
   duplicated; a dirty buffer is refused with a status message, so save it first.
+- `copy_file_to` copies the target file into an existing workspace folder
+  entered at the prompt. The file keeps its name, or becomes `name copy.ext`
+  when the folder already has that name. Dirty buffers are refused.
 - `copy_path` puts the absolute target path in the internal clipboard and asks
   the terminal to place it in the system clipboard with OSC 52.
 - `reveal_in_terminal` opens a new terminal tab in the target directory, or in
   the parent directory when the target is a file.
 
 When the explorer has focus its selected row is the target. Otherwise the active
-document is, falling back to the explorer selection. Directories can be copied or
-revealed; only regular files can be duplicated.
+document is, falling back to the explorer selection. Directories can be revealed;
+only regular files can be duplicated or copied to another folder.
 
 ### Large files
 

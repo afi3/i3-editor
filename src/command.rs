@@ -163,6 +163,7 @@ pub enum Command {
     ExplorerRefresh,
     ExplorerToggleHidden,
     DuplicateFile,
+    CopyFileTo,
     CopyPath,
     RevealInTerminal,
     SplitLeftRight,
@@ -260,6 +261,7 @@ impl Command {
     fn file_spec(&self) -> Option<(&'static str, &'static str)> {
         Some(match self {
             Command::DuplicateFile => ("duplicate_file", "Duplicate the selected file"),
+            Command::CopyFileTo => ("copy_file_to", "Copy the selected file to a folder"),
             Command::CopyPath => ("copy_path", "Copy the selected path"),
             Command::RevealInTerminal => (
                 "reveal_in_terminal",
@@ -853,6 +855,7 @@ impl Command {
             Command::ExplorerRefresh,
             Command::ExplorerToggleHidden,
             Command::DuplicateFile,
+            Command::CopyFileTo,
             Command::CopyPath,
             Command::RevealInTerminal,
             Command::NewWorkspace,
@@ -1045,6 +1048,7 @@ mod tests {
             Command::ExplorerRefresh,
             Command::ExplorerToggleHidden,
             Command::DuplicateFile,
+            Command::CopyFileTo,
             Command::CopyPath,
             Command::RevealInTerminal,
             Command::SplitLeftRight,

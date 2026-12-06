@@ -261,6 +261,16 @@ impl ExplorerState {
     /// Copy `source` beside itself, adding ` copy`, then ` copy 2`, ... until
     /// the name is free. Only regular files are duplicated.
     pub fn duplicate(&mut self, source: &Path) -> Result<PathBuf> {
+        let parent = source
+            .parent()
+            .map(Path::to_path_buf)
+            .ok_or_else(|| Error::InvalidPath(source.to_path_buf()))?;
+        self.copy_to(source, &parent)
+    }
+
+    /// Copy one file into an existing workspace directory. Collisions get the
+    /// same `name copy.ext` suffix as `duplicate`.
+    pub fn copy_to(&mut self, source: &Path, destination: &Path) -> Result<PathBuf> {
         let root = self
             .root
             .canonicalize()
@@ -269,9 +279,14 @@ impl ExplorerState {
         if !source.is_file() {
             return Err(Error::InvalidPath(source));
         }
-        let parent = source
-            .parent()
-            .and_then(|parent| parent.strip_prefix(&root).ok())
+        let destination = destination
+            .canonicalize()
+            .map_err(|error| Error::io("resolve destination", destination, error))?;
+        if !destination.starts_with(&root) || !destination.is_dir() {
+            return Err(Error::InvalidPath(destination));
+        }
+        let name = source
+            .file_name()
             .ok_or_else(|| Error::InvalidPath(source.clone()))?;
         let stem = source
             .file_stem()
@@ -282,18 +297,16 @@ impl ExplorerState {
             .extension()
             .map(|extension| format!(".{}", extension.to_string_lossy()))
             .unwrap_or_default();
-        let mut target = root.join(parent).join(format!("{stem} copy{extension}"));
-        let mut index = 2;
-        while target.exists() {
-            target = root
-                .join(parent)
-                .join(format!("{stem} copy {index}{extension}"));
-            index += 1;
+        let mut target = destination.join(name);
+        if target.exists() {
+            target = destination.join(format!("{stem} copy{extension}"));
+            let mut index = 2;
+            while target.exists() {
+                target = destination.join(format!("{stem} copy {index}{extension}"));
+                index += 1;
+            }
         }
-        if !target.starts_with(&root) {
-            return Err(Error::InvalidPath(target));
-        }
-        std::fs::copy(&source, &target).map_err(|error| Error::io("duplicate", &source, error))?;
+        std::fs::copy(&source, &target).map_err(|error| Error::io("copy", &source, error))?;
         self.rebuild();
         self.reselect(&target);
         Ok(target)

@@ -1602,3 +1602,19 @@ with the joined-wing butterfly icon.
 - [x] `cargo fmt --check` -> clean.
 - [x] The tagged release installs and reports `i3-editor 0.2.8`; the aarch64
       macOS asset passes its SHA-256 and `install.sh --version 0.2.8` installs it.
+
+## Post-v0.2.8 — copy file to folder: landed
+
+Landed on 2026-12-06; unreleased.
+
+- **Copy file to folder** (2026-12-06). `copy_file_to` opens a prompt for an
+  existing workspace folder and copies the active document or explorer-selected
+  file there. The name is kept, or becomes `name copy.ext` / `name copy 2.ext`
+  on collision. Dirty buffers and destinations outside the workspace are
+  refused. Directories and non-existent folders are not copied. Covered by
+  `copy_file_to_prompt_copies_into_another_folder_and_renames_collisions` and
+  `copy_file_to_rejects_a_destination_outside_the_workspace`.
+
+Verification: `cargo test` → 791 passed, 1 ignored (784 lib, 6 CLI, 1 PTY);
+`cargo fmt --check` clean; `cargo clippy --all-targets --all-features --locked`
+0 warnings.

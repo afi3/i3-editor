@@ -404,28 +404,7 @@ impl App {
             }
             PromptKind::Messages => Ok(()),
             PromptKind::Find => self.commit_search(prompt.fields[0].clone()),
-            PromptKind::FindInFiles => {
-                let selected = prompt.filtered.get(prompt.selected).copied();
-                let found = selected.and_then(|index| {
-                    self.state
-                        .project_search
-                        .as_ref()
-                        .and_then(|search| search.results.get(index))
-                        .cloned()
-                });
-                self.stop_project_search();
-                match found {
-                    Some(found) => self.jump_to_project_match(found),
-                    None if prompt.fields[0].is_empty() => {
-                        self.notify("nothing to search");
-                        Ok(())
-                    }
-                    None => {
-                        self.notify(format!("no matches for {}", prompt.fields[0]));
-                        Ok(())
-                    }
-                }
-            }
+            PromptKind::FindInFiles => self.submit_find_in_files(prompt),
             PromptKind::Replace => self.replace_all(&prompt.fields[0], &prompt.fields[1]),
             PromptKind::Symbols => {
                 let selected = prompt.filtered.get(prompt.selected).copied();
@@ -437,13 +416,7 @@ impl App {
                 };
                 self.goto_symbol(symbol)
             }
-            PromptKind::GoToLine => {
-                let line: usize = prompt.fields[0]
-                    .trim()
-                    .parse()
-                    .map_err(|_| Error::InvalidPath(PathBuf::from(&prompt.fields[0])))?;
-                self.goto_line(line.saturating_sub(1))
-            }
+            PromptKind::GoToLine | PromptKind::CopyFileTo => self.submit_line_or_copy_query(prompt),
             _ => Ok(()),
         };
         if result.is_ok()
@@ -452,6 +425,43 @@ impl App {
             self.remember_search(kind, &query);
         }
         result
+    }
+
+    fn submit_line_or_copy_query(&mut self, prompt: PromptState) -> Result<()> {
+        match prompt.kind {
+            PromptKind::GoToLine => {
+                let line: usize = prompt.fields[0]
+                    .trim()
+                    .parse()
+                    .map_err(|_| Error::InvalidPath(PathBuf::from(&prompt.fields[0])))?;
+                self.goto_line(line.saturating_sub(1))
+            }
+            PromptKind::CopyFileTo => self.copy_file_to(&prompt.fields[0]),
+            _ => Ok(()),
+        }
+    }
+
+    fn submit_find_in_files(&mut self, prompt: PromptState) -> Result<()> {
+        let selected = prompt.filtered.get(prompt.selected).copied();
+        let found = selected.and_then(|index| {
+            self.state
+                .project_search
+                .as_ref()
+                .and_then(|search| search.results.get(index))
+                .cloned()
+        });
+        self.stop_project_search();
+        match found {
+            Some(found) => self.jump_to_project_match(found),
+            None if prompt.fields[0].is_empty() => {
+                self.notify("nothing to search");
+                Ok(())
+            }
+            None => {
+                self.notify(format!("no matches for {}", prompt.fields[0]));
+                Ok(())
+            }
+        }
     }
 
     fn submit_palette(&mut self, name: &str) -> Result<()> {

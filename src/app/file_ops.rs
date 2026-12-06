@@ -3,7 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
-use crate::state::Focus;
+use crate::input::{PromptKind, PromptState};
+use crate::state::{Focus, InputMode};
 
 use super::{App, same_path};
 
@@ -40,6 +41,31 @@ fn join_rest(base: &Path, rest: &Path) -> PathBuf {
     } else {
         base.join(rest)
     }
+}
+
+fn resolve_destination_dir(root: &Path, raw: &str) -> std::result::Result<PathBuf, String> {
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let raw = raw.trim();
+    let candidate = if raw.is_empty() {
+        root.clone()
+    } else {
+        let path = Path::new(raw);
+        if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            root.join(path)
+        }
+    };
+    let directory = candidate
+        .canonicalize()
+        .map_err(|error| format!("resolve {raw}: {error}"))?;
+    if !directory.starts_with(&root) {
+        return Err(format!("destination outside workspace: {raw}"));
+    }
+    if !directory.is_dir() {
+        return Err(format!("not a directory: {raw}"));
+    }
+    Ok(directory)
 }
 
 impl App {
@@ -85,6 +111,64 @@ impl App {
         }
         let target = self.state.explorer.duplicate(&path)?;
         self.notify(format!("duplicated to {}", target.display()));
+        Ok(())
+    }
+
+    pub(crate) fn open_copy_file_to(&mut self) {
+        let Some(path) = self.file_operation_path() else {
+            self.notify("no file selected");
+            return;
+        };
+        if path.is_dir() {
+            self.notify("select a file to copy");
+            return;
+        }
+        let root = self.state.explorer.root.clone();
+        let parent = path.parent().unwrap_or(&root);
+        let relative = parent
+            .strip_prefix(&root)
+            .map(|path| path.display().to_string())
+            .unwrap_or_default();
+        let mut prompt = PromptState::new(PromptKind::CopyFileTo);
+        prompt.set_input(if relative.is_empty() {
+            ".".to_string()
+        } else {
+            relative
+        });
+        self.state.mode = InputMode::Prompt(prompt);
+        self.dirty = true;
+    }
+
+    pub(crate) fn copy_file_to(&mut self, destination: &str) -> Result<()> {
+        let Some(source) = self.file_operation_path() else {
+            self.notify("no file selected");
+            return Ok(());
+        };
+        if source.is_dir() {
+            self.notify("select a file to copy");
+            return Ok(());
+        }
+        if self.state.documents.values().any(|document| {
+            document.dirty
+                && document
+                    .path
+                    .as_deref()
+                    .is_some_and(|open| same_path(open, &source))
+        }) {
+            self.notify("save the file before copying");
+            return Ok(());
+        }
+        let destination = match resolve_destination_dir(&self.state.explorer.root, destination) {
+            Ok(path) => path,
+            Err(message) => {
+                self.notify(message);
+                return Ok(());
+            }
+        };
+        match self.state.explorer.copy_to(&source, &destination) {
+            Ok(target) => self.notify(format!("copied to {}", target.display())),
+            Err(error) => self.notify(format!("copy failed: {error}")),
+        }
         Ok(())
     }
 
