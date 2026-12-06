@@ -9,7 +9,7 @@
 #   --prefix <dir>   install directory (default: ~/.local/bin)
 #   --version <ver>  release tag without the leading "v" (default: latest)
 #   --update         replace an existing install with the latest (or pinned) release
-#   --uninstall      remove the binary; configuration is left in place
+#   --uninstall      remove the binary and its ie link; configuration is left in place
 #   --help
 #
 # Environment overrides: I3_EDITOR_INSTALL_DIR, I3_EDITOR_VERSION, I3_EDITOR_REPO.
@@ -20,12 +20,50 @@ set -eu
 
 REPO="${I3_EDITOR_REPO:-afi3/i3-editor}"
 BIN="i3-editor"
+ALIAS="ie"
 PREFIX="${I3_EDITOR_INSTALL_DIR:-$HOME/.local/bin}"
 VERSION="${I3_EDITOR_VERSION:-}"
 MODE="install"
 
 say() { printf '%s\n' "$*" >&2; }
 die() { say "error: $*"; exit 1; }
+
+# Create the short command without replacing a foreign `ie` file or link.
+link_alias() {
+    alias_path="$PREFIX/$ALIAS"
+    if [ -L "$alias_path" ]; then
+        current=$(readlink "$alias_path" 2>/dev/null || true)
+        case "$current" in
+            "$BIN"|"$PREFIX/$BIN") return 0 ;;
+            *)
+                say "leaving existing $alias_path -> $current unchanged"
+                return 0
+                ;;
+        esac
+    elif [ -e "$alias_path" ]; then
+        say "leaving existing $alias_path unchanged"
+        return 0
+    fi
+    if ln -s "$BIN" "$alias_path" 2>/dev/null; then
+        say "linked $alias_path -> $BIN"
+    else
+        say "warning: could not create $alias_path"
+    fi
+}
+
+# Only remove the alias when it is ours; an unrelated `ie` stays put.
+remove_alias() {
+    alias_path="$PREFIX/$ALIAS"
+    [ -L "$alias_path" ] || return 0
+    current=$(readlink "$alias_path" 2>/dev/null || true)
+    case "$current" in
+        "$BIN"|"$PREFIX/$BIN")
+            rm -f "$alias_path" || die "cannot remove $alias_path"
+            say "removed $alias_path"
+            ;;
+        *) say "leaving $alias_path -> $current unchanged" ;;
+    esac
+}
 
 usage() {
     cat <<'EOF'
@@ -36,8 +74,11 @@ Usage: install.sh [--prefix DIR] [--version VER] [--update | --uninstall] [--hel
   --prefix DIR    install into DIR (default: ~/.local/bin)
   --version VER   release version without the leading "v" (default: latest)
   --update        replace the installed binary with the latest release
-  --uninstall     remove the installed binary (configuration is kept)
+  --uninstall     remove the installed binary and its ie link (configuration is kept)
   --help          show this message
+
+The installer also creates an `ie` symlink beside the binary. An existing
+unrelated `ie` is left unchanged.
 
 Supported platforms: macOS (Intel and Apple Silicon) and Linux (x86_64 and
 aarch64). Without a matching release asset the script builds the requested tag
@@ -71,6 +112,7 @@ if [ "$MODE" = "uninstall" ]; then
     else
         say "$BIN is not installed in $PREFIX"
     fi
+    remove_alias
     if [ -d "$config_dir" ]; then
         say "configuration kept at $config_dir (delete it manually to remove themes and settings)"
     fi
@@ -104,6 +146,8 @@ if [ "$MODE" = "update" ]; then
         DESIRED=$(latest_version || true)
     fi
     if [ -n "$CURRENT" ] && [ -n "$DESIRED" ] && [ "$CURRENT" = "$DESIRED" ]; then
+        mkdir -p "$PREFIX" || die "cannot create $PREFIX"
+        link_alias
         say "i3-editor is already up to date (v$CURRENT)"
         exit 0
     fi
@@ -203,6 +247,7 @@ if [ -z "$installed" ]; then
 fi
 
 "$installed" --version >/dev/null 2>&1 || die "$installed does not run on this machine"
+link_alias
 NEW=$("$installed" --version | awk '{print $2}' | head -n 1)
 
 if [ "$MODE" = "update" ] && [ -n "$CURRENT" ]; then

@@ -29,9 +29,11 @@ class I3Editor < Formula
 
   def install
     bin.install "i3-editor"
+    bin.install_symlink "i3-editor" => "ie"
   end
 
   test do
     assert_match version.to_s, shell_output("#{bin}/i3-editor --version")
+    assert_match version.to_s, shell_output("#{bin}/ie --version")
   end
 end

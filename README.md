@@ -24,7 +24,8 @@ Unix-only tests are gated, and the sandboxed verification commands need
 
 The installer downloads the release asset for your platform, verifies its
 SHA-256 checksum, and puts `i3-editor` in `~/.local/bin` (add that to `PATH` if the
-script asks). Options:
+script asks). It also creates an `ie` symlink beside the binary; an unrelated
+existing `ie` is left untouched. Options:
 
 ```bash
 # custom location
@@ -40,15 +41,15 @@ i3-editor --update
 curl -fsSL https://raw.githubusercontent.com/afi3/i3-editor/main/install.sh \
   | sh -s -- --update
 
-# remove the binary (settings and themes are kept)
+# remove the binary and its ie link (settings and themes are kept)
 curl -fsSL https://raw.githubusercontent.com/afi3/i3-editor/main/install.sh \
   | sh -s -- --uninstall
 ```
 
 `--update` asks the GitHub API for the latest release and compares it with
 `i3-editor --version`; combine the installer form with `--version` to pin.
-`--uninstall` removes only the binary and reports the configuration directory,
-which stays on disk unless you delete it.
+`--uninstall` removes the binary and its own `ie` link, then reports the
+configuration directory, which stays on disk unless you delete it.
 
 ### Homebrew
 
@@ -60,8 +61,9 @@ brew install i3-editor
 Recent Homebrew releases may ask you to trust the tap first; run
 `brew trust afi3/i3-editor` once if prompted.
 
-The tap formula installs the release binary for macOS (Intel or Apple Silicon)
-or Linux (x86_64 or aarch64).
+The tap formula installs the release binary and an `ie` symlink for macOS
+(Intel or Apple Silicon) or Linux (x86_64 or aarch64). If another package
+already owns `ie`, Homebrew reports the link conflict.
 
 ### Snap (Linux)
 
