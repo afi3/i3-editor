@@ -1234,7 +1234,7 @@ mod tests {
         prompt.target = Some(dir.join("other.txt"));
         state.mode = InputMode::Prompt(prompt);
         let screen = draw(&mut state, 80, 24);
-        assert!(screen.contains("Delete"), "{screen}");
+        assert!(screen.contains("Delete? [y/n]"), "{screen}");
         assert!(screen.contains("other.txt"), "{screen}");
         std::fs::remove_dir_all(&dir).ok();
     }

@@ -294,7 +294,7 @@ impl PromptKind {
             PromptKind::NewDir => "New Directory",
             PromptKind::Rename => "Rename",
             PromptKind::CopyFileTo => "Copy File To Folder",
-            PromptKind::Delete => "Delete",
+            PromptKind::Delete => "Delete? [y/n]",
             PromptKind::WorkspaceRoot => "Workspace Root",
             PromptKind::WorkspaceTerminalDir => "Terminal Directory",
             _ => "",

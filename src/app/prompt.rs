@@ -20,6 +20,9 @@ impl App {
             self.cancel_prompt();
             return;
         }
+        if self.handle_delete_confirmation(combo) {
+            return;
+        }
         if self.toggle_search_option(combo) {
             return;
         }
@@ -69,6 +72,36 @@ impl App {
         if self.edit_prompt(combo) {
             self.refresh_prompt_preview();
         }
+    }
+
+    /// Delete is a modal yes/no prompt: `y` submits, `n` or Escape cancels,
+    /// and Enter does nothing so the old one-key deletion cannot recur.
+    fn handle_delete_confirmation(&mut self, combo: KeyCombo) -> bool {
+        if !matches!(
+            &self.state.mode,
+            InputMode::Prompt(prompt) if prompt.kind == PromptKind::Delete
+        ) {
+            return false;
+        }
+        if combo.code == KeyCode::Esc {
+            self.cancel_prompt();
+            return true;
+        }
+        if combo
+            .mods
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+        {
+            return true;
+        }
+        match combo.code {
+            KeyCode::Char('y' | 'Y') => {
+                let result = self.submit_prompt();
+                self.finish(result);
+            }
+            KeyCode::Char('n' | 'N') => self.cancel_prompt(),
+            _ => {}
+        }
+        true
     }
 
     /// Find uses Up/Down for its match list instead of prompt candidates.

@@ -207,7 +207,8 @@ Explorer keys once entered: `Up`/`Down`, `Enter` (open), `Right`/`Left`
 (expand or collapse), `n` new file, `Shift+N` new directory, `r` rename,
 `d` delete, `h` hidden and ignored files (such as `.env`), `Ctrl+R` refresh.
 The delete prompt shows the target path and refuses while the file, or any open
-file below a directory, has unsaved changes; save first.
+file below a directory, has unsaved changes; save first. Press `y` to delete,
+`n` or `Esc` to cancel; `Enter` does nothing.
 
 Mouse: click a pane to focus and enter it, drag a pane border to resize the
 split.

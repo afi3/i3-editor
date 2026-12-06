@@ -1146,6 +1146,39 @@ fn deleting_a_file_is_refused_while_its_buffer_is_dirty() {
 }
 
 #[test]
+fn delete_prompt_requires_y_and_n_cancels() {
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let (mut app, dir) = fixture("note\n");
+    let target = dir.join("note.txt");
+    let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+    let row = app
+        .state
+        .explorer
+        .rows
+        .iter()
+        .position(|row| row.name == "note.txt")
+        .expect("row");
+    app.state.explorer.selected = row;
+
+    app.dispatch(Command::ExplorerDelete)
+        .expect("open delete prompt");
+    app.handle_key(key(KeyCode::Enter));
+    assert!(target.exists(), "Enter must not delete");
+    assert!(matches!(app.state.mode, InputMode::Prompt(_)));
+
+    app.handle_key(key(KeyCode::Char('n')));
+    assert!(target.exists(), "n cancels");
+    assert!(!matches!(app.state.mode, InputMode::Prompt(_)));
+
+    app.dispatch(Command::ExplorerDelete)
+        .expect("open delete prompt");
+    app.handle_key(key(KeyCode::Char('y')));
+    assert!(!target.exists(), "y deletes");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn deleting_a_directory_is_refused_while_a_buffer_below_it_is_dirty() {
     let (mut app, dir) = fixture("note\n");
     let sub = dir.join("sub");
