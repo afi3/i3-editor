@@ -199,6 +199,7 @@ keep their own focus rules.
 | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | Copy / cut / paste |
 | `Ctrl+F` / `Ctrl+R` | Find / replace all |
 | `Ctrl+D` | Duplicate line |
+| `Ctrl+/` | Comment or uncomment the selection |
 | `Ctrl+Space` | LSP completion |
 | `Ctrl+K` | LSP hover |
 | `Tab` | Indent: spaces to the next stop, or a literal tab |

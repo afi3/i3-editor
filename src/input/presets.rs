@@ -123,7 +123,7 @@ impl KeyMap {
             bind(scope, "ctrl+f", Command::FindPrompt);
             bind(scope, "ctrl+r", Command::ReplacePrompt);
             bind(scope, "ctrl+d", Command::DuplicateLine);
-            bind(scope, "ctrl+t", Command::ToggleComment);
+            bind(scope, "ctrl+/", Command::ToggleComment);
             bind(scope, "ctrl+space", Command::LspCompletion);
             bind(scope, "ctrl+k", Command::LspHover);
             bind(
@@ -359,6 +359,35 @@ mod tests {
         }
         assert_eq!(lookup(&map, "ctrl+s"), Some(Command::Save));
         assert_eq!(lookup(&map, "f2"), Some(Command::SavePrompt));
+    }
+
+    #[test]
+    fn comment_uses_ctrl_slash() {
+        for safe in [false, true] {
+            let map = KeyMap::preset(safe);
+            let slash = KeyCombo::parse("ctrl+/").expect("combo");
+            assert_eq!(
+                map.editing.get(&slash),
+                Some(&Command::ToggleComment),
+                "safe={safe}"
+            );
+            assert_eq!(
+                map.editing.get(&KeyCombo::parse("ctrl+t").expect("combo")),
+                None,
+                "old binding must be free; safe={safe}"
+            );
+            let event =
+                ratatui::crossterm::event::KeyEvent::new(KeyCode::Char('/'), KeyModifiers::CONTROL);
+            assert_eq!(
+                map.resolve(
+                    crate::state::Focus::Pane(crate::state::PaneId(0)),
+                    crate::state::FocusMode::Entered,
+                    KeyCombo::from_event(event).expect("event"),
+                ),
+                Some(Command::ToggleComment),
+                "safe={safe}"
+            );
+        }
     }
 
     #[test]
