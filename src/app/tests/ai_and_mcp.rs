@@ -3013,6 +3013,67 @@ fn list_dir_is_offered_and_the_root_is_in_the_context() {
 }
 
 #[test]
+fn skill_install_prompt_copies_a_directory_into_skills() {
+    let (mut app, dir) = fixture("x\n");
+    let source = dir.with_extension("skill-source");
+    std::fs::remove_dir_all(&source).ok();
+    std::fs::create_dir_all(&source).expect("source");
+    std::fs::write(
+        source.join("SKILL.md"),
+        "---\nname: review\ndescription: Review changes\n---\nRead the diff.\n",
+    )
+    .expect("skill");
+
+    app.dispatch(Command::SkillInstall).expect("install prompt");
+    let InputMode::Prompt(prompt) = &mut app.state.mode else {
+        panic!("install prompt missing")
+    };
+    assert_eq!(prompt.kind, crate::input::PromptKind::SkillInstall);
+    prompt.fields[0] = source.to_string_lossy().into_owned();
+    app.submit_prompt().expect("install");
+
+    assert!(dir.join("skills/review/SKILL.md").is_file());
+    assert!(
+        app.state.ui.message.contains("installed skill review"),
+        "{}",
+        app.state.ui.message
+    );
+    std::fs::remove_dir_all(&source).ok();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn skill_invoke_attaches_the_skill_body_to_the_ai_panel() {
+    let (mut app, dir) = fixture("x\n");
+    let skill = dir.join("skills/review");
+    std::fs::create_dir_all(&skill).expect("skill dir");
+    std::fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: review\ndescription: Review changes\n---\nFollow the review checklist.\n",
+    )
+    .expect("skill");
+
+    app.dispatch(Command::SkillInvoke).expect("invoke prompt");
+    let InputMode::Prompt(prompt) = &app.state.mode else {
+        panic!("invoke prompt missing")
+    };
+    assert_eq!(prompt.kind, crate::input::PromptKind::SkillInvoke);
+    assert_eq!(prompt.selected_candidate(), Some("review"));
+    app.submit_prompt().expect("invoke");
+
+    assert!(app.state.ai.visible && app.state.ai.focused);
+    assert!(
+        app.state.ai.attachments.iter().any(|attachment| {
+            attachment.path.contains("skill review")
+                && attachment.text.contains("Follow the review checklist.")
+        }),
+        "{:?}",
+        app.state.ai.attachments
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn workspace_skills_are_listed_in_the_dynamic_context() {
     let (mut app, dir) = fixture("x\n");
     let skill = dir.join("skills/review");

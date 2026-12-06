@@ -161,6 +161,131 @@ pub fn discover_block(root: &Path) -> String {
     block(&load(root))
 }
 
+/// Directory installed skills are copied into, relative to the workspace root.
+pub const INSTALL_DIR: &str = "skills";
+
+/// Copy a skill directory (or a path to its `SKILL.md`) into `skills/<name>`.
+/// The destination must not exist yet, so an install never overwrites a skill.
+pub fn install(root: &Path, raw: &str) -> Result<String, String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Err("skill path is empty".to_string());
+    }
+    let candidate = Path::new(raw);
+    let source = if candidate.is_absolute() {
+        candidate.to_path_buf()
+    } else {
+        root.join(candidate)
+    };
+    let source = fs::canonicalize(&source)
+        .map_err(|error| format!("resolve skill {}: {error}", source.display()))?;
+    let source = if source.is_file() {
+        if source.file_name() != Some(std::ffi::OsStr::new("SKILL.md")) {
+            return Err(format!(
+                "skill source must be a directory or SKILL.md: {}",
+                source.display()
+            ));
+        }
+        source
+            .parent()
+            .map(Path::to_path_buf)
+            .ok_or_else(|| "skill source has no parent".to_string())?
+    } else if source.is_dir() {
+        source
+    } else {
+        return Err(format!("not a skill directory: {}", source.display()));
+    };
+    if !source.join("SKILL.md").is_file() {
+        return Err(format!(
+            "skill directory has no SKILL.md: {}",
+            source.display()
+        ));
+    }
+    let fallback = source
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| format!("invalid skill directory name: {}", source.display()))?;
+    // Prefer the declared name so `install` creates `skills/rust-review` even
+    // when the source checkout has a different folder name.
+    let declared = read_header(&source.join("SKILL.md"))
+        .map(|text| parse(&text, fallback).0)
+        .unwrap_or_default();
+    let folder = [declared.as_str(), fallback]
+        .into_iter()
+        .find(|name| {
+            !name.is_empty()
+                && *name != "."
+                && *name != ".."
+                && !name.contains('/')
+                && !name.contains('\\')
+        })
+        .ok_or_else(|| format!("invalid skill name: {}", source.display()))?;
+
+    let root = fs::canonicalize(root).map_err(|error| format!("workspace root: {error}"))?;
+    let skills_dir = root.join(INSTALL_DIR);
+    fs::create_dir_all(&skills_dir)
+        .map_err(|error| format!("create {}: {error}", skills_dir.display()))?;
+    let skills_dir = fs::canonicalize(&skills_dir)
+        .map_err(|error| format!("resolve {}: {error}", skills_dir.display()))?;
+    if !skills_dir.starts_with(&root) {
+        return Err(format!("{} is outside the workspace", skills_dir.display()));
+    }
+    let destination = skills_dir.join(folder);
+    if fs::symlink_metadata(&destination).is_ok() {
+        return Err(format!("{} already exists", destination.display()));
+    }
+    if let Err(error) = copy_tree(&source, &destination) {
+        let _ = fs::remove_dir_all(&destination);
+        return Err(error);
+    }
+
+    // Discovery applies frontmatter names and precedence. If the new skill is
+    // shadowed by an existing name, undo the copy instead of leaving a skill
+    // that the AI can never see.
+    let installed = load(&root)
+        .into_iter()
+        .find(|skill| skill.path == destination.join("SKILL.md"));
+    match installed {
+        Some(skill) => Ok(skill.name),
+        None => {
+            let _ = fs::remove_dir_all(&destination);
+            Err("skill name is empty or already in use".to_string())
+        }
+    }
+}
+
+fn copy_tree(source: &Path, destination: &Path) -> Result<(), String> {
+    fs::create_dir_all(destination)
+        .map_err(|error| format!("create {}: {error}", destination.display()))?;
+    let entries =
+        fs::read_dir(source).map_err(|error| format!("read {}: {error}", source.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| format!("read {}: {error}", source.display()))?;
+        let kind = entry
+            .file_type()
+            .map_err(|error| format!("stat {}: {error}", entry.path().display()))?;
+        let target = destination.join(entry.file_name());
+        if kind.is_symlink() {
+            return Err(format!(
+                "skill contains a symlink: {}",
+                entry.path().display()
+            ));
+        }
+        if kind.is_dir() {
+            copy_tree(&entry.path(), &target)?;
+        } else if kind.is_file() {
+            fs::copy(entry.path(), &target)
+                .map_err(|error| format!("copy {}: {error}", entry.path().display()))?;
+        } else {
+            return Err(format!(
+                "skill contains a special file: {}",
+                entry.path().display()
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn parse(text: &str, fallback: &str) -> (String, String) {
     let (front, body) = split_frontmatter(text);
     let mut name = String::new();
@@ -320,6 +445,57 @@ mod tests {
         assert_eq!(skills[0].name, "notes");
         assert_eq!(skills[0].description, "Keep notes short.");
         fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn install_copies_a_skill_directory_and_its_assets() {
+        let dir = temp_dir("install");
+        let source =
+            std::env::temp_dir().join(format!("i3-skill-source-{}-install", std::process::id()));
+        let _ = fs::remove_dir_all(&source);
+        fs::create_dir_all(source.join("assets")).expect("source");
+        fs::write(
+            source.join("SKILL.md"),
+            "---\nname: review\ndescription: Review changes\n---\nRead the diff.\n",
+        )
+        .expect("skill");
+        fs::write(source.join("assets/check.txt"), "asset\n").expect("asset");
+
+        let name = install(&dir, &source.to_string_lossy()).expect("install");
+        assert_eq!(name, "review");
+        assert_eq!(
+            fs::read_to_string(dir.join("skills/review/assets/check.txt")).expect("copied asset"),
+            "asset\n"
+        );
+        let skills = load(&dir);
+        assert_eq!(skills.len(), 1);
+        assert_eq!(skills[0].name, "review");
+        assert_eq!(skills[0].path, dir.join("skills/review/SKILL.md"));
+
+        let duplicate = install(&dir, &source.to_string_lossy()).expect_err("duplicate");
+        assert!(duplicate.contains("already exists"), "{duplicate}");
+        fs::remove_dir_all(&dir).ok();
+        fs::remove_dir_all(&source).ok();
+    }
+
+    #[test]
+    fn install_accepts_a_skill_md_path() {
+        let dir = temp_dir("install-file");
+        let source =
+            std::env::temp_dir().join(format!("i3-skill-file-{}-install", std::process::id()));
+        let _ = fs::remove_dir_all(&source);
+        fs::create_dir_all(&source).expect("source");
+        fs::write(
+            source.join("SKILL.md"),
+            "---\nname: file-skill\ndescription: From a file\n---\n",
+        )
+        .expect("skill");
+
+        let name = install(&dir, &source.join("SKILL.md").to_string_lossy()).expect("install");
+        assert_eq!(name, "file-skill");
+        assert!(dir.join("skills/file-skill/SKILL.md").is_file());
+        fs::remove_dir_all(&dir).ok();
+        fs::remove_dir_all(&source).ok();
     }
 
     #[test]

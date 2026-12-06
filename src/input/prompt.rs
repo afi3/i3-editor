@@ -76,6 +76,8 @@ pub enum PromptKind {
     AiProviderAdd,
     AiModel,
     AiKey,
+    SkillInstall,
+    SkillInvoke,
 }
 
 /// Grouping used by the prompt setup and submit code, so neither needs one
@@ -158,6 +160,8 @@ impl PromptKind {
                 | PromptKind::AiProviderAdd
                 | PromptKind::AiModel
                 | PromptKind::AiKey
+                | PromptKind::SkillInstall
+                | PromptKind::SkillInvoke
         )
     }
 
@@ -250,6 +254,8 @@ impl PromptKind {
             PromptKind::AiContextFiles => "Indexed Context Files",
             PromptKind::AiAttachImage => "Attach Image",
             PromptKind::AiBranches => "Conversation Branches",
+            PromptKind::SkillInstall => "Install Skill",
+            PromptKind::SkillInvoke => "Invoke Skill",
             _ => return None,
         })
     }
@@ -357,6 +363,7 @@ impl PromptKind {
                 | PromptKind::SelectWorkspace
                 | PromptKind::AiProvider
                 | PromptKind::AiModel
+                | PromptKind::SkillInvoke
                 | PromptKind::McpSubscriptions
                 | PromptKind::McpTrust
                 | PromptKind::McpTools

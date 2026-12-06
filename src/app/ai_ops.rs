@@ -6,6 +6,7 @@ use ratatui::crossterm::event::KeyCode;
 use serde_json::{Value, json};
 
 use crate::command::Command;
+use crate::error::Result;
 use crate::input::{KeyCombo, PromptKind, PromptState};
 use crate::mcp::ToolContent;
 use crate::state::{AiToolCall, AiWaiting, HelpView, InputMode, MentionPopup};
@@ -1782,6 +1783,54 @@ impl App {
         let text = crate::ai::truncate_text(&text, self.state.config.ai.max_tool_output_chars);
         self.state.mode = InputMode::Normal;
         self.attach_ai_context(format!("{path} (indexed file)"), text);
+    }
+
+    pub(crate) fn open_skill_install(&mut self) {
+        self.open_prompt(PromptKind::SkillInstall);
+    }
+
+    pub(crate) fn open_skill_invoke(&mut self) {
+        self.open_prompt(PromptKind::SkillInvoke);
+    }
+
+    pub(crate) fn install_skill(&mut self, raw: &str) -> Result<()> {
+        match crate::ai::skills::install(&self.state.explorer.root, raw) {
+            Ok(name) => self.notify(format!("installed skill {name}")),
+            Err(error) => self.notify(error),
+        }
+        Ok(())
+    }
+
+    pub(crate) fn invoke_skill(&mut self, name: Option<&str>) -> Result<()> {
+        let Some(name) = name else {
+            return Ok(());
+        };
+        let root = &self.state.explorer.root;
+        let Some(skill) = crate::ai::skills::load(root)
+            .into_iter()
+            .find(|skill| skill.name == name)
+        else {
+            self.notify(format!("skill {name} not found"));
+            return Ok(());
+        };
+        let body = match std::fs::read_to_string(&skill.path) {
+            Ok(body) => body,
+            Err(error) => {
+                self.notify(format!("skill {} not read: {error}", skill.name));
+                return Ok(());
+            }
+        };
+        let body = crate::ai::truncate_text(&body, self.state.config.ai.max_tool_output_chars);
+        self.open_ai();
+        self.attach_ai_context(
+            format!("skill {} ({})", skill.name, skill.path.display()),
+            body,
+        );
+        self.notify(format!(
+            "skill {} attached; type a task and press Enter",
+            skill.name
+        ));
+        Ok(())
     }
 
     pub(crate) fn open_ai_objective_add(&mut self) {

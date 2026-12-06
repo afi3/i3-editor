@@ -890,6 +890,18 @@ large skill never consumes context until it is relevant. A missing frontmatter
 name uses the directory name; a missing description uses the first non-heading
 body line.
 
+Two palette commands manage skills:
+
+- `skill_install` asks for a local skill directory or its `SKILL.md`, then
+  copies the directory and its assets to `skills/<name>`. The name comes from
+  frontmatter (falling back to the source directory); an existing name is
+  refused rather than overwritten.
+- `skill_invoke` lists installed skills. Selecting one attaches its full
+  `SKILL.md` body to the AI context and focuses the panel; type the task and
+  press Enter. The attachment is bounded by `max_tool_output_chars`.
+
+The installer accepts local paths only; it does not download URLs.
+
 ### Native hashline tools
 
 The harness also exposes built-in tools, independent of MCP:

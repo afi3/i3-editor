@@ -128,6 +128,8 @@ pub enum Command {
     AiAddProvider,
     AiSetModel,
     AiSetKey,
+    SkillInstall,
+    SkillInvoke,
     GitStatus,
     GitDiff,
     GitLog,
@@ -441,6 +443,11 @@ impl Command {
                 "ai_set_key",
                 "Set which environment variable holds the provider API key",
             ),
+            Command::SkillInstall => (
+                "skill_install",
+                "Install a workspace skill from a directory",
+            ),
+            Command::SkillInvoke => ("skill_invoke", "Attach a workspace skill to the AI panel"),
             _ => return None,
         })
     }
@@ -510,7 +517,9 @@ impl Command {
             | Command::AiTrace
             | Command::AiAddProvider
             | Command::AiSetModel
-            | Command::AiSetKey => return self.ai_spec(),
+            | Command::AiSetKey
+            | Command::SkillInstall
+            | Command::SkillInvoke => return self.ai_spec(),
             Command::LspUninstall => (
                 "lsp_uninstall",
                 "Remove the installed language server for the active file",
@@ -797,6 +806,8 @@ impl Command {
             Command::AiAddProvider,
             Command::AiSetModel,
             Command::AiSetKey,
+            Command::SkillInstall,
+            Command::SkillInvoke,
             Command::GitStatus,
             Command::GitDiff,
             Command::GitLog,
@@ -1002,6 +1013,8 @@ mod tests {
             Command::AiAddProvider,
             Command::AiSetModel,
             Command::AiSetKey,
+            Command::SkillInstall,
+            Command::SkillInvoke,
             Command::GitStatus,
             Command::GitDiff,
             Command::GitLog,

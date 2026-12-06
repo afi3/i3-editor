@@ -449,7 +449,10 @@ impl App {
                 };
                 self.goto_symbol(symbol)
             }
-            PromptKind::GoToLine | PromptKind::CopyFileTo => self.submit_line_or_copy_query(prompt),
+            PromptKind::GoToLine
+            | PromptKind::CopyFileTo
+            | PromptKind::SkillInstall
+            | PromptKind::SkillInvoke => self.submit_line_or_copy_query(prompt),
             _ => Ok(()),
         };
         if result.is_ok()
@@ -470,6 +473,8 @@ impl App {
                 self.goto_line(line.saturating_sub(1))
             }
             PromptKind::CopyFileTo => self.copy_file_to(&prompt.fields[0]),
+            PromptKind::SkillInstall => self.install_skill(&prompt.fields[0]),
+            PromptKind::SkillInvoke => self.invoke_skill(prompt.selected_candidate()),
             _ => Ok(()),
         }
     }
@@ -829,61 +834,100 @@ impl App {
                 prompt.set_candidates(self.palette_candidates());
             }
             PromptKind::SelectWorkspace => self.fill_workspace_candidates(prompt),
-            PromptKind::AiProvider => self.fill_provider_candidates(prompt),
-            PromptKind::AiProviderAdd => {
-                prompt.fields = vec![
-                    String::new(),
-                    self.state.config.ai.base_url.clone(),
-                    self.state.config.ai.model.clone(),
-                    self.state.config.ai.api_key_env.clone(),
-                    String::new(),
-                ];
-                prompt.active = 0;
-            }
-            PromptKind::AiModel => return self.fill_model_picker(prompt),
-            PromptKind::AiKey => prompt.set_input(self.state.config.ai.api_key_env.clone()),
+            PromptKind::AiProvider
+            | PromptKind::AiProviderAdd
+            | PromptKind::AiModel
+            | PromptKind::AiKey
+            | PromptKind::SkillInvoke => return self.fill_ai_query_prompt(kind, prompt),
             PromptKind::McpSubscriptions => self.fill_subscription_candidates(prompt),
-            PromptKind::Messages => {
-                if self.state.warnings.is_empty() {
-                    self.notify("no messages");
-                    return false;
-                }
-                prompt.set_candidates(self.state.warnings.clone());
-            }
+            PromptKind::Messages => return self.fill_messages_prompt(prompt),
             PromptKind::Find
             | PromptKind::Replace
             | PromptKind::FindInFiles
             | PromptKind::ReplaceInFiles => self.fill_search_prompt(kind, prompt),
-            PromptKind::GoToLine => {
-                if let (Some(pane), Some(document)) =
-                    (self.state.focused_pane(), self.state.active_document())
-                {
-                    prompt.set_input((document.line_of_char(pane.cursor) + 1).to_string());
-                }
-            }
-            PromptKind::Symbols => {
-                let Some(document) = self.state.active_document() else {
-                    self.notify("no active document");
-                    return false;
-                };
-                let language = crate::syntax::Language::from_path(document.path.as_deref());
-                let symbols = crate::structure::symbols(document.rope(), language);
-                if symbols.is_empty() {
-                    self.notify("no symbols in this document");
-                    return false;
-                }
-                prompt.set_candidates(
-                    symbols
-                        .iter()
-                        .map(|symbol| {
-                            format!("{:>5}  {:<8} {}", symbol.line + 1, symbol.kind, symbol.name)
-                        })
-                        .collect(),
-                );
-                prompt.symbols = symbols;
-            }
+            PromptKind::GoToLine => self.fill_goto_line(prompt),
+            PromptKind::Symbols => return self.fill_symbols_prompt(prompt),
             _ => {}
         }
+        true
+    }
+
+    fn fill_ai_query_prompt(&mut self, kind: PromptKind, prompt: &mut PromptState) -> bool {
+        match kind {
+            PromptKind::AiProvider => {
+                self.fill_provider_candidates(prompt);
+                true
+            }
+            PromptKind::AiProviderAdd => {
+                self.fill_provider_add(prompt);
+                true
+            }
+            PromptKind::AiModel => self.fill_model_picker(prompt),
+            PromptKind::AiKey => {
+                prompt.set_input(self.state.config.ai.api_key_env.clone());
+                true
+            }
+            PromptKind::SkillInvoke => self.fill_skill_invoke(prompt),
+            _ => true,
+        }
+    }
+
+    fn fill_provider_add(&mut self, prompt: &mut PromptState) {
+        prompt.fields = vec![
+            String::new(),
+            self.state.config.ai.base_url.clone(),
+            self.state.config.ai.model.clone(),
+            self.state.config.ai.api_key_env.clone(),
+            String::new(),
+        ];
+        prompt.active = 0;
+    }
+
+    fn fill_messages_prompt(&mut self, prompt: &mut PromptState) -> bool {
+        if self.state.warnings.is_empty() {
+            self.notify("no messages");
+            return false;
+        }
+        prompt.set_candidates(self.state.warnings.clone());
+        true
+    }
+
+    fn fill_goto_line(&mut self, prompt: &mut PromptState) {
+        if let (Some(pane), Some(document)) =
+            (self.state.focused_pane(), self.state.active_document())
+        {
+            prompt.set_input((document.line_of_char(pane.cursor) + 1).to_string());
+        }
+    }
+
+    fn fill_symbols_prompt(&mut self, prompt: &mut PromptState) -> bool {
+        let Some(document) = self.state.active_document() else {
+            self.notify("no active document");
+            return false;
+        };
+        let language = crate::syntax::Language::from_path(document.path.as_deref());
+        let symbols = crate::structure::symbols(document.rope(), language);
+        if symbols.is_empty() {
+            self.notify("no symbols in this document");
+            return false;
+        }
+        prompt.set_candidates(
+            symbols
+                .iter()
+                .map(|symbol| format!("{:>5}  {:<8} {}", symbol.line + 1, symbol.kind, symbol.name))
+                .collect(),
+        );
+        prompt.symbols = symbols;
+        true
+    }
+
+    fn fill_skill_invoke(&mut self, prompt: &mut PromptState) -> bool {
+        let skills = crate::ai::skills::load(&self.state.explorer.root);
+        if skills.is_empty() {
+            self.notify("no workspace skills installed");
+            return false;
+        }
+        prompt.set_candidates(skills.into_iter().map(|skill| skill.name).collect());
         true
     }
 

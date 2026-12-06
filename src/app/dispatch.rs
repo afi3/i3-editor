@@ -113,7 +113,9 @@ impl App {
             | Command::AiTrace
             | Command::AiAddProvider
             | Command::AiSetModel
-            | Command::AiSetKey => {
+            | Command::AiSetKey
+            | Command::SkillInstall
+            | Command::SkillInvoke => {
                 self.dispatch_ai(command);
                 return Ok(None);
             }
@@ -166,6 +168,8 @@ impl App {
             Command::AiUndoEdit => self.undo_ai_edit(),
             Command::AiIndexProject => self.index_ai_context(),
             Command::AiContextFiles => self.open_ai_context_files(),
+            Command::SkillInstall => self.open_skill_install(),
+            Command::SkillInvoke => self.open_skill_invoke(),
             _ => return false,
         }
         true

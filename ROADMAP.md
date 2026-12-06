@@ -1657,3 +1657,26 @@ Verification: `cargo test` → 799 passed, 1 ignored (792 lib, 6 CLI, 1 PTY);
 `cargo fmt --check` clean; `cargo clippy --all-targets --all-features --locked`
 0 warnings; `forgeguard gate` 0 warnings (4 informational tainted-path notes on
 the validated backup/restore renames).
+
+## Post-v0.2.8 — skill install and invoke: landed
+
+Landed on 2026-12-06; unreleased.
+
+- **Install skills** (2026-12-06). `skill_install` accepts a local skill
+  directory or `SKILL.md`, validates the source, and copies the directory and
+  its assets into `skills/<frontmatter-name>`. Existing names are refused, and
+  a name shadowed by another root is rolled back after discovery. The
+  destination must stay inside the workspace and symlinks inside a skill are
+  rejected. Covered by `install_copies_a_skill_directory_and_its_assets` and
+  `install_accepts_a_skill_md_path`.
+- **Invoke skills** (2026-12-06). `skill_invoke` lists discovered skills and
+  attaches the selected `SKILL.md` body to the AI panel context, then focuses
+  the composer; the user types the task. The attachment is bounded by
+  `max_tool_output_chars`. Covered by
+  `skill_install_prompt_copies_a_directory_into_skills` and
+  `skill_invoke_attaches_the_skill_body_to_the_ai_panel`.
+
+Verification: `cargo test` → 804 passed, 1 ignored (797 lib, 6 CLI, 1 PTY);
+`cargo fmt --check` clean; `cargo clippy --all-targets --all-features --locked`
+0 warnings; `forgeguard gate` 0 warnings (one informational tainted-path note
+on the validated skill body read).
