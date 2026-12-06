@@ -1618,3 +1618,19 @@ Landed on 2026-12-06; unreleased.
 Verification: `cargo test` → 791 passed, 1 ignored (784 lib, 6 CLI, 1 PTY);
 `cargo fmt --check` clean; `cargo clippy --all-targets --all-features --locked`
 0 warnings.
+
+## Post-v0.2.8 — delete safety: landed
+
+Landed on 2026-12-06; unreleased.
+
+- **Delete confirmation** (2026-12-06). The `Delete` prompt now renders the
+  target path. Deletion is refused while the target file, or any open buffer
+  below a target directory, is dirty; the status message names the buffer.
+  Clean deletes still remove files and recursive directories. Covered by
+  `deleting_a_file_is_refused_while_its_buffer_is_dirty`,
+  `deleting_a_directory_is_refused_while_a_buffer_below_it_is_dirty`, and
+  `delete_prompt_names_the_target_path`.
+
+Verification: `cargo test` → 794 passed, 1 ignored (787 lib, 6 CLI, 1 PTY);
+`cargo fmt --check` clean; `cargo clippy --all-targets --all-features --locked`
+0 warnings; `forgeguard gate` 0 warnings.

@@ -434,27 +434,27 @@ impl App {
             Command::CreateDir(path) => {
                 self.state.explorer.create(&path, true)?;
             }
-            Command::RenameTo(name) => {
-                let before = self
-                    .state
-                    .explorer
-                    .selected_row()
-                    .map(|row| row.path.clone());
-                let display = name.to_string_lossy().into_owned();
-                let path = self.state.explorer.rename(&display)?;
-                if let Some(before) = before {
-                    self.retarget_documents(&before, &path);
-                    self.retarget_workspaces(&before, &path);
-                }
-                self.notify(format!("renamed to {}", path.display()));
-            }
-            Command::DeleteTarget(path) => {
-                self.state.explorer.delete_at(&path)?;
-                self.notify(format!("deleted {}", path.display()));
-            }
+            Command::RenameTo(name) => self.rename_selected_to(&name)?,
+            Command::DeleteTarget(path) => self.delete_target(&path)?,
             other => return Ok(Some(other)),
         }
         Ok(None)
+    }
+
+    fn rename_selected_to(&mut self, name: &std::path::Path) -> Result<()> {
+        let before = self
+            .state
+            .explorer
+            .selected_row()
+            .map(|row| row.path.clone());
+        let display = name.to_string_lossy();
+        let path = self.state.explorer.rename(&display)?;
+        if let Some(before) = before {
+            self.retarget_documents(&before, &path);
+            self.retarget_workspaces(&before, &path);
+        }
+        self.notify(format!("renamed to {}", path.display()));
+        Ok(())
     }
 
     /// Tab cycling follows the focus: shell tabs in the panel, document tabs in

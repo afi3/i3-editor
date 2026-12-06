@@ -172,6 +172,33 @@ impl App {
         Ok(())
     }
 
+    /// Delete a file or directory unless an open buffer below it has unsaved
+    /// changes. The prompt shows the target, but the guard lives here so a
+    /// stale prompt or a direct command cannot lose edits.
+    pub(crate) fn delete_target(&mut self, path: &Path) -> Result<()> {
+        if let Some(name) = self.dirty_document_under(path) {
+            self.notify(format!("save {name} before deleting"));
+            return Ok(());
+        }
+        let deleted = self.state.explorer.delete_at(path)?;
+        self.notify(format!("deleted {}", deleted.display()));
+        Ok(())
+    }
+
+    fn dirty_document_under(&self, path: &Path) -> Option<String> {
+        let resolved = resolve_entry(path);
+        let is_dir = path.is_dir();
+        self.state.documents.values().find_map(|document| {
+            if !document.dirty {
+                return None;
+            }
+            let open = document.path.as_deref()?;
+            let below =
+                same_path(open, path) || (is_dir && resolve_entry(open).starts_with(&resolved));
+            below.then(|| document.display_name())
+        })
+    }
+
     /// Point open buffers at a renamed file or directory. Without this a save
     /// would write the old name back and leave the renamed file untouched.
     pub(crate) fn retarget_documents(&mut self, from: &Path, to: &Path) {

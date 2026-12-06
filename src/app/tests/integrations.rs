@@ -1121,6 +1121,56 @@ fn closing_a_workspace_checks_the_root_that_becomes_active() {
 }
 
 #[test]
+fn deleting_a_file_is_refused_while_its_buffer_is_dirty() {
+    let (mut app, dir) = fixture("note\n");
+    let target = dir.join("note.txt");
+    app.dispatch(Command::InsertText("x".to_string()))
+        .expect("dirty buffer");
+    app.dispatch(Command::DeleteTarget(target.clone()))
+        .expect("refuse delete");
+    assert!(target.exists(), "dirty file must survive");
+    assert!(
+        app.state
+            .ui
+            .message
+            .contains("save note.txt before deleting"),
+        "{}",
+        app.state.ui.message
+    );
+
+    app.dispatch(Command::Save).expect("save");
+    app.dispatch(Command::DeleteTarget(target.clone()))
+        .expect("delete");
+    assert!(!target.exists(), "saved file is deleted");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn deleting_a_directory_is_refused_while_a_buffer_below_it_is_dirty() {
+    let (mut app, dir) = fixture("note\n");
+    let sub = dir.join("sub");
+    std::fs::create_dir(&sub).expect("sub");
+    let child = sub.join("child.txt");
+    std::fs::write(&child, "child\n").expect("child");
+    app.open_document(child.clone()).expect("open child");
+    app.dispatch(Command::InsertText("x".to_string()))
+        .expect("dirty child");
+
+    app.dispatch(Command::DeleteTarget(sub.clone()))
+        .expect("refuse delete");
+    assert!(child.exists(), "dirty child must survive");
+    assert!(
+        app.state
+            .ui
+            .message
+            .contains("save child.txt before deleting"),
+        "{}",
+        app.state.ui.message
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn renaming_a_directory_moves_a_nested_workspace_root() {
     let (mut app, dir) = fixture("x\n");
     std::fs::create_dir(dir.join("sub")).expect("sub");

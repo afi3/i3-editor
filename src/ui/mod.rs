@@ -1228,6 +1228,18 @@ mod tests {
     }
 
     #[test]
+    fn delete_prompt_names_the_target_path() {
+        let (mut state, dir) = state("abc\n");
+        let mut prompt = PromptState::new(PromptKind::Delete);
+        prompt.target = Some(dir.join("other.txt"));
+        state.mode = InputMode::Prompt(prompt);
+        let screen = draw(&mut state, 80, 24);
+        assert!(screen.contains("Delete"), "{screen}");
+        assert!(screen.contains("other.txt"), "{screen}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn renders_quit_prompt_options() {
         let (mut state, dir) = state("abc\n");
         let mut prompt = PromptState::new(PromptKind::QuitDirty);

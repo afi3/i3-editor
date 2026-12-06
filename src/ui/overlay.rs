@@ -149,14 +149,14 @@ pub fn render_prompt(frame: &mut Frame, state: &AppState, prompt: &PromptState) 
     };
     let matches = find_rows(state, prompt);
     let match_rows = matches.as_ref().map_or(0, |(_, rows)| rows.len() as u16);
-    let target = if prompt.kind == PromptKind::Overwrite {
-        prompt
-            .target
-            .as_ref()
-            .map(|path| path.to_string_lossy().into_owned())
-    } else {
-        None
-    };
+    let target = matches!(prompt.kind, PromptKind::Overwrite | PromptKind::Delete)
+        .then(|| {
+            prompt
+                .target
+                .as_ref()
+                .map(|path| path.to_string_lossy().into_owned())
+        })
+        .flatten();
     let target_rows = u16::from(target.is_some());
     let fields = prompt.fields.len() as u16;
     let height = (fields + candidates + match_rows + target_rows + 2).min(screen.height.max(1));
