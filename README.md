@@ -912,6 +912,9 @@ Two palette commands manage skills:
   A failed download, extraction, or copy leaves the installed skill untouched.
   Dirty buffers below the skill block the update. Manually copied skills have
   no recorded source and are not listed.
+- `skill_list` opens a read-only overlay with each skill's name, description,
+  path, and recorded source. `Up`/`Down`, `PageUp`/`PageDown`, and `Home`/`End`
+  scroll it; `Esc` or `q` closes it.
 
 GitHub references with a slash in the branch name are not supported; use a
 simple branch or tag name.

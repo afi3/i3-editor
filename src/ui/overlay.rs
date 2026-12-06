@@ -711,6 +711,15 @@ pub fn render_rules(frame: &mut Frame, state: &AppState) {
     render_read_only(frame, state, state.rules_view.as_ref(), " Workspace rules ");
 }
 
+pub fn render_skills(frame: &mut Frame, state: &AppState) {
+    render_read_only(
+        frame,
+        state,
+        state.skills_view.as_ref(),
+        " Workspace skills ",
+    );
+}
+
 pub fn render_trace(frame: &mut Frame, state: &AppState) {
     render_read_only(frame, state, state.trace_view.as_ref(), " AI trace ");
 }

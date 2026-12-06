@@ -441,6 +441,7 @@ impl App {
             help: None,
             mcp_view: None,
             rules_view: None,
+            skills_view: None,
             trace_view: None,
             ai: crate::state::AiPanel::default(),
             hunks: None,
@@ -729,6 +730,7 @@ impl App {
             || self.state.hunks.is_some()
             || self.state.mcp_view.is_some()
             || self.state.rules_view.is_some()
+            || self.state.skills_view.is_some()
             || self.state.trace_view.is_some()
         {
             // A modal surface owns the screen; a paste must not reach the
@@ -899,6 +901,7 @@ impl App {
         // Reverse draw order: the overlay on top must get the key first, or a
         // hidden panel behind it swallows Escape and typed characters.
         self.handle_trace_key(combo)
+            || self.handle_skills_key(combo)
             || self.handle_rules_key(combo)
             || self.handle_mcp_key(combo)
             || self.handle_ai_key(combo)

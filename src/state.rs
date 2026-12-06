@@ -493,6 +493,8 @@ pub struct AppState {
     pub mcp_view: Option<HelpView>,
     /// Read-only workspace-rules overlay for the AI prompt.
     pub rules_view: Option<HelpView>,
+    /// Read-only workspace-skill list overlay.
+    pub skills_view: Option<HelpView>,
     /// Read-only model-request trace overlay.
     pub trace_view: Option<HelpView>,
     /// AI assistant panel.

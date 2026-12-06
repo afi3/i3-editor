@@ -296,6 +296,7 @@ pub fn render(frame: &mut Frame, state: &AppState) {
     overlay::render_help(frame, state);
     overlay::render_mcp(frame, state);
     overlay::render_rules(frame, state);
+    overlay::render_skills(frame, state);
     overlay::render_trace(frame, state);
     overlay::render_hunks(frame, state);
     if let InputMode::Prompt(prompt) = &state.mode {
@@ -505,6 +506,7 @@ mod tests {
             help: None,
             mcp_view: None,
             rules_view: None,
+            skills_view: None,
             trace_view: None,
             ai: crate::state::AiPanel::default(),
             hunks: None,
@@ -1236,6 +1238,19 @@ mod tests {
         let screen = draw(&mut state, 80, 24);
         assert!(screen.contains("Delete? [y/n]"), "{screen}");
         assert!(screen.contains("other.txt"), "{screen}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn renders_the_workspace_skills_overlay() {
+        let (mut state, dir) = state("abc\n");
+        state.skills_view = Some(crate::state::HelpView {
+            lines: vec!["review — Review changes".to_string()],
+            scroll: 0,
+        });
+        let screen = draw(&mut state, 80, 24);
+        assert!(screen.contains("Workspace skills"), "{screen}");
+        assert!(screen.contains("review — Review changes"), "{screen}");
         std::fs::remove_dir_all(&dir).ok();
     }
 

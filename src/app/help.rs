@@ -45,6 +45,7 @@ impl App {
         }
         self.state.help = Some(HelpView { lines, scroll: 0 });
         self.state.rules_view = None;
+        self.state.skills_view = None;
         self.state.trace_view = None;
         self.state.completions = None;
         self.state.hover = None;
@@ -56,6 +57,16 @@ impl App {
         };
         if read_only_key(help, combo) {
             self.state.help = None;
+        }
+        true
+    }
+
+    pub(crate) fn handle_skills_key(&mut self, combo: KeyCombo) -> bool {
+        let Some(view) = self.state.skills_view.as_mut() else {
+            return false;
+        };
+        if read_only_key(view, combo) {
+            self.state.skills_view = None;
         }
         true
     }

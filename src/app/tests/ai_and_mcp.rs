@@ -3043,6 +3043,45 @@ fn skill_install_prompt_copies_a_directory_into_skills() {
 }
 
 #[test]
+fn skill_list_overlay_shows_sources_and_manual_skills() {
+    let (mut app, dir) = fixture("x\n");
+    let source = dir.with_extension("skill-list-source");
+    std::fs::remove_dir_all(&source).ok();
+    std::fs::create_dir_all(&source).expect("source");
+    std::fs::write(
+        source.join("SKILL.md"),
+        "---\nname: review\ndescription: Review changes\n---\nbody\n",
+    )
+    .expect("skill");
+    crate::ai::skills::install(&dir, &source.to_string_lossy()).expect("install");
+
+    let manual = dir.join("skills/notes");
+    std::fs::create_dir_all(&manual).expect("manual skill");
+    std::fs::write(
+        manual.join("SKILL.md"),
+        "---\nname: notes\ndescription: Keep notes\n---\n",
+    )
+    .expect("manual skill");
+
+    app.dispatch(Command::SkillList).expect("skill list");
+    let view = app.state.skills_view.as_ref().expect("skills overlay");
+    let text = view.lines.join("\n");
+    assert!(text.contains("review — Review changes"), "{text}");
+    assert!(text.contains("notes — Keep notes"), "{text}");
+    assert!(text.contains("source:"), "{text}");
+    assert!(
+        text.contains("manually installed (no recorded source)"),
+        "{text}"
+    );
+    assert!(
+        text.contains(&dir.join("skills/review/SKILL.md").display().to_string()),
+        "{text}"
+    );
+    std::fs::remove_dir_all(&source).ok();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn skill_update_prompt_reloads_the_recorded_source() {
     let (mut app, dir) = fixture("x\n");
     let source = dir.with_extension("skill-update-source");

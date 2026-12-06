@@ -117,7 +117,8 @@ impl App {
             | Command::SkillInstall
             | Command::SkillInvoke
             | Command::SkillUninstall
-            | Command::SkillUpdate => {
+            | Command::SkillUpdate
+            | Command::SkillList => {
                 self.dispatch_ai(command);
                 return Ok(None);
             }
@@ -174,6 +175,7 @@ impl App {
             Command::SkillInvoke => self.open_skill_invoke(),
             Command::SkillUninstall => self.open_skill_uninstall(),
             Command::SkillUpdate => self.open_skill_update(),
+            Command::SkillList => self.open_skill_list(),
             _ => return false,
         }
         true

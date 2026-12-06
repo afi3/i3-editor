@@ -1797,6 +1797,35 @@ impl App {
         self.open_prompt(PromptKind::SkillUninstall);
     }
 
+    pub(crate) fn open_skill_list(&mut self) {
+        let root = self.state.explorer.root.clone();
+        let skills = crate::ai::skills::load(&root);
+        if skills.is_empty() {
+            self.notify("no workspace skills installed");
+            return;
+        }
+        let mut lines = vec![
+            "Esc or q closes this overlay".to_string(),
+            format!("{} skill(s)", skills.len()),
+            String::new(),
+        ];
+        for skill in skills {
+            lines.push(format!("{} — {}", skill.name, skill.description));
+            lines.push(format!("  path: {}", skill.path.display()));
+            match crate::ai::skills::source(&root, &skill.name) {
+                Some(source) => lines.push(format!("  source: {source}")),
+                None => lines.push("  source: manually installed (no recorded source)".to_string()),
+            }
+            lines.push(String::new());
+        }
+        self.state.help = None;
+        self.state.mcp_view = None;
+        self.state.rules_view = None;
+        self.state.trace_view = None;
+        self.state.skills_view = Some(HelpView { lines, scroll: 0 });
+        self.dirty = true;
+    }
+
     pub(crate) fn open_skill_update(&mut self) {
         self.open_prompt(PromptKind::SkillUpdate);
     }

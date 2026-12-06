@@ -132,6 +132,7 @@ pub enum Command {
     SkillInvoke,
     SkillUninstall,
     SkillUpdate,
+    SkillList,
     GitStatus,
     GitDiff,
     GitLog,
@@ -423,7 +424,27 @@ impl Command {
         })
     }
 
+    fn ai_skill_spec(&self) -> Option<(&'static str, &'static str)> {
+        Some(match self {
+            Command::SkillInstall => (
+                "skill_install",
+                "Install a workspace skill from a path or GitHub URL",
+            ),
+            Command::SkillInvoke => ("skill_invoke", "Attach a workspace skill to the AI panel"),
+            Command::SkillUninstall => ("skill_uninstall", "Uninstall a workspace skill"),
+            Command::SkillUpdate => (
+                "skill_update",
+                "Update a workspace skill from its recorded source",
+            ),
+            Command::SkillList => ("skill_list", "List workspace skills"),
+            _ => return None,
+        })
+    }
+
     fn ai_spec_workflow_settings(&self) -> Option<(&'static str, &'static str)> {
+        if let Some(spec) = self.ai_skill_spec() {
+            return Some(spec);
+        }
         Some(match self {
             Command::AiApprovals => ("ai_approvals", "List remembered AI tool approvals"),
             Command::AiForgetApproval => {
@@ -444,16 +465,6 @@ impl Command {
             Command::AiSetKey => (
                 "ai_set_key",
                 "Set which environment variable holds the provider API key",
-            ),
-            Command::SkillInstall => (
-                "skill_install",
-                "Install a workspace skill from a path or GitHub URL",
-            ),
-            Command::SkillInvoke => ("skill_invoke", "Attach a workspace skill to the AI panel"),
-            Command::SkillUninstall => ("skill_uninstall", "Uninstall a workspace skill"),
-            Command::SkillUpdate => (
-                "skill_update",
-                "Update a workspace skill from its recorded source",
             ),
             _ => return None,
         })
@@ -528,7 +539,8 @@ impl Command {
             | Command::SkillInstall
             | Command::SkillInvoke
             | Command::SkillUninstall
-            | Command::SkillUpdate => return self.ai_spec(),
+            | Command::SkillUpdate
+            | Command::SkillList => return self.ai_spec(),
             Command::LspUninstall => (
                 "lsp_uninstall",
                 "Remove the installed language server for the active file",
@@ -819,6 +831,7 @@ impl Command {
             Command::SkillInvoke,
             Command::SkillUninstall,
             Command::SkillUpdate,
+            Command::SkillList,
             Command::GitStatus,
             Command::GitDiff,
             Command::GitLog,
@@ -1028,6 +1041,7 @@ mod tests {
             Command::SkillInvoke,
             Command::SkillUninstall,
             Command::SkillUpdate,
+            Command::SkillList,
             Command::GitStatus,
             Command::GitDiff,
             Command::GitLog,

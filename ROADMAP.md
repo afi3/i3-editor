@@ -1692,7 +1692,12 @@ Landed on 2026-12-06; unreleased.
   `update_failure_keeps_the_installed_skill`,
   `skill_update_prompt_reloads_the_recorded_source`, and
   `skill_update_refuses_a_dirty_skill_buffer`.
+- **List skills** (2026-12-06). `skill_list` opens a read-only overlay with
+  each skill's name, description, path, and recorded source; manual skills are
+  marked as having no source. Covered by
+  `skill_list_overlay_shows_sources_and_manual_skills` and
+  `renders_the_workspace_skills_overlay`.
 
-Verification: `cargo test` → 812 passed, 1 ignored (805 lib, 6 CLI, 1 PTY);
+Verification: `cargo test` → 814 passed, 1 ignored (807 lib, 6 CLI, 1 PTY);
 `cargo fmt --check` clean; `cargo clippy --all-targets --all-features --locked`
 0 warnings; `forgeguard gate` 0 warnings.

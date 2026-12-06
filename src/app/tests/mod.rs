@@ -64,6 +64,7 @@ fn fixture(text: &str) -> (App, PathBuf) {
         help: None,
         mcp_view: None,
         rules_view: None,
+        skills_view: None,
         trace_view: None,
         ai: crate::state::AiPanel::default(),
         hunks: None,
