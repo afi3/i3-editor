@@ -1636,3 +1636,24 @@ Landed on 2026-12-06; unreleased.
 Verification: `cargo test` → 795 passed, 1 ignored (788 lib, 6 CLI, 1 PTY);
 `cargo fmt --check` clean; `cargo clippy --all-targets --all-features --locked`
 0 warnings; `forgeguard gate` 0 warnings.
+
+## Post-v0.2.8 — delete undo: landed
+
+Landed on 2026-12-06; unreleased.
+
+- **Undo delete** (2026-12-06). `undo_delete` and the explorer `u` binding
+  restore the most recent deletion, newest first, up to 16 entries. Files and
+  directories return with their contents. Deletes move the entry to a temporary
+  backup on the source filesystem, so restore is a rename and preserves
+  symlinks and permissions; the backup is removed on undo or when the app
+  exits. A path recreated after the delete is never overwritten, and the entry
+  stays available for a later retry. History is per run, not persisted.
+  Covered by `undo_delete_restores_the_last_deleted_file`,
+  `undo_delete_restores_a_directory_with_its_contents`,
+  `undo_delete_keeps_the_backup_when_the_path_was_recreated`, and
+  `undo_delete_is_lifo_across_several_deletions`.
+
+Verification: `cargo test` → 799 passed, 1 ignored (792 lib, 6 CLI, 1 PTY);
+`cargo fmt --check` clean; `cargo clippy --all-targets --all-features --locked`
+0 warnings; `forgeguard gate` 0 warnings (4 informational tainted-path notes on
+the validated backup/restore renames).

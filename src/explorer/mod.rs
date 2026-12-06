@@ -10,6 +10,19 @@ use ignore::gitignore::{Gitignore, GitignoreBuilder};
 
 use crate::error::{Error, Result};
 
+/// Hidden directory used for delete backups when the system temp directory is
+/// on another filesystem. The explorer and quick open always hide it.
+pub(crate) const DELETE_BACKUP_PREFIX: &str = ".i3-editor-deleted-";
+
+pub(crate) fn is_delete_backup(path: &Path) -> bool {
+    path.components().any(|component| {
+        component
+            .as_os_str()
+            .to_string_lossy()
+            .starts_with(DELETE_BACKUP_PREFIX)
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
     pub path: PathBuf,
@@ -99,6 +112,9 @@ impl ExplorerState {
         // This must run before the matcher: `matched_path_or_any_parents`
         // panics when handed an absolute path outside its root.
         if !path.starts_with(&self.root) {
+            return false;
+        }
+        if is_delete_backup(path) {
             return false;
         }
         // Showing hidden files also reveals entries hidden by `.gitignore`, so
@@ -312,19 +328,27 @@ impl ExplorerState {
         Ok(target)
     }
 
-    pub fn delete_at(&mut self, path: &Path) -> Result<PathBuf> {
-        let path = path.to_path_buf();
-        let result = if path.is_dir() {
-            std::fs::remove_dir_all(&path)
-        } else if path.exists() {
-            std::fs::remove_file(&path)
-        } else {
-            return Err(Error::InvalidPath(path));
-        };
-        result.map_err(|error| Error::io("delete", &path, error))?;
-        self.forget_subtree(&path);
+    /// Drop a path that was already moved to a delete backup. The backup
+    /// itself is owned by the app so several workspaces can share the undo
+    /// stack; this only updates the visible tree.
+    pub fn forget_deleted(&mut self, path: &Path) {
+        self.forget_subtree(path);
         self.rebuild();
-        Ok(path)
+    }
+
+    /// Rebuild after a restore, expanding the restored entry's directories so
+    /// the selection is visible again.
+    pub fn refresh_selecting(&mut self, path: &Path) {
+        if let Some(parent) = path.parent() {
+            for ancestor in parent.ancestors() {
+                if !ancestor.starts_with(&self.root) {
+                    break;
+                }
+                self.expanded.insert(ancestor.to_path_buf());
+            }
+        }
+        self.rebuild();
+        self.reselect(path);
     }
 
     fn forget_subtree(&mut self, path: &Path) {

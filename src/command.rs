@@ -160,6 +160,7 @@ pub enum Command {
     ExplorerNewDir,
     ExplorerRename,
     ExplorerDelete,
+    UndoDelete,
     ExplorerRefresh,
     ExplorerToggleHidden,
     DuplicateFile,
@@ -607,6 +608,7 @@ impl Command {
             ),
             Command::ExplorerRename => ("explorer_rename", "Rename the selected entry"),
             Command::ExplorerDelete => ("explorer_delete", "Delete the selected entry"),
+            Command::UndoDelete => ("undo_delete", "Restore the last deleted entry"),
             Command::ExplorerRefresh => ("explorer_refresh", "Reload the explorer"),
             Command::ExplorerToggleHidden => {
                 ("hidden_files", "Show or hide hidden and ignored files")
@@ -852,6 +854,7 @@ impl Command {
             Command::ExplorerNewDir,
             Command::ExplorerRename,
             Command::ExplorerDelete,
+            Command::UndoDelete,
             Command::ExplorerRefresh,
             Command::ExplorerToggleHidden,
             Command::DuplicateFile,
@@ -1045,6 +1048,7 @@ mod tests {
             Command::ExplorerNewDir,
             Command::ExplorerRename,
             Command::ExplorerDelete,
+            Command::UndoDelete,
             Command::ExplorerRefresh,
             Command::ExplorerToggleHidden,
             Command::DuplicateFile,
@@ -1082,6 +1086,7 @@ mod tests {
             Command::CreateDir(PathBuf::from("/tmp/x")),
             Command::RenameTo(PathBuf::from("x")),
             Command::DeleteTarget(PathBuf::from("/tmp/x")),
+            Command::UndoDelete,
         ]
     }
 

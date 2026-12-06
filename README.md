@@ -205,10 +205,15 @@ keep their own focus rules.
 
 Explorer keys once entered: `Up`/`Down`, `Enter` (open), `Right`/`Left`
 (expand or collapse), `n` new file, `Shift+N` new directory, `r` rename,
-`d` delete, `h` hidden and ignored files (such as `.env`), `Ctrl+R` refresh.
-The delete prompt shows the target path and refuses while the file, or any open
-file below a directory, has unsaved changes; save first. Press `y` to delete,
-`n` or `Esc` to cancel; `Enter` does nothing.
+`d` delete, `u` undo delete, `h` hidden and ignored files (such as `.env`),
+`Ctrl+R` refresh. The delete prompt shows the target path and refuses while the
+file, or any open file below a directory, has unsaved changes; save first.
+Press `y` to delete, `n` or `Esc` to cancel; `Enter` does nothing.
+
+`undo_delete` (or `u` in the explorer) restores the most recent deletion from
+the current run, newest first, up to 16 entries. Files and directories are
+restored with their contents, and an existing path is never overwritten. The
+undo history is not saved across restarts.
 
 Mouse: click a pane to focus and enter it, drag a pane border to resize the
 split.

@@ -1066,7 +1066,7 @@ impl App {
         let mut truncated = false;
         for entry in walker.flatten() {
             let path = entry.path();
-            if !path.is_file() {
+            if crate::explorer::is_delete_backup(path) || !path.is_file() {
                 continue;
             }
             if let Ok(relative) = path.strip_prefix(&root) {

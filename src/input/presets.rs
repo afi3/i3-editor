@@ -164,6 +164,7 @@ impl KeyMap {
             bind(scope, "shift+n", Command::ExplorerNewDir);
             bind(scope, "r", Command::ExplorerRename);
             bind(scope, "d", Command::ExplorerDelete);
+            bind(scope, "u", Command::UndoDelete);
             bind(scope, "h", Command::ExplorerToggleHidden);
             bind(scope, "ctrl+r", Command::ExplorerRefresh);
         }

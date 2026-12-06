@@ -3,10 +3,63 @@
 use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
+use crate::explorer::DELETE_BACKUP_PREFIX;
 use crate::input::{PromptKind, PromptState};
 use crate::state::{Focus, InputMode};
 
 use super::{App, same_path};
+
+/// Keep enough deletions for a useful undo stack without holding the disk
+/// forever. Dropping an entry deletes its temporary backup directory.
+const MAX_DELETED: usize = 16;
+
+pub(crate) struct DeletedEntry {
+    original: PathBuf,
+    backup: PathBuf,
+    _directory: tempfile::TempDir,
+}
+
+/// Move a deleted entry into a temporary directory on the same filesystem.
+/// The system temp directory is preferred; when it is on another filesystem the
+/// backup directory is created beside the entry instead of copying its data.
+fn stash_deleted(path: &Path) -> Result<DeletedEntry> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| Error::InvalidPath(path.to_path_buf()))?;
+    let name = path
+        .file_name()
+        .ok_or_else(|| Error::InvalidPath(path.to_path_buf()))?;
+
+    if let Ok(directory) = tempfile::Builder::new()
+        .prefix(DELETE_BACKUP_PREFIX)
+        .tempdir()
+    {
+        let backup = directory.path().join(name);
+        match std::fs::rename(path, &backup) {
+            Ok(()) => {
+                return Ok(DeletedEntry {
+                    original: path.to_path_buf(),
+                    backup,
+                    _directory: directory,
+                });
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::CrossesDevices => {}
+            Err(error) => return Err(Error::io("delete", path, error)),
+        }
+    }
+
+    let directory = tempfile::Builder::new()
+        .prefix(DELETE_BACKUP_PREFIX)
+        .tempdir_in(parent)
+        .map_err(|error| Error::io("delete", path, error))?;
+    let backup = directory.path().join(name);
+    std::fs::rename(path, &backup).map_err(|error| Error::io("delete", path, error))?;
+    Ok(DeletedEntry {
+        original: path.to_path_buf(),
+        backup,
+        _directory: directory,
+    })
+}
 
 /// The canonical form of a path whose tail may no longer exist: the nearest
 /// existing ancestor is resolved and the rest is re-appended. A rename makes
@@ -174,14 +227,49 @@ impl App {
 
     /// Delete a file or directory unless an open buffer below it has unsaved
     /// changes. The prompt shows the target, but the guard lives here so a
-    /// stale prompt or a direct command cannot lose edits.
+    /// stale prompt or a direct command cannot lose edits. The entry moves to
+    /// a backup first so `undo_delete` can restore it.
     pub(crate) fn delete_target(&mut self, path: &Path) -> Result<()> {
         if let Some(name) = self.dirty_document_under(path) {
             self.notify(format!("save {name} before deleting"));
             return Ok(());
         }
-        let deleted = self.state.explorer.delete_at(path)?;
-        self.notify(format!("deleted {}", deleted.display()));
+        let entry = stash_deleted(path)?;
+        self.deleted.push(entry);
+        if self.deleted.len() > MAX_DELETED {
+            self.deleted.remove(0);
+        }
+        self.state.explorer.forget_deleted(path);
+        self.notify(format!("deleted {}", path.display()));
+        Ok(())
+    }
+
+    /// Restore the most recently deleted file or directory. A path that was
+    /// recreated after the delete is left alone and the entry stays undoable.
+    pub(crate) fn undo_delete(&mut self) -> Result<()> {
+        let Some(entry) = self.deleted.pop() else {
+            self.notify("nothing to restore");
+            return Ok(());
+        };
+        if std::fs::symlink_metadata(&entry.original).is_ok() {
+            let original = entry.original.clone();
+            self.deleted.push(entry);
+            self.notify(format!("{} already exists", original.display()));
+            return Ok(());
+        }
+        if let Err(error) = std::fs::rename(&entry.backup, &entry.original) {
+            let original = entry.original.clone();
+            self.deleted.push(entry);
+            self.notify(format!(
+                "restore failed for {}: {error}",
+                original.display()
+            ));
+            return Ok(());
+        }
+        let original = entry.original.clone();
+        self.state.explorer.refresh_selecting(&original);
+        self.refresh_git_marks();
+        self.notify(format!("restored {}", original.display()));
         Ok(())
     }
 

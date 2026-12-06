@@ -1146,6 +1146,100 @@ fn deleting_a_file_is_refused_while_its_buffer_is_dirty() {
 }
 
 #[test]
+fn undo_delete_restores_the_last_deleted_file() {
+    let (mut app, dir) = fixture("note\n");
+    let target = dir.join("note.txt");
+    app.dispatch(Command::DeleteTarget(target.clone()))
+        .expect("delete");
+    assert!(!target.exists());
+
+    app.dispatch(Command::UndoDelete).expect("undo");
+    assert_eq!(
+        std::fs::read_to_string(&target).expect("restored file"),
+        "note\n"
+    );
+    assert!(
+        app.state.ui.message.contains("restored"),
+        "{}",
+        app.state.ui.message
+    );
+    assert_eq!(
+        app.state
+            .explorer
+            .selected_row()
+            .map(|row| row.path.clone()),
+        Some(target.canonicalize().expect("canonical target"))
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn undo_delete_restores_a_directory_with_its_contents() {
+    let (mut app, dir) = fixture("note\n");
+    let sub = dir.join("sub");
+    std::fs::create_dir(&sub).expect("sub");
+    let child = sub.join("child.txt");
+    std::fs::write(&child, "child\n").expect("child");
+
+    app.dispatch(Command::DeleteTarget(sub.clone()))
+        .expect("delete");
+    assert!(!sub.exists());
+    app.dispatch(Command::UndoDelete).expect("undo");
+    assert_eq!(
+        std::fs::read_to_string(&child).expect("restored child"),
+        "child\n"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn undo_delete_keeps_the_backup_when_the_path_was_recreated() {
+    let (mut app, dir) = fixture("note\n");
+    let target = dir.join("note.txt");
+    app.dispatch(Command::DeleteTarget(target.clone()))
+        .expect("delete");
+    std::fs::write(&target, "new\n").expect("recreated");
+
+    app.dispatch(Command::UndoDelete).expect("refuse undo");
+    assert_eq!(
+        std::fs::read_to_string(&target).expect("recreated file"),
+        "new\n"
+    );
+    assert!(
+        app.state.ui.message.contains("already exists"),
+        "{}",
+        app.state.ui.message
+    );
+
+    std::fs::remove_file(&target).expect("remove conflict");
+    app.dispatch(Command::UndoDelete).expect("retry undo");
+    assert_eq!(
+        std::fs::read_to_string(&target).expect("restored file"),
+        "note\n"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn undo_delete_is_lifo_across_several_deletions() {
+    let (mut app, dir) = fixture("one\n");
+    let other = dir.join("other.txt");
+    std::fs::write(&other, "two\n").expect("other");
+    let note = dir.join("note.txt");
+
+    app.dispatch(Command::DeleteTarget(note.clone()))
+        .expect("delete note");
+    app.dispatch(Command::DeleteTarget(other.clone()))
+        .expect("delete other");
+    app.dispatch(Command::UndoDelete).expect("undo other");
+    assert!(other.exists());
+    assert!(!note.exists());
+    app.dispatch(Command::UndoDelete).expect("undo note");
+    assert!(note.exists());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn delete_prompt_requires_y_and_n_cancels() {
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -1175,6 +1269,14 @@ fn delete_prompt_requires_y_and_n_cancels() {
         .expect("open delete prompt");
     app.handle_key(key(KeyCode::Char('y')));
     assert!(!target.exists(), "y deletes");
+
+    app.state.focus = Focus::Explorer;
+    app.state.focus_mode = FocusMode::Entered;
+    app.handle_key(key(KeyCode::Char('u')));
+    assert_eq!(
+        std::fs::read_to_string(&target).expect("u restores"),
+        "note\n"
+    );
     std::fs::remove_dir_all(&dir).ok();
 }
 

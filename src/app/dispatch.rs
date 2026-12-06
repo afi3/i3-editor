@@ -352,6 +352,7 @@ impl App {
             Command::CopyFileTo => self.open_copy_file_to(),
             Command::CopyPath => self.copy_path()?,
             Command::RevealInTerminal => self.reveal_in_terminal()?,
+            Command::UndoDelete => self.undo_delete()?,
             other => return Ok(Some(other)),
         }
         Ok(None)

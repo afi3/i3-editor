@@ -55,6 +55,7 @@ impl App {
             external_watch_dirs: std::collections::HashSet::new(),
             quick_open_files: None,
             pending_large_open: None,
+            deleted: Vec::new(),
             ai_request_trace: None,
             ai_compact_dropped: None,
             ai_compacted: false,
@@ -247,6 +248,9 @@ pub struct App {
     pub(crate) quick_open_files: Option<QuickOpenIndex>,
     /// Path waiting for the read-only large-file confirmation.
     pub(crate) pending_large_open: Option<PathBuf>,
+    /// Deleted files and directories kept for `undo_delete`. Each entry owns
+    /// its temporary backup directory.
+    pub(crate) deleted: Vec<file_ops::DeletedEntry>,
     /// Metadata for the model request currently in flight.
     pub(crate) ai_request_trace: Option<AiRequestTrace>,
     /// Number of non-system messages being summarized right now.
@@ -472,6 +476,7 @@ impl App {
             external_watch_dirs: std::collections::HashSet::new(),
             quick_open_files: None,
             pending_large_open: None,
+            deleted: Vec::new(),
             ai_request_trace: None,
             ai_compact_dropped: None,
             ai_compacted: false,
