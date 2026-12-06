@@ -160,7 +160,7 @@ impl KeyMap {
             bind(scope, "enter", Command::ExplorerSelect);
             bind(scope, "right", Command::ExplorerExpand);
             bind(scope, "left", Command::ExplorerCollapse);
-            bind(scope, "n", Command::ExplorerNewFile);
+            bind(scope, "n", Command::NewPrompt);
             bind(scope, "shift+n", Command::ExplorerNewDir);
             bind(scope, "r", Command::ExplorerRename);
             bind(scope, "d", Command::ExplorerDelete);
@@ -306,7 +306,7 @@ mod tests {
                 crate::state::FocusMode::Entered,
                 combo("n")
             ),
-            Some(Command::ExplorerNewFile)
+            Some(Command::NewPrompt)
         );
     }
 

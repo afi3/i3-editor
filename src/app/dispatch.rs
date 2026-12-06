@@ -365,7 +365,6 @@ impl App {
             Command::ExplorerSelect => self.explorer_open()?,
             Command::ExplorerExpand => self.state.explorer.expand_selected(),
             Command::ExplorerCollapse => self.state.explorer.collapse_selected(),
-            Command::ExplorerNewFile => self.open_prompt(PromptKind::NewFile),
             Command::ExplorerNewDir => self.open_prompt(PromptKind::NewDir),
             Command::ExplorerRename => self.open_prompt(PromptKind::Rename),
             Command::ExplorerDelete => self.open_prompt(PromptKind::Delete),
