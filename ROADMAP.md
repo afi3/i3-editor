@@ -1605,7 +1605,7 @@ with the joined-wing butterfly icon.
 
 ## Post-v0.2.8 — copy file to folder: landed
 
-Landed on 2026-12-06; unreleased.
+Landed on 2026-12-06; released in `v0.2.9`.
 
 - **Copy file to folder** (2026-12-06). `copy_file_to` opens a prompt for an
   existing workspace folder and copies the active document or explorer-selected
@@ -1621,7 +1621,7 @@ Verification: `cargo test` → 791 passed, 1 ignored (784 lib, 6 CLI, 1 PTY);
 
 ## Post-v0.2.8 — delete safety: landed
 
-Landed on 2026-12-06; unreleased.
+Landed on 2026-12-06; released in `v0.2.9`.
 
 - **Delete confirmation** (2026-12-06). The `Delete` prompt renders the target
   path and requires `y`; `n` or `Esc` cancels and `Enter` does nothing. Deletion
@@ -1639,7 +1639,7 @@ Verification: `cargo test` → 795 passed, 1 ignored (788 lib, 6 CLI, 1 PTY);
 
 ## Post-v0.2.8 — delete undo: landed
 
-Landed on 2026-12-06; unreleased.
+Landed on 2026-12-06; released in `v0.2.9`.
 
 - **Undo delete** (2026-12-06). `undo_delete` and the explorer `u` binding
   restore the most recent deletion, newest first, up to 16 entries. Files and
@@ -1660,7 +1660,7 @@ the validated backup/restore renames).
 
 ## Post-v0.2.8 — skill install and invoke: landed
 
-Landed on 2026-12-06; unreleased.
+Landed on 2026-12-06; released in `v0.2.9`.
 
 - **Install skills** (2026-12-06). `skill_install` accepts a local skill
   directory, `SKILL.md`, or a `https://github.com/...` URL (repository, tree,
@@ -1701,3 +1701,37 @@ Landed on 2026-12-06; unreleased.
 Verification: `cargo test` → 814 passed, 1 ignored (807 lib, 6 CLI, 1 PTY);
 `cargo fmt --check` clean; `cargo clippy --all-targets --all-features --locked`
 0 warnings; `forgeguard gate` 0 warnings.
+
+## Release v0.2.9 — shipped
+
+Shipped as `v0.2.9` on 2026-12-09. A feature release for the post-`v0.2.8`
+slices: copy file to folder, Delete confirmation and undo, skill
+install/invoke/update/uninstall/list, and the `ie` symlink installed beside the
+binary. The Snap goes out as a build only; Store publication stays manual while
+classic confinement is blocked on publisher vetting.
+
+### Delivery checklist
+
+- [x] Full suite, fmt, and clippy pass.
+- [x] README, ROADMAP, packaging notes, and the docs badge updated.
+- [x] Tag `v0.2.9` points at a commit whose `Cargo.toml` version is `0.2.9`.
+- [x] `cargo audit` clean on `serde_json` 1.0.157, `serde` 1.0.230, and
+      `pin-project-lite` 0.2.19. The first tag run, `48302158282`, failed the
+      audit on RUSTSEC-2026-0649, -0650, and -0659 in `serde_json` 1.0.154 and
+      published nothing; the tag moved to the fix.
+- [x] Release workflow run `48302942254` published four assets plus checksums.
+- [x] Snap workflow run `48302942476` built amd64/arm64 and passed the classic
+      install smoke test; it uploaded nothing.
+- [x] Homebrew workflow run `48308095878` passed audit, install, and test for
+      the regenerated `0.2.9` formula. Run `48305339908` was cancelled by the
+      runner before its first step and proved nothing.
+- [x] Pages deployment `48302151937` ran and https://afi3.github.io/i3-editor/
+      reports v0.2.9.
+
+### Acceptance
+
+- [x] `cargo test --locked` -> 814 passed, 1 ignored (807 lib, 6 CLI, 1 PTY).
+- [x] `cargo clippy --all-targets --all-features --locked` -> 0 warnings.
+- [x] `cargo fmt --all -- --check` -> clean.
+- [x] `cargo audit` -> 0 vulnerabilities, 0 warnings.
+- [x] The aarch64 macOS asset passes its SHA-256 and reports `i3-editor 0.2.9`.
