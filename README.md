@@ -68,15 +68,10 @@ already owns `ie`, Homebrew reports the link conflict.
 ### Snap (Linux)
 
 The snap uses classic confinement and is built for amd64 and arm64 on every
-release. It is published to the Snap Store after the classic-confinement review;
-once available:
-
-```bash
-sudo snap install i3-editor --classic
-```
-
-Until that review lands, use the installer or the Homebrew tap above. The
-manifest, Store credentials, and review notes live in
+release. Store publication is on hold: classic confinement requires publisher
+vetting that this project does not yet meet, so the uploaded revisions stay in
+review. Until that changes, install from the section above or with the
+installer script. The manifest, credentials, and review notes live in
 [`packaging/README.md`](packaging/README.md).
 
 ### Self-update
@@ -1636,8 +1631,9 @@ gh run list --workflow pages.yml -L 1
 i3-editor --update
 
 # 6. packaging: a v* tag also builds and publishes Snap revisions when
-#    SNAPCRAFT_STORE_CREDENTIALS is configured; classic confinement needs the
-#    Store review. Refresh the Homebrew tap formula after the assets exist:
+#    SNAPCRAFT_STORE_CREDENTIALS is configured; classic confinement review is
+#    blocked on publisher vetting until the project meets it, so releases stay
+#    in review. Refresh the Homebrew tap formula after the assets exist:
 scripts/update-homebrew-formula.sh 0.2.8
 #    copy packaging/homebrew/Formula/i3-editor.rb to afi3/homebrew-i3-editor
 #    (Formula/i3-editor.rb) and push the tap.

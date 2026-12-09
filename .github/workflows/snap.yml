@@ -39,7 +39,7 @@ jobs:
           sudo snap remove i3-editor
 
       - name: Publish to the Snap Store
-        if: (github.event_name == 'push' || inputs.publish) && env.SNAPCRAFT_STORE_CREDENTIALS != ''
+        if: inputs.publish && env.SNAPCRAFT_STORE_CREDENTIALS != ''
         uses: snapcore/action-publish@v1
         with:
           snap: ${{ steps.build.outputs.snap }}
