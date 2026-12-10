@@ -1,7 +1,8 @@
 # i3-editor
 
 A keyboard-first terminal text editor written in Rust: file explorer, document
-tabs, panes, and workspaces, all inside the terminal.
+tabs, panes, and workspaces, plus language servers, Git, workspace skills, and
+an approval-gated AI harness, all inside the terminal.
 
 Built with Ratatui + Crossterm, with a Ropey text buffer and a grapheme-aware
 cursor. Configuration lives in TOML.
@@ -887,7 +888,7 @@ large skill never consumes context until it is relevant. A missing frontmatter
 name uses the directory name; a missing description uses the first non-heading
 body line.
 
-Two palette commands manage skills:
+Five palette commands manage skills:
 
 - `skill_install` asks for a local skill directory, its `SKILL.md`, or a
   GitHub URL, then copies the directory and its assets to `skills/<name>`. The

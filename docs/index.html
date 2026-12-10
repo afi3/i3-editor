@@ -216,6 +216,12 @@
         workspace; every destructive call asks first.</p>
       </div>
       <div class="card">
+        <h3>Skills</h3>
+        <p>Reusable instructions live in <code>skills/</code>, <code>.agents/skills/</code>, or
+        <code>.claude/skills/</code>. Install one from a local directory or a GitHub URL, update it
+        in place, and remove it with confirmation — through the same undoable delete backup.</p>
+      </div>
+      <div class="card">
         <h3>Crash recovery</h3>
         <p>Dirty buffers are swapped once per second into a per-instance directory. After a
         crash the editor offers save, reload, or keep — and asks again when the file moved on.</p>
@@ -229,7 +235,8 @@
         <h3>Editing</h3>
         <p>Multi-cursor, column selection, folds, auto-indent from <code>.editorconfig</code>,
         line-ending conversion, search and replace across files, and Markdown rendering in the
-        gutter.</p>
+        gutter. Delete names its target and asks first; <code>u</code> restores it. Copy the
+        active file into another workspace folder from the palette.</p>
       </div>
     </div>
   </div>
@@ -263,6 +270,7 @@
         <ul>
           <li><strong>macOS</strong> — Intel and Apple Silicon</li>
           <li><strong>Linux</strong> — x86_64 and aarch64</li>
+          <li><strong>Alias</strong> — <code>ie</code> beside the binary; an existing one is left alone</li>
           <li><strong>Needs</strong> — <code>curl</code> and <code>tar</code> (present by default)</li>
           <li><strong>Optional</strong> — <code>git</code>, a language server, <code>lua</code> not required (bundled)</li>
         </ul>
