@@ -6053,3 +6053,57 @@ fn code_mode_expired_pause_is_discarded() {
     );
     cleanup_ai_workspace(&app, &dir);
 }
+
+#[test]
+fn code_snippet_command_saves_the_last_script() {
+    let (mut app, dir) = fixture("needle\n");
+    run_code(&mut app, "return 'hi'").expect("run");
+    app.dispatch(Command::AiCodeSnippet).expect("prompt");
+    let InputMode::Prompt(prompt) = &mut app.state.mode else {
+        panic!("snippet prompt missing")
+    };
+    prompt.set_input("hello");
+    app.submit_prompt().expect("save");
+    let path = dir.join(".i3-editor").join("codemode").join("hello.lua");
+    let source = std::fs::read_to_string(&path).expect("snippet");
+    assert!(source.contains("return function(input)"), "{source}");
+    assert!(source.contains("return 'hi'"), "{source}");
+    let output = run_code(&mut app, "return codemode.run('hello')").expect("snippet runs");
+    assert_eq!(output, "hi");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn code_snippet_command_rejects_unsafe_names() {
+    let (mut app, dir) = fixture("needle\n");
+    run_code(&mut app, "return 1").expect("run");
+    app.dispatch(Command::AiCodeSnippet).expect("prompt");
+    let InputMode::Prompt(prompt) = &mut app.state.mode else {
+        panic!("snippet prompt missing")
+    };
+    prompt.set_input("../escape");
+    app.submit_prompt().expect("submit");
+    assert!(
+        !dir.join(".i3-editor").exists(),
+        "invalid name must not write"
+    );
+    assert!(
+        app.state.ui.message.contains("snippet name"),
+        "{}",
+        app.state.ui.message
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn code_snippet_command_needs_a_recent_script() {
+    let (mut app, dir) = fixture("needle\n");
+    app.dispatch(Command::AiCodeSnippet).expect("command");
+    assert!(!matches!(app.state.mode, InputMode::Prompt(_)));
+    assert!(
+        app.state.ui.message.contains("no code execution"),
+        "{}",
+        app.state.ui.message
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}

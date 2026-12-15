@@ -70,6 +70,7 @@ pub enum PromptKind {
     AiFind,
     AiFindSessions,
     AiNote,
+    AiCodeSnippet,
     AiLabel,
     AiRewind,
     AiApproval,
@@ -157,6 +158,7 @@ impl PromptKind {
                 | PromptKind::AiFind
                 | PromptKind::AiFindSessions
                 | PromptKind::AiNote
+                | PromptKind::AiCodeSnippet
                 | PromptKind::AiLabel
                 | PromptKind::AiRewind
                 | PromptKind::AiApproval
@@ -285,6 +287,7 @@ impl PromptKind {
             PromptKind::AiFind => "Search AI Conversation",
             PromptKind::AiFindSessions => "Search Saved Sessions",
             PromptKind::AiNote => "Workspace Memory Note",
+            PromptKind::AiCodeSnippet => "Save Code Snippet",
             PromptKind::AiLabel => "Conversation Label",
             PromptKind::AiRewind => "Checkpoint Report",
             PromptKind::AiApproval => "Remembered Approvals",

@@ -111,6 +111,7 @@ pub enum Command {
     AiImportSession,
     AiExportSession,
     AiNote,
+    AiCodeSnippet,
     AiRoles,
     AiSessionInfo,
     AiFind,
@@ -413,6 +414,10 @@ impl Command {
     fn ai_spec_workflow_session(&self) -> Option<(&'static str, &'static str)> {
         Some(match self {
             Command::AiNote => ("ai_note", "Add a workspace memory note"),
+            Command::AiCodeSnippet => (
+                "ai_code_snippet",
+                "Save the last code-mode script as a snippet",
+            ),
             Command::AiRoles => ("ai_roles", "Show AI provider roles"),
             Command::AiSessionInfo => ("ai_session_info", "Show AI session storage statistics"),
             Command::AiFind => ("ai_find", "Search the AI conversation"),
@@ -531,6 +536,7 @@ impl Command {
             | Command::AiImportSession
             | Command::AiExportSession
             | Command::AiNote
+            | Command::AiCodeSnippet
             | Command::AiRoles
             | Command::AiSessionInfo
             | Command::AiFind
@@ -825,6 +831,8 @@ impl Command {
             Command::AiImportSession,
             Command::AiExportSession,
             Command::AiNote,
+            Command::AiCodeSnippet,
+            Command::AiCodeSnippet,
             Command::AiRoles,
             Command::AiSessionInfo,
             Command::AiFind,

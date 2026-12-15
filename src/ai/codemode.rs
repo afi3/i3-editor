@@ -913,7 +913,7 @@ fn load_snippets_from(dirs: &[PathBuf]) -> Snippets {
     }
 }
 
-fn valid_snippet_name(name: &str) -> bool {
+pub fn valid_snippet_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 40
         && name

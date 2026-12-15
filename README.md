@@ -1046,6 +1046,10 @@ The harness also exposes built-in tools, independent of MCP:
   background agent needs `background_auto_tools` to run it without asking.
 - After a Rust edit, a bounded background `cargo check` result is attached to
   the tool response; it does not block the UI.
+- `ai_code_snippet` saves the most recent code-mode source as
+  `.i3-editor/codemode/<name>.lua` in the workspace, wrapping the body in
+  `return function(input) ... end`. Names use `A-Za-z0-9_-` up to 40
+  characters; the next request lists it and `codemode.run(name)` can call it.
 - `ai_code_history` lists the last 20 code-mode executions with status, write
   count, age, and origin (model or user). `ai_code_rerun` runs the newest one
   again as a user command: it finishes in the transcript instead of answering a
@@ -1077,6 +1081,10 @@ collision:
 
 - `<config>/i3-editor/codemode/<name>.lua`
 - `<workspace>/.i3-editor/codemode/<name>.lua`
+
+`ai_code_snippet` saves the last script into the project directory; both
+directories are plain files you can edit, and the model can create a project
+snippet with `native__write_file`.
 
 A snippet must return a function; its single argument is `input`:
 

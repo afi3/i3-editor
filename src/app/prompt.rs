@@ -393,6 +393,7 @@ impl App {
         match prompt.kind {
             PromptKind::AiArchive => self.submit_ai_archive(prompt),
             PromptKind::AiNote => self.submit_ai_note(prompt),
+            PromptKind::AiCodeSnippet => self.submit_ai_code_snippet(prompt),
             PromptKind::AiImport => self.submit_ai_import(prompt),
             PromptKind::AiExport => self.submit_ai_export(prompt),
             PromptKind::AiFind => self.submit_ai_find(prompt),

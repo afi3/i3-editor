@@ -97,6 +97,7 @@ impl App {
             | Command::AiImportSession
             | Command::AiExportSession
             | Command::AiNote
+            | Command::AiCodeSnippet
             | Command::AiRoles
             | Command::AiSessionInfo
             | Command::AiFind
@@ -208,6 +209,7 @@ impl App {
             Command::AiImportSession => self.open_ai_import(),
             Command::AiExportSession => self.open_ai_export(),
             Command::AiNote => self.open_ai_note(),
+            Command::AiCodeSnippet => self.open_ai_code_snippet(),
             Command::AiSessionInfo => self.open_ai_session_info(),
             Command::AiFind => self.open_ai_find(),
             Command::AiFindSessions => self.open_ai_find_sessions(),

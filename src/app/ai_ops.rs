@@ -1221,6 +1221,58 @@ impl App {
         self.dirty = true;
     }
 
+    pub(crate) fn open_ai_code_snippet(&mut self) {
+        if self.state.ai.last_code.is_none() {
+            self.notify("no code execution to save");
+            return;
+        }
+        self.state.mode = InputMode::Prompt(PromptState::new(PromptKind::AiCodeSnippet));
+        self.dirty = true;
+    }
+
+    pub(crate) fn submit_ai_code_snippet(&mut self, prompt: PromptState) {
+        let name = prompt
+            .fields
+            .first()
+            .cloned()
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if !crate::ai::codemode::valid_snippet_name(&name) {
+            self.notify("snippet name must use letters, digits, - or _ (max 40)");
+            return;
+        }
+        let Some(code) = self.state.ai.last_code.clone() else {
+            self.notify("no code execution to save");
+            return;
+        };
+        let root = self.state.explorer.root.clone();
+        let dir = root.join(".i3-editor").join("codemode");
+        if let Err(error) = std::fs::create_dir_all(&dir) {
+            self.notify(format!("snippet directory: {error}"));
+            return;
+        }
+        let path = dir.join(format!("{name}.lua"));
+        if !path.starts_with(&root) {
+            self.notify("snippet path escapes the workspace");
+            return;
+        }
+        let source =
+            format!("-- saved from a native/code run\nreturn function(input)\n{code}\nend\n");
+        match std::fs::write(&path, source) {
+            Ok(()) => {
+                let shown = path.strip_prefix(&root).unwrap_or(&path);
+                self.state
+                    .ai
+                    .entries
+                    .push(format!("[snippet] saved {}", shown.display()));
+                self.notify(format!("snippet {name} saved"));
+                self.dirty = true;
+            }
+            Err(error) => self.notify(format!("snippet not saved: {error}")),
+        }
+    }
+
     pub(crate) fn open_ai_label(&mut self) {
         if !self.state.config.ai.persist_history {
             self.notify("enable persist_history to label a conversation");
