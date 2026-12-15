@@ -18,6 +18,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use mlua::{Function, HookTriggers, Lua, LuaOptions, StdLib, Table, Value, VmState};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json};
 
 use crate::native;
@@ -79,7 +80,7 @@ pub enum Permission {
 }
 
 /// A write waiting for the user's approval.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Pending {
     pub tool: String,
     pub target: String,
@@ -94,7 +95,7 @@ impl Pending {
 }
 
 /// Durable state for one `native/code` tool call across passes.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Execution {
     pub id: String,
     pub code: String,
@@ -103,6 +104,7 @@ pub struct Execution {
     values: Vec<StepValue>,
     writes: usize,
     /// Applied writes so the host can offer a rollback.
+    #[serde(skip)]
     pub applied: Vec<(String, String)>,
 }
 
@@ -120,7 +122,7 @@ impl Execution {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 struct Step {
     tool: String,
     target: String,
@@ -128,13 +130,13 @@ struct Step {
     result: Recorded,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 enum Recorded {
     Ok(String),
     Err(String),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 struct StepValue {
     name: String,
     value: Json,
@@ -760,12 +762,91 @@ fn json_to_value(lua: &Lua, value: &Json) -> mlua::Result<Value> {
     })
 }
 
+const STORE_FILE: &str = "ai_codemode.json";
+const MAX_STORED_BYTES: usize = 1 << 20;
+
+/// Path of the paused-execution file for this workspace. The workspace name is
+/// sanitized by the config helper and the result must stay under the config
+/// directory.
+pub fn stored_path(root: &Path) -> Option<PathBuf> {
+    let base = crate::config::config_dir()?;
+    let path = crate::config::ai_workspace_dir_for(&base, root).join(STORE_FILE);
+    path.starts_with(&base).then_some(path)
+}
+
+/// Persist a paused execution with owner-only permissions. Oversized runs are
+/// dropped instead of written.
+pub fn store(root: &Path, execution: &Execution) -> Result<(), String> {
+    let path =
+        stored_path(root).ok_or_else(|| "AI storage directory is unavailable".to_string())?;
+    let bytes = serde_json::to_vec(execution).map_err(|error| error.to_string())?;
+    if bytes.len() > MAX_STORED_BYTES {
+        let _ = std::fs::remove_file(&path);
+        return Err(format!(
+            "paused script is larger than {MAX_STORED_BYTES} bytes"
+        ));
+    }
+    let Some(parent) = path.parent() else {
+        return Err("store path has no parent".to_string());
+    };
+    std::fs::create_dir_all(parent).map_err(|error| format!("store dir: {error}"))?;
+    let temporary = path.with_extension("json.tmp");
+    write_private(&temporary, &bytes)?;
+    std::fs::rename(&temporary, &path).map_err(|error| format!("store rename: {error}"))
+}
+
+fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).truncate(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(path)
+        .map_err(|error| format!("store file: {error}"))?;
+    file.write_all(bytes)
+        .map_err(|error| format!("store write: {error}"))?;
+    file.sync_data()
+        .map_err(|error| format!("store sync: {error}"))
+}
+
+/// Read a paused execution. Corrupt files and runs without a pending action are
+/// removed and reported as absent.
+pub fn load(root: &Path) -> Result<Option<Execution>, String> {
+    let Some(path) = stored_path(root) else {
+        return Ok(None);
+    };
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("read store: {error}")),
+    };
+    match serde_json::from_slice::<Execution>(&bytes) {
+        Ok(execution) if execution.paused.is_some() => Ok(Some(execution)),
+        Ok(_) | Err(_) => {
+            let _ = std::fs::remove_file(&path);
+            Ok(None)
+        }
+    }
+}
+
+pub fn clear(root: &Path) {
+    if let Some(path) = stored_path(root) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
     use std::path::PathBuf;
 
-    use super::{Effects, Execution, Outcome, Permission, run};
+    use serde_json::json;
+
+    use super::{Effects, Execution, Outcome, Pending, Permission, run};
 
     type Policy = dyn Fn(&str, &str) -> Permission;
 
@@ -774,6 +855,12 @@ mod tests {
         fs::write(dir.path().join("a.txt"), "hello\n").expect("seed a");
         fs::write(dir.path().join("b.txt"), "world\n").expect("seed b");
         dir
+    }
+
+    fn cleanup_workspace(dir: &tempfile::TempDir) {
+        if let Some(storage) = crate::config::ai_workspace_dir(dir.path()) {
+            std::fs::remove_dir_all(storage).ok();
+        }
     }
 
     fn allow(_: &str, _: &str) -> Permission {
@@ -1027,6 +1114,61 @@ end)",
             .expect_err("dirty target is rejected");
         assert!(error.contains("unsaved changes"), "{error}");
         assert!(exec.paused.is_none());
+    }
+
+    #[test]
+    fn a_paused_execution_round_trips_through_the_store() {
+        let dir = workspace();
+        let mut exec = Execution::new(
+            "code",
+            "return tools.write_file({path = 'new.txt', content = 'x'})",
+        );
+        let (outcome, _) = pass(&dir, &mut exec, &ask);
+        assert!(matches!(outcome, Outcome::Paused(_)));
+        super::store(dir.path(), &exec).expect("store");
+        let store = super::stored_path(dir.path()).expect("store path");
+        assert!(store.is_file());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&store).expect("stat").permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        let loaded = super::load(dir.path()).expect("load").expect("stored");
+        assert_eq!(loaded.id, "code");
+        assert_eq!(loaded.code, exec.code);
+        assert_eq!(loaded.steps.len(), exec.steps.len());
+        assert!(loaded.paused.is_some());
+        assert!(loaded.applied.is_empty());
+        super::clear(dir.path());
+        assert!(!store.exists());
+        cleanup_workspace(&dir);
+    }
+
+    #[test]
+    fn oversized_and_invalid_stores_are_discarded() {
+        let dir = workspace();
+        let store = super::stored_path(dir.path()).expect("store path");
+        let mut exec = Execution::new("code", "x".repeat(super::MAX_STORED_BYTES + 1));
+        exec.paused = Some(Pending {
+            tool: "write_file".to_string(),
+            target: "a.txt".to_string(),
+            arguments: json!({"path": "a.txt"}),
+            call: "{}".to_string(),
+        });
+        assert!(super::store(dir.path(), &exec).is_err());
+        assert!(!store.exists());
+
+        fs::create_dir_all(store.parent().expect("parent")).expect("store dir");
+        fs::write(&store, "not json").expect("corrupt");
+        assert!(super::load(dir.path()).expect("load").is_none());
+        assert!(!store.exists());
+
+        let finished = Execution::new("code", "return 1");
+        super::store(dir.path(), &finished).expect("store finished");
+        assert!(super::load(dir.path()).expect("load").is_none());
+        assert!(!store.exists());
+        cleanup_workspace(&dir);
     }
 
     #[test]

@@ -5752,3 +5752,137 @@ return tools.write_file({path = 'two.txt', content = '2'})",
     assert!(!dir.join("one.txt").exists());
     std::fs::remove_dir_all(&dir).ok();
 }
+
+fn cleanup_ai_workspace(app: &crate::app::App, dir: &std::path::Path) {
+    if let Some(storage) = crate::config::ai_workspace_dir(&app.state.explorer.root) {
+        std::fs::remove_dir_all(storage).ok();
+    }
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn code_mode_pause_survives_a_reload() {
+    let (mut app, dir) = fixture("needle\n");
+    app.state.config.ai.persist_history = true;
+    start_code(
+        &mut app,
+        "code",
+        "return tools.write_file({path = 'new.txt', content = 'data\\n'})",
+    );
+    let store = crate::ai::codemode::stored_path(&app.state.explorer.root).expect("store path");
+    assert!(store.is_file(), "paused run is stored");
+
+    app.state.ai.code_run = None;
+    app.state.ai.conversation = vec![serde_json::json!({
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [{
+            "id": "code",
+            "type": "function",
+            "function": {"name": "native__code", "arguments": "{}"}
+        }]
+    })];
+    let keep = app.restore_code_run();
+    assert_eq!(keep.as_deref(), Some("code"));
+    assert!(app.state.ai.code_run.is_some());
+    assert!(
+        app.state
+            .ai
+            .entries
+            .iter()
+            .any(|entry| entry.contains("Allow native/write_file")),
+        "{:?}",
+        app.state.ai.entries
+    );
+    assert!(
+        app.state
+            .ai
+            .entries
+            .iter()
+            .any(|entry| entry.contains("restored a paused script")),
+        "{:?}",
+        app.state.ai.entries
+    );
+
+    let mut conversation = app.state.ai.conversation.clone();
+    crate::app::App::repair_dangling_tool_calls_except(&mut conversation, keep.as_deref());
+    assert_eq!(conversation.len(), 1, "the restored call stays open");
+
+    app.approve_code_pause(None);
+    assert!(app.state.ai.code_run.is_none());
+    assert!(!store.exists(), "a finished run clears the store");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("new.txt")).expect("file"),
+        "data\n"
+    );
+    let (text, error) = last_tool_result(&app);
+    assert!(!error, "{text}");
+    cleanup_ai_workspace(&app, &dir);
+}
+
+#[test]
+fn code_mode_pause_is_not_stored_without_history() {
+    let (mut app, dir) = fixture("needle\n");
+    assert!(!app.state.config.ai.persist_history);
+    start_code(
+        &mut app,
+        "code",
+        "return tools.write_file({path = 'new.txt', content = 'data\\n'})",
+    );
+    assert!(app.state.ai.code_run.is_some());
+    let store = crate::ai::codemode::stored_path(&app.state.explorer.root).expect("store path");
+    assert!(!store.exists(), "history-off sessions must not store runs");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn code_mode_restore_discards_an_answered_call() {
+    let (mut app, dir) = fixture("needle\n");
+    app.state.config.ai.persist_history = true;
+    start_code(
+        &mut app,
+        "code",
+        "return tools.write_file({path = 'new.txt', content = 'data\\n'})",
+    );
+    let store = crate::ai::codemode::stored_path(&app.state.explorer.root).expect("store path");
+    assert!(store.is_file());
+
+    app.state.ai.code_run = None;
+    app.state.ai.conversation = vec![
+        serde_json::json!({
+            "role": "assistant",
+            "content": null,
+            "tool_calls": [{
+                "id": "code",
+                "type": "function",
+                "function": {"name": "native__code", "arguments": "{}"}
+            }]
+        }),
+        serde_json::json!({
+            "role": "tool",
+            "tool_call_id": "code",
+            "content": "cancelled",
+            "is_error": true
+        }),
+    ];
+    assert_eq!(app.restore_code_run(), None);
+    assert!(app.state.ai.code_run.is_none());
+    assert!(!store.exists(), "an answered call clears the store");
+    cleanup_ai_workspace(&app, &dir);
+}
+
+#[test]
+fn code_mode_deny_clears_the_store() {
+    let (mut app, dir) = fixture("needle\n");
+    app.state.config.ai.persist_history = true;
+    start_code(
+        &mut app,
+        "code",
+        "return tools.write_file({path = 'new.txt', content = 'data\\n'})",
+    );
+    let store = crate::ai::codemode::stored_path(&app.state.explorer.root).expect("store path");
+    assert!(store.is_file());
+    app.deny_code_pause();
+    assert!(!store.exists());
+    cleanup_ai_workspace(&app, &dir);
+}

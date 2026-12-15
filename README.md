@@ -954,7 +954,13 @@ The harness also exposes built-in tools, independent of MCP:
   write records undo state, reloads open buffers, and shows its diff in the
   transcript, with at most 16 writes per execution. `read_file` and write
   targets reject dirty buffers like the direct tools, and `ai_code_rollback`
-  reverts the writes of the last script that wrote.
+  reverts the writes of the last script that wrote. With `persist_history`
+  enabled, a paused script is saved to the workspace AI directory and restored
+  on the next start with its approval prompt; the recorded replay log is reused,
+  so the script keeps reading the same results instead of repeating side
+  effects. The pending call stays open during repair, and its earlier writes
+  have no undo entries after a restart, so only the remaining writes can be
+  rolled back.
 - `native/git_status {}` returns porcelain `XY path` entries for the repository
   containing the workspace root, or `working tree clean`.
 - `native/git_diff {"path"?: "...", "staged"?: false}` returns a unified diff for
@@ -1090,8 +1096,10 @@ unavailable server or timeout does not block the turn.
   config directory itself is created (and tightened) to `0700`.
 - With `persist_history = true`, the transcript and conversation are scoped to
   the canonical workspace root under
-  `<config>/i3-editor/ai/<name>-<hash>/` (`history.json` and the append-only
-  `session.jsonl`). The old global `ai_history.json`/`ai_session.jsonl` files
+  `<config>/i3-editor/ai/<name>-<hash>/` (`history.json`, the append-only
+  `session.jsonl`, and `ai_codemode.json` for a paused `native/code` script).
+  The paused-run file is mode `0600` and capped at 1 MiB; it is removed when the
+  script finishes, is denied, or the conversation is cleared. The old global `ai_history.json`/`ai_session.jsonl` files
   are migrated into the first workspace that opens them. Switching workspaces
   cancels an active turn, clears the draft and session grants, and reloads that
   workspace's history. Session entries carry an id and parent

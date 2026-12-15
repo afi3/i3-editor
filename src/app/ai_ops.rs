@@ -114,6 +114,7 @@ impl App {
         self.clear_ai_tool_previews();
         self.state.ai.conversation.clear();
         self.state.ai.session_grants.clear();
+        self.clear_stored_code();
         self.state.ai.checkpoint = None;
         self.state.ai.input.clear();
         self.state.ai.cursor = 0;
@@ -629,6 +630,7 @@ impl App {
         self.native_lsp = None;
         self.native_mcp = None;
         if let Some(execution) = self.state.ai.code_run.take() {
+            self.clear_stored_code();
             self.record_code_rollback(&execution);
             let waiting = AiWaiting {
                 id: execution.id.clone(),
@@ -1003,6 +1005,7 @@ impl App {
         self.state.ai.waiting = None;
         self.state.ai.code_run = None;
         self.state.ai.code_rollback = None;
+        self.clear_stored_code();
         self.state.ai.checkpoint = None;
         self.ai_session_appended = 0;
         self.state.ai.rounds = 0;
@@ -1327,6 +1330,7 @@ impl App {
         self.state.ai.waiting = None;
         self.state.ai.code_run = None;
         self.state.ai.code_rollback = None;
+        self.clear_stored_code();
         self.state.ai.checkpoint = None;
         self.state.ai.last_prompt_tokens = 0;
         self.state.ai.rounds = 0;
@@ -1555,6 +1559,7 @@ impl App {
         self.state.ai.waiting = None;
         self.state.ai.code_run = None;
         self.state.ai.code_rollback = None;
+        self.clear_stored_code();
         self.state.ai.rounds = 0;
         self.ai_compacted = false;
         self.ai_compact_dropped = None;
@@ -3819,6 +3824,8 @@ impl App {
                     self.state.ai.entries.push(format!("[error] {error}"));
                 }
                 self.state.ai.code_run = Some(execution);
+                self.persist_code_run();
+                self.save_ai_history();
                 self.prompt_code_pause(&pending);
             }
         }
@@ -3854,6 +3861,7 @@ impl App {
     }
 
     pub(crate) fn deny_code_pause(&mut self) {
+        self.clear_stored_code();
         let Some(execution) = self.state.ai.code_run.take() else {
             return;
         };
@@ -3888,6 +3896,7 @@ impl App {
     }
 
     fn finish_code(&mut self, id: String, result: Result<String, String>) {
+        self.clear_stored_code();
         self.state.ai.waiting = Some(AiWaiting {
             id: id.clone(),
             server: crate::native::SERVER.to_string(),
@@ -3910,6 +3919,85 @@ impl App {
                 true,
             ),
         }
+    }
+
+    fn conversation_has_unanswered_call(conversation: &[Value], id: &str) -> bool {
+        let called = conversation.iter().any(|message| {
+            message
+                .get("tool_calls")
+                .and_then(Value::as_array)
+                .is_some_and(|calls| {
+                    calls
+                        .iter()
+                        .any(|call| call.get("id").and_then(Value::as_str) == Some(id))
+                })
+        });
+        let answered = conversation.iter().any(|message| {
+            message.get("role").and_then(Value::as_str) == Some("tool")
+                && message.get("tool_call_id").and_then(Value::as_str) == Some(id)
+        });
+        called && !answered
+    }
+
+    fn persist_code_run(&mut self) {
+        if !self.state.config.ai.persist_history {
+            return;
+        }
+        let root = self.state.explorer.root.clone();
+        let result = {
+            let Some(execution) = self.state.ai.code_run.as_ref() else {
+                return;
+            };
+            crate::ai::codemode::store(&root, execution)
+        };
+        if let Err(error) = result {
+            self.state
+                .ai
+                .entries
+                .push(format!("[code] paused script not saved: {error}"));
+            self.notify("paused script will not survive a restart");
+        }
+    }
+
+    fn clear_stored_code(&self) {
+        crate::ai::codemode::clear(&self.state.explorer.root);
+    }
+
+    /// Restore a paused execution saved before quitting. Returns the tool call
+    /// id that must stay unanswered so the dangling-call repair skips it.
+    pub(crate) fn restore_code_run(&mut self) -> Option<String> {
+        if !self.state.config.ai.persist_history {
+            return None;
+        }
+        let root = self.state.explorer.root.clone();
+        let execution = match crate::ai::codemode::load(&root) {
+            Ok(Some(execution)) => execution,
+            Ok(None) => return None,
+            Err(error) => {
+                self.state
+                    .ai
+                    .entries
+                    .push(format!("[code] paused script not loaded: {error}"));
+                return None;
+            }
+        };
+        let id = execution.id.clone();
+        let pending = execution.paused.clone()?;
+        if !Self::conversation_has_unanswered_call(&self.state.ai.conversation, &id) {
+            crate::ai::codemode::clear(&root);
+            return None;
+        }
+        let mut execution = execution;
+        execution.applied.clear();
+        self.state.ai.code_run = Some(execution);
+        self.state.ai.busy = false;
+        self.prompt_code_pause(&pending);
+        self.state
+            .ai
+            .entries
+            .push("[code] restored a paused script".to_string());
+        self.dirty = true;
+        Some(id)
     }
 
     fn prompt_code_pause(&mut self, pending: &crate::ai::codemode::Pending) {
@@ -6098,13 +6186,21 @@ impl App {
                 }
             }
         }
-        Self::repair_dangling_tool_calls(&mut self.state.ai.conversation);
+        let keep = self.restore_code_run();
+        Self::repair_dangling_tool_calls_except(&mut self.state.ai.conversation, keep.as_deref());
     }
 
     /// Quitting at an approval prompt saves an assistant `tool_calls` message
     /// whose results were never recorded; providers reject that history, so the
     /// missing calls are closed out on load.
     pub(crate) fn repair_dangling_tool_calls(conversation: &mut Vec<Value>) {
+        Self::repair_dangling_tool_calls_except(conversation, None);
+    }
+
+    pub(crate) fn repair_dangling_tool_calls_except(
+        conversation: &mut Vec<Value>,
+        keep: Option<&str>,
+    ) {
         let mut index = 0;
         while index < conversation.len() {
             let ids: Vec<String> = conversation[index]
@@ -6142,7 +6238,7 @@ impl App {
                 .collect();
             let missing: Vec<String> = ids
                 .into_iter()
-                .filter(|id| !answered.contains(id))
+                .filter(|id| !answered.contains(id) && keep != Some(id.as_str()))
                 .collect();
             let inserted = missing.len();
             for (offset, id) in missing.into_iter().enumerate() {
