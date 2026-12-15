@@ -13,6 +13,7 @@
 //! target, and arguments, otherwise the execution fails with a divergence.
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -170,6 +171,7 @@ struct Pass<'a> {
     policy: &'a dyn Fn(&str, &str) -> Permission,
     log: &'a Rc<RefCell<PassLog>>,
     effects: &'a Rc<RefCell<Effects>>,
+    snippets: &'a Snippets,
 }
 
 /// Run one pass over `exec`. `approve_pending` marks the action from the last
@@ -202,6 +204,7 @@ pub fn run(
         writes: exec.writes,
         in_step: false,
     }));
+    let snippets = load_snippets(root);
     let pass = Pass {
         root,
         git,
@@ -210,6 +213,7 @@ pub fn run(
         policy,
         log: &log,
         effects: &effects,
+        snippets: &snippets,
     };
     let result = execute_pass(&exec.code, &pass);
 
@@ -493,6 +497,44 @@ fn execute_pass(code: &str, pass: &Pass) -> Result<String, String> {
             json_to_value(lua, &json)
         })?;
         codemode.set("step", step)?;
+        let snippet_source = pass.snippets;
+        let depth = Rc::new(Cell::new(0usize));
+        let run_snippet =
+            scope.create_function(move |lua, (name, input): (String, Option<Value>)| {
+                let Some(snippet) = snippet_source
+                    .entries
+                    .iter()
+                    .find(|snippet| snippet.name == name)
+                else {
+                    return Err(mlua::Error::runtime(format!("unknown snippet '{name}'")));
+                };
+                if depth.get() >= MAX_SNIPPET_DEPTH {
+                    return Err(mlua::Error::runtime(format!(
+                        "snippet recursion limit reached ({MAX_SNIPPET_DEPTH})"
+                    )));
+                }
+                let value: Value = lua
+                    .load(snippet.source.as_str())
+                    .set_name(snippet.name.clone())
+                    .eval()
+                    .map_err(|error| {
+                        mlua::Error::runtime(format!(
+                            "snippet '{}' failed to load: {error}",
+                            snippet.name
+                        ))
+                    })?;
+                let Value::Function(function) = value else {
+                    return Err(mlua::Error::runtime(format!(
+                        "snippet '{}' must return a function",
+                        snippet.name
+                    )));
+                };
+                depth.set(depth.get() + 1);
+                let result: mlua::Result<Value> = function.call(input.unwrap_or(Value::Nil));
+                depth.set(depth.get() - 1);
+                result
+            })?;
+        codemode.set("run", run_snippet)?;
         globals.set("codemode", codemode)?;
 
         lua.load(code).set_name("codemode").eval::<Value>()
@@ -762,6 +804,142 @@ fn json_to_value(lua: &Lua, value: &Json) -> mlua::Result<Value> {
     })
 }
 
+/// A named Lua snippet a script can call with `codemode.run(name, input)`.
+#[derive(Clone, Debug)]
+pub struct Snippet {
+    pub name: String,
+    pub description: Option<String>,
+    pub source: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Snippets {
+    pub entries: Vec<Snippet>,
+    pub skipped: Vec<String>,
+}
+
+/// Read the global and project snippet directories. A project snippet with the
+/// same name replaces the global one.
+pub fn load_snippets(root: &Path) -> Snippets {
+    let mut dirs = Vec::new();
+    if let Some(config) = crate::config::config_dir() {
+        dirs.push(config.join("codemode"));
+    }
+    dirs.push(root.join(".i3-editor").join("codemode"));
+    load_snippets_from(&dirs)
+}
+
+fn load_snippets_from(dirs: &[PathBuf]) -> Snippets {
+    let mut snippets: BTreeMap<String, Snippet> = BTreeMap::new();
+    let mut skipped = Vec::new();
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        let mut paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+        paths.sort();
+        for path in paths {
+            if snippets.len() >= MAX_SNIPPETS {
+                break;
+            }
+            if path.extension().and_then(|extension| extension.to_str()) != Some("lua") {
+                continue;
+            }
+            let Some(name) = path.file_stem().and_then(|stem| stem.to_str()) else {
+                continue;
+            };
+            if !valid_snippet_name(name) {
+                skipped.push(format!("{} (invalid name)", path.display()));
+                continue;
+            }
+            let source = match std::fs::read_to_string(&path) {
+                Ok(source) => source,
+                Err(error) => {
+                    skipped.push(format!("{name} ({error})"));
+                    continue;
+                }
+            };
+            if source.len() > MAX_CODE_BYTES {
+                skipped.push(format!("{name} (too large)"));
+                continue;
+            }
+            snippets.insert(
+                name.to_string(),
+                Snippet {
+                    name: name.to_string(),
+                    description: snippet_description(&source),
+                    source,
+                },
+            );
+        }
+    }
+    Snippets {
+        entries: snippets.into_values().collect(),
+        skipped,
+    }
+}
+
+fn valid_snippet_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 40
+        && name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+}
+
+fn snippet_description(source: &str) -> Option<String> {
+    let text = source.lines().next()?.trim().strip_prefix("--")?.trim();
+    let text = text.strip_prefix("description:").unwrap_or(text).trim();
+    if text.is_empty() {
+        return None;
+    }
+    let mut short: String = text.chars().take(SNIPPET_DESCRIPTION_CHARS).collect();
+    if text.chars().count() > SNIPPET_DESCRIPTION_CHARS {
+        short.push('…');
+    }
+    Some(short)
+}
+
+/// Tool description with the snippet names the model can call.
+pub fn description(root: &Path) -> String {
+    let mut text = crate::native::description("code").to_string();
+    let snippets = load_snippets(root);
+    if !snippets.entries.is_empty() {
+        let listed: Vec<String> = snippets
+            .entries
+            .iter()
+            .take(SNIPPETS_IN_DESCRIPTION)
+            .map(|snippet| match &snippet.description {
+                Some(description) => format!("{} ({description})", snippet.name),
+                None => snippet.name.clone(),
+            })
+            .collect();
+        text.push_str("\nSnippets callable with codemode.run(name, input): ");
+        text.push_str(&listed.join(", "));
+        if snippets.entries.len() > SNIPPETS_IN_DESCRIPTION {
+            text.push_str(&format!(
+                ", and {} more",
+                snippets.entries.len() - SNIPPETS_IN_DESCRIPTION
+            ));
+        }
+    }
+    if !snippets.skipped.is_empty() {
+        let skipped: Vec<&str> = snippets
+            .skipped
+            .iter()
+            .take(5)
+            .map(String::as_str)
+            .collect();
+        text.push_str("\nSkipped snippet files: ");
+        text.push_str(&skipped.join(", "));
+    }
+    text
+}
+
+const MAX_SNIPPETS: usize = 64;
+const MAX_SNIPPET_DEPTH: usize = 8;
+const SNIPPET_DESCRIPTION_CHARS: usize = 60;
+const SNIPPETS_IN_DESCRIPTION: usize = 32;
 const STORE_FILE: &str = "ai_codemode.json";
 const MAX_STORED_BYTES: usize = 1 << 20;
 
@@ -1114,6 +1292,124 @@ end)",
             .expect_err("dirty target is rejected");
         assert!(error.contains("unsaved changes"), "{error}");
         assert!(exec.paused.is_none());
+    }
+
+    fn add_snippet(dir: &tempfile::TempDir, name: &str, source: &str) {
+        let path = dir.path().join(".i3-editor").join("codemode");
+        fs::create_dir_all(&path).expect("snippet dir");
+        fs::write(path.join(format!("{name}.lua")), source).expect("snippet");
+    }
+
+    #[test]
+    fn a_snippet_runs_with_input() {
+        let dir = workspace();
+        add_snippet(
+            &dir,
+            "greet",
+            "-- description: greet\nreturn function(input)\n  return 'hi ' .. input.name\nend\n",
+        );
+        let mut exec = Execution::new("code", "return codemode.run('greet', {name = 'bob'})");
+        let output = text(pass(&dir, &mut exec, &deny).0).expect("snippet runs");
+        assert_eq!(output, "hi bob");
+    }
+
+    #[test]
+    fn a_snippet_write_pauses_and_replays() {
+        let dir = workspace();
+        add_snippet(
+            &dir,
+            "write",
+            "return function(input)\n  return tools.write_file({path = input.path, content = 'x'})\nend\n",
+        );
+        let mut exec = Execution::new("code", "return codemode.run('write', {path = 'new.txt'})");
+        let (outcome, _) = pass(&dir, &mut exec, &ask);
+        assert!(matches!(outcome, Outcome::Paused(_)));
+        let (outcome, effects) = resume(&dir, &mut exec, &ask);
+        text(outcome).expect("script completes");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("new.txt")).expect("file"),
+            "x"
+        );
+        assert_eq!(effects.undo.len(), 1);
+    }
+
+    #[test]
+    fn unknown_snippets_are_reported() {
+        let dir = workspace();
+        let mut exec = Execution::new("code", "return codemode.run('missing')");
+        let error = text(pass(&dir, &mut exec, &deny).0).expect_err("unknown snippet");
+        assert!(error.contains("unknown snippet 'missing'"), "{error}");
+    }
+
+    #[test]
+    fn a_snippet_must_return_a_function() {
+        let dir = workspace();
+        add_snippet(&dir, "plain", "return 41\n");
+        let mut exec = Execution::new("code", "return codemode.run('plain')");
+        let error = text(pass(&dir, &mut exec, &deny).0).expect_err("not a function");
+        assert!(error.contains("must return a function"), "{error}");
+    }
+
+    #[test]
+    fn snippet_recursion_is_bounded() {
+        let dir = workspace();
+        add_snippet(
+            &dir,
+            "loop",
+            "return function()\n  return codemode.run('loop')\nend\n",
+        );
+        let mut exec = Execution::new("code", "return codemode.run('loop')");
+        let error = text(pass(&dir, &mut exec, &deny).0).expect_err("recursion stops");
+        assert!(error.contains("recursion limit"), "{error}");
+    }
+
+    #[test]
+    fn snippets_are_listed_in_the_description() {
+        let dir = workspace();
+        add_snippet(
+            &dir,
+            "greet",
+            "-- greet the caller\nreturn function() return 1 end\n",
+        );
+        let description = super::description(dir.path());
+        assert!(
+            description.contains("greet (greet the caller)"),
+            "{description}"
+        );
+    }
+
+    #[test]
+    fn project_snippets_override_global_ones() {
+        let global = tempfile::tempdir().expect("global");
+        let project = tempfile::tempdir().expect("project");
+        fs::write(
+            global.path().join("dup.lua"),
+            "return function() return 'global' end\n",
+        )
+        .expect("global snippet");
+        fs::write(
+            project.path().join("dup.lua"),
+            "return function() return 'project' end\n",
+        )
+        .expect("project snippet");
+        fs::write(
+            project.path().join("bad name.lua"),
+            "return function() end\n",
+        )
+        .expect("invalid name");
+        let snippets =
+            super::load_snippets_from(&[global.path().to_path_buf(), project.path().to_path_buf()]);
+        assert_eq!(snippets.entries.len(), 1);
+        assert_eq!(snippets.entries[0].name, "dup");
+        assert!(snippets.entries[0].source.contains("project"));
+        assert!(
+            snippets
+                .skipped
+                .iter()
+                .any(|entry| entry.contains("invalid name")),
+            "{:?}",
+            snippets.skipped
+        );
     }
 
     #[test]

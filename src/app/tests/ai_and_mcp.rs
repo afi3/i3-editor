@@ -5886,3 +5886,26 @@ fn code_mode_deny_clears_the_store() {
     assert!(!store.exists());
     cleanup_ai_workspace(&app, &dir);
 }
+
+#[test]
+fn code_mode_snippets_are_listed_and_run() {
+    let (mut app, dir) = fixture("needle\n");
+    let snippets = dir.join(".i3-editor").join("codemode");
+    std::fs::create_dir_all(&snippets).expect("snippet dir");
+    std::fs::write(
+        snippets.join("greet.lua"),
+        "-- greet\nreturn function(input) return 'hi ' .. input.name end\n",
+    )
+    .expect("snippet");
+    let tools = app.ai_tool_definitions();
+    let code = tools
+        .iter()
+        .find(|tool| tool["function"]["name"] == "native__code")
+        .expect("code tool");
+    let description = code["function"]["description"].as_str().unwrap_or_default();
+    assert!(description.contains("greet (greet)"), "{description}");
+    let output =
+        run_code(&mut app, "return codemode.run('greet', {name = 'bob'})").expect("snippet runs");
+    assert_eq!(output, "hi bob");
+    std::fs::remove_dir_all(&dir).ok();
+}

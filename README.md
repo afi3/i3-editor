@@ -949,8 +949,9 @@ The harness also exposes built-in tools, independent of MCP:
   error. Resuming re-runs the script and replays every recorded tool result and
   `codemode.step(name, fn)` value instead of repeating side effects; a changed
   tool, target, or arguments fails as a replay divergence. `codemode.step`
-  captures nondeterministic work, cannot contain writes, and runs once. Plan
-  mode and background agents reject writes instead of asking. Every applied
+  captures nondeterministic work, cannot contain writes, and runs once.
+  `codemode.run(name, input)` calls a named snippet (see below). Plan mode and
+  background agents reject writes instead of asking. Every applied
   write records undo state, reloads open buffers, and shows its diff in the
   transcript, with at most 16 writes per execution. `read_file` and write
   targets reject dirty buffers like the direct tools, and `ai_code_rollback`
@@ -1060,6 +1061,33 @@ same turn. Cancelling the AI turn kills a running check. For an open non-Rust
 file with a configured language server, the harness waits up to five seconds
 for the next published diagnostics and appends them to the edit result; an
 unavailable server or timeout does not block the turn.
+
+#### Code snippets
+
+`native/code` can call named Lua snippets with `codemode.run(name, input)`.
+Snippets are read from two directories; the project one wins on a name
+collision:
+
+- `<config>/i3-editor/codemode/<name>.lua`
+- `<workspace>/.i3-editor/codemode/<name>.lua`
+
+A snippet must return a function; its single argument is `input`:
+
+```lua
+-- find TODO markers
+return function(input)
+  return tools.search({query = input.query, glob = input.glob})
+end
+```
+
+The first line becomes the description when it starts with `--`. Names use
+`A-Za-z0-9_-` up to 40 characters; files are capped at 64 KiB and the harness
+loads at most 64 snippets. Valid snippets are listed in the `native/code` tool
+description, and `codemode.run` may nest up to eight levels. Snippets execute in
+the same sandbox as the calling script: no `io`, `os`, shell, or network, and
+writes still pause for approval. Because project snippets are ordinary
+workspace files, the model can create one with `native__write_file`.
+
 - The API key is read from `api_key_env`; leave it empty for a local
   OpenAI-compatible server without authentication.
 - Requests use SSE streaming by default, so assistant text appears as deltas

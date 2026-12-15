@@ -3018,11 +3018,16 @@ impl App {
                 api.clone(),
                 (crate::native::SERVER.to_string(), name.to_string()),
             );
+            let description = if name == "code" {
+                crate::ai::codemode::description(&self.state.explorer.root)
+            } else {
+                crate::native::description(name).to_string()
+            };
             tools.push(json!({
                 "type": "function",
                 "function": {
                     "name": api,
-                    "description": crate::native::description(name),
+                    "description": description,
                     "parameters": schema
                 }
             }));

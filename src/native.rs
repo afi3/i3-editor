@@ -64,6 +64,7 @@ Each returns text; a failed call raises a Lua error, so wrap it with pcall to co
 A write that is not pre-approved pauses the script for the user; resuming replays recorded calls, and codemode.step(name, function) records one value for replay. \
 Plan mode and background agents reject writes instead of asking. \
 Use print(...) for intermediate output and return a string or table as the answer. \
+codemode.run(name, input) calls a named snippet listed in this description. \
 Bounded by a 5 second budget, 128 tool calls, and 64 MiB. No shell, network, io, or os."
         }
         "git_stage" => "Stage one path in the repository",
