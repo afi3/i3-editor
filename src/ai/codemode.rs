@@ -16,6 +16,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use mlua::{Function, HookTriggers, Lua, LuaOptions, StdLib, Table, Value, VmState};
@@ -182,12 +184,22 @@ struct PassLog {
     in_step: bool,
 }
 
+/// Host callbacks for one pass.
+pub struct Frontend<'a> {
+    pub policy: &'a dyn Fn(&str, &str) -> Permission,
+    /// When set, print lines are streamed to the host and left out of the result.
+    pub log: Option<&'a dyn Fn(&str)>,
+    pub cancel: Arc<AtomicBool>,
+}
+
 struct Pass<'a> {
     root: &'a Path,
     git: &'a str,
     dirty: &'a [PathBuf],
     preview_chars: usize,
     policy: &'a dyn Fn(&str, &str) -> Permission,
+    stream: Option<&'a dyn Fn(&str)>,
+    cancel: Arc<AtomicBool>,
     log: &'a Rc<RefCell<PassLog>>,
     effects: &'a Rc<RefCell<Effects>>,
     snippets: &'a Snippets,
@@ -195,6 +207,7 @@ struct Pass<'a> {
 
 /// Run one pass over `exec`. `approve_pending` marks the action from the last
 /// pause as approved by the user for this call only.
+#[cfg(test)]
 pub fn run(
     exec: &mut Execution,
     root: &Path,
@@ -202,6 +215,31 @@ pub fn run(
     dirty: &[PathBuf],
     preview_chars: usize,
     policy: &dyn Fn(&str, &str) -> Permission,
+    approve_pending: bool,
+) -> (Outcome, Effects) {
+    let frontend = Frontend {
+        policy,
+        log: None,
+        cancel: Arc::new(AtomicBool::new(false)),
+    };
+    run_with(
+        exec,
+        root,
+        git,
+        dirty,
+        preview_chars,
+        &frontend,
+        approve_pending,
+    )
+}
+
+pub fn run_with(
+    exec: &mut Execution,
+    root: &Path,
+    git: &str,
+    dirty: &[PathBuf],
+    preview_chars: usize,
+    frontend: &Frontend,
     approve_pending: bool,
 ) -> (Outcome, Effects) {
     let effects = Rc::new(RefCell::new(Effects::default()));
@@ -229,7 +267,9 @@ pub fn run(
         git,
         dirty,
         preview_chars,
-        policy,
+        policy: frontend.policy,
+        stream: frontend.log,
+        cancel: Arc::clone(&frontend.cancel),
         log: &log,
         effects: &effects,
         snippets: &snippets,
@@ -282,31 +322,15 @@ fn execute_pass(code: &str, pass: &Pass) -> Result<String, String> {
     }
 
     let logs = Rc::new(RefCell::new(Vec::new()));
-    let sink = Rc::clone(&logs);
-    let print = lua
-        .create_function(move |lua, args: mlua::Variadic<Value>| {
-            let mut parts = Vec::new();
-            for value in args {
-                let text = match lua.coerce_string(value)? {
-                    Some(text) => text.to_string_lossy(),
-                    None => "<table>".to_string(),
-                };
-                parts.push(text);
-            }
-            let mut lines = sink.borrow_mut();
-            if lines.len() < MAX_LOG_LINES {
-                lines.push(parts.join("\t"));
-            }
-            Ok(())
-        })
-        .map_err(lua_error)?;
-    globals.set("print", print).map_err(lua_error)?;
 
     let deadline = Instant::now() + TIME_BUDGET;
+    let hook_cancel = Arc::clone(&pass.cancel);
     lua.set_global_hook(
         HookTriggers::new().every_nth_instruction(INSTRUCTIONS_PER_HOOK),
         move |_, _| {
-            if Instant::now() >= deadline {
+            if hook_cancel.load(Ordering::Relaxed) {
+                Err(mlua::Error::runtime("script cancelled"))
+            } else if Instant::now() >= deadline {
                 Err(mlua::Error::runtime("script time budget exceeded"))
             } else {
                 Ok(VmState::Continue)
@@ -318,6 +342,28 @@ fn execute_pass(code: &str, pass: &Pass) -> Result<String, String> {
     let dirty: Rc<Vec<PathBuf>> = Rc::new(pass.dirty.to_vec());
     let calls = Rc::new(Cell::new(0usize));
     let value = lua.scope(|scope| {
+        let sink = Rc::clone(&logs);
+        let print = scope.create_function(move |lua, args: mlua::Variadic<Value>| {
+            let mut parts = Vec::new();
+            for value in args {
+                let text = match lua.coerce_string(value)? {
+                    Some(text) => text.to_string_lossy(),
+                    None => "<table>".to_string(),
+                };
+                parts.push(text);
+            }
+            let line = parts.join("\t");
+            if let Some(stream) = pass.stream {
+                stream(&line);
+            } else {
+                let mut lines = sink.borrow_mut();
+                if lines.len() < MAX_LOG_LINES {
+                    lines.push(line);
+                }
+            }
+            Ok(())
+        })?;
+        globals.set("print", print)?;
         let tools = lua.create_table()?;
         for &name in TOOLS {
             let tool_root = pass.root;
@@ -582,7 +628,11 @@ fn execute_pass(code: &str, pass: &Pass) -> Result<String, String> {
         return Err(PAUSE.to_string());
     }
 
-    let mut text = logs.borrow().join("\n");
+    let mut text = if pass.stream.is_some() {
+        String::new()
+    } else {
+        logs.borrow().join("\n")
+    };
     let rendered = match value_to_json(value, 0)? {
         Json::Null => String::new(),
         Json::String(text) => text,
@@ -1577,6 +1627,45 @@ end)",
         let mut exec = Execution::new("code", "return codemode.describe('nope')");
         let error = text(pass(&dir, &mut exec, &deny).0).expect_err("unknown");
         assert!(error.contains("unknown tool or snippet 'nope'"), "{error}");
+    }
+
+    #[test]
+    fn streaming_forwards_logs_and_keeps_them_out_of_the_result() {
+        let dir = workspace();
+        let mut exec = Execution::new("code", "print('one')\nprint('two')\nreturn 'done'");
+        let lines = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let sink = std::rc::Rc::clone(&lines);
+        let log = move |line: &str| sink.borrow_mut().push(line.to_string());
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let policy = |_: &str, _: &str| Permission::Deny("reads only".to_string());
+        let frontend = super::Frontend {
+            policy: &policy,
+            log: Some(&log),
+            cancel,
+        };
+        let (outcome, _) =
+            super::run_with(&mut exec, dir.path(), "git", &[], 4000, &frontend, false);
+        let output = text(outcome).expect("script runs");
+        assert_eq!(output, "done");
+        assert_eq!(&*lines.borrow(), &["one".to_string(), "two".to_string()]);
+    }
+
+    #[test]
+    fn cancellation_stops_a_running_pass() {
+        let dir = workspace();
+        let mut exec = Execution::new("code", "while true do end");
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let policy = |_: &str, _: &str| Permission::Deny("reads only".to_string());
+        let log: Option<&dyn Fn(&str)> = None;
+        let frontend = super::Frontend {
+            policy: &policy,
+            log,
+            cancel,
+        };
+        let (outcome, _) =
+            super::run_with(&mut exec, dir.path(), "git", &[], 4000, &frontend, false);
+        let error = text(outcome).expect_err("cancelled");
+        assert!(error.contains("cancelled"), "{error}");
     }
 
     #[test]

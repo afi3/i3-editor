@@ -13,6 +13,30 @@ use crate::state::{AiToolCall, AiWaiting, HelpView, InputMode, MentionPopup};
 
 use super::App;
 
+/// Events from a code-mode worker thread.
+pub(crate) enum CodeEvent {
+    Log(String),
+    Policy {
+        tool: String,
+        target: String,
+        reply: std::sync::mpsc::SyncSender<crate::ai::codemode::Permission>,
+    },
+    Finished(Box<FinishedCode>),
+}
+
+pub(crate) struct FinishedCode {
+    pub(crate) execution: crate::ai::codemode::Execution,
+    pub(crate) outcome: crate::ai::codemode::Outcome,
+    pub(crate) effects: crate::ai::codemode::Effects,
+}
+
+pub(crate) struct CodeTask {
+    pub(crate) receiver: std::sync::mpsc::Receiver<CodeEvent>,
+    pub(crate) cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub(crate) origin: crate::ai::codemode::Origin,
+    pub(crate) cancelled: bool,
+}
+
 const MAX_ROUNDS: usize = 8;
 const CODE_PAUSE_TTL_SECS: u64 = 7 * 24 * 60 * 60;
 const MAX_MENTIONS: usize = 8;
@@ -103,6 +127,7 @@ impl App {
             || self.state.ai.queued_question.is_some()
             || !self.state.ai.pending.is_empty()
             || self.state.ai.code_run.is_some()
+            || self.code_task.is_some()
         {
             self.notify("cancel the active AI turn before clearing");
             return;
@@ -239,6 +264,9 @@ impl App {
             self.handle_code_pause_key(combo);
             return true;
         }
+        if self.code_task.is_some() {
+            return true;
+        }
         if self.state.ai.waiting.is_some() {
             return true;
         }
@@ -270,7 +298,8 @@ impl App {
         if combo.code != KeyCode::Esc
             || (self.ai_task.is_none()
                 && self.ai_stream.is_none()
-                && self.state.ai.waiting.is_none())
+                && self.state.ai.waiting.is_none()
+                && self.code_task.is_none())
         {
             return false;
         }
@@ -630,6 +659,15 @@ impl App {
         self.native_diagnostics = None;
         self.native_lsp = None;
         self.native_mcp = None;
+        let task_origin = self.code_task.as_ref().map(|task| task.origin);
+        if let Some(task) = self.code_task.as_mut() {
+            task.cancelled = true;
+            task.cancel
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        if task_origin == Some(crate::ai::codemode::Origin::User) {
+            self.state.ai.entries.push("[code] cancelled".to_string());
+        }
         if let Some(execution) = self.state.ai.code_run.take() {
             self.clear_stored_code();
             self.record_code_rollback(&execution);
@@ -1467,6 +1505,7 @@ impl App {
             || self.state.ai.waiting.is_some()
             || !self.state.ai.pending.is_empty()
             || self.state.ai.code_run.is_some()
+            || self.code_task.is_some()
     }
 
     pub(crate) fn reset_ai_for_workspace(&mut self) {
@@ -1496,6 +1535,10 @@ impl App {
         self.state.ai.waiting = None;
         self.state.ai.code_run = None;
         self.state.ai.code_rollback = None;
+        if let Some(task) = self.code_task.take() {
+            task.cancel
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         self.state.ai.code_history.clear();
         self.state.ai.last_code = None;
         self.state.ai.checkpoint = None;
@@ -3138,6 +3181,7 @@ impl App {
     }
 
     pub(crate) fn pump_ai(&mut self) {
+        self.pump_code();
         self.pump_ai_step();
         self.follow_ai_transcript();
     }
@@ -3840,14 +3884,15 @@ impl App {
             .and_then(Value::as_str)
             .unwrap_or_default();
         self.state.ai.last_code = Some(code.to_string());
-        self.state.ai.code_run = Some(crate::ai::codemode::Execution::new(&call.id, code));
-        self.run_code_pass(false);
+        self.spawn_code_pass(crate::ai::codemode::Execution::new(&call.id, code), false);
     }
 
-    fn run_code_pass(&mut self, approved: bool) {
-        let Some(mut execution) = self.state.ai.code_run.take() else {
+    /// Run one pass on a worker thread and stream its logs and policy requests.
+    fn spawn_code_pass(&mut self, mut execution: crate::ai::codemode::Execution, approved: bool) {
+        if self.code_task.is_some() {
+            self.notify("a code script is already running");
             return;
-        };
+        }
         let root = self.state.explorer.root.clone();
         let git = self.state.config.git.binary.clone();
         let preview_chars = self.state.config.ai.max_tool_output_chars;
@@ -3858,20 +3903,145 @@ impl App {
             .filter(|document| document.dirty)
             .filter_map(|document| document.path.clone())
             .collect();
-        let (outcome, effects) = {
-            let policy = |tool: &str, target: &str| self.ai_code_write_allowed(tool, target);
-            crate::ai::codemode::run(
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker_cancel = std::sync::Arc::clone(&cancel);
+        let events = sender.clone();
+        let policy_events = sender.clone();
+        let log_events = sender.clone();
+        let origin = execution.origin;
+        let id = execution.id.clone();
+        std::thread::spawn(move || {
+            let policy = |tool: &str, target: &str| {
+                let (reply, wait) = std::sync::mpsc::sync_channel(1);
+                let event = CodeEvent::Policy {
+                    tool: tool.to_string(),
+                    target: target.to_string(),
+                    reply,
+                };
+                if policy_events.send(event).is_err() {
+                    return crate::ai::codemode::Permission::Deny(
+                        "the editor stopped this script".to_string(),
+                    );
+                }
+                wait.recv().unwrap_or_else(|_| {
+                    crate::ai::codemode::Permission::Deny(
+                        "the editor stopped this script".to_string(),
+                    )
+                })
+            };
+            let stream = |line: &str| {
+                let _ = log_events.send(CodeEvent::Log(line.to_string()));
+            };
+            let frontend = crate::ai::codemode::Frontend {
+                policy: &policy,
+                log: Some(&stream),
+                cancel: worker_cancel,
+            };
+            let (outcome, effects) = crate::ai::codemode::run_with(
                 &mut execution,
                 &root,
                 &git,
                 &dirty,
                 preview_chars,
-                &policy,
+                &frontend,
                 approved,
-            )
-        };
+            );
+            let _ = events.send(CodeEvent::Finished(Box::new(FinishedCode {
+                execution,
+                outcome,
+                effects,
+            })));
+        });
+        self.state.ai.busy = true;
+        if origin == crate::ai::codemode::Origin::Model {
+            self.state.ai.waiting = Some(AiWaiting {
+                id,
+                server: crate::native::SERVER.to_string(),
+                tool: "code".to_string(),
+                capability: "read-only".to_string(),
+            });
+        }
+        self.code_task = Some(CodeTask {
+            receiver,
+            cancel,
+            origin,
+            cancelled: false,
+        });
+        self.dirty = true;
+    }
+
+    pub(crate) fn pump_code(&mut self) {
+        enum Poll {
+            Event(CodeEvent),
+            Empty,
+            Closed,
+        }
+        loop {
+            let poll = match self.code_task.as_ref() {
+                Some(task) => match task.receiver.try_recv() {
+                    Ok(event) => Poll::Event(event),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => Poll::Empty,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => Poll::Closed,
+                },
+                None => return,
+            };
+            match poll {
+                Poll::Empty => return,
+                Poll::Closed => {
+                    self.code_task = None;
+                    self.state.ai.busy = false;
+                    self.dirty = true;
+                    return;
+                }
+                Poll::Event(CodeEvent::Log(line)) => {
+                    self.state.ai.entries.push(line);
+                    self.state.ai.follow = true;
+                    self.dirty = true;
+                }
+                Poll::Event(CodeEvent::Policy {
+                    tool,
+                    target,
+                    reply,
+                }) => {
+                    let decision = self.ai_code_write_allowed(&tool, &target);
+                    let _ = reply.send(decision);
+                }
+                Poll::Event(CodeEvent::Finished(finished)) => {
+                    let cancelled = self
+                        .code_task
+                        .take()
+                        .map(|task| task.cancelled)
+                        .unwrap_or(false);
+                    let FinishedCode {
+                        execution,
+                        outcome,
+                        effects,
+                    } = *finished;
+                    self.finish_code_pass(execution, outcome, effects, cancelled);
+                    return;
+                }
+            }
+        }
+    }
+
+    fn finish_code_pass(
+        &mut self,
+        mut execution: crate::ai::codemode::Execution,
+        outcome: crate::ai::codemode::Outcome,
+        effects: crate::ai::codemode::Effects,
+        cancelled: bool,
+    ) {
         let (failure, applied) = self.apply_code_effects(effects);
         execution.applied.extend(applied);
+        if cancelled {
+            self.state.ai.busy = false;
+            self.record_code_history(&execution, "cancelled");
+            self.record_code_rollback(&execution);
+            self.save_ai_history();
+            self.dirty = true;
+            return;
+        }
         match outcome {
             crate::ai::codemode::Outcome::Done(text) => {
                 let result = match failure {
@@ -3889,6 +4059,7 @@ impl App {
                 if let Some(error) = failure {
                     self.state.ai.entries.push(format!("[error] {error}"));
                 }
+                self.state.ai.waiting = None;
                 self.state.ai.code_run = Some(execution);
                 self.persist_code_run();
                 self.save_ai_history();
@@ -3923,7 +4094,11 @@ impl App {
             crate::native::SERVER,
             pending.tool
         ));
-        self.run_code_pass(true);
+        let Some(execution) = self.state.ai.code_run.take() else {
+            return;
+        };
+        self.clear_stored_code();
+        self.spawn_code_pass(execution, true);
     }
 
     pub(crate) fn deny_code_pause(&mut self) {
@@ -4038,7 +4213,7 @@ impl App {
 
     /// Run a script from a user command instead of a model tool call.
     pub(crate) fn start_user_code(&mut self, code: String) {
-        if self.state.ai.code_run.is_some() {
+        if self.state.ai.code_run.is_some() || self.code_task.is_some() {
             self.notify("a code script is already running");
             return;
         }
@@ -4055,8 +4230,7 @@ impl App {
             .ai
             .entries
             .push(format!("[code] running {preview}"));
-        self.state.ai.code_run = Some(crate::ai::codemode::Execution::user(id, code));
-        self.run_code_pass(false);
+        self.spawn_code_pass(crate::ai::codemode::Execution::user(id, code), false);
     }
 
     pub(crate) fn rerun_last_code(&mut self) {

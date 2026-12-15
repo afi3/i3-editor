@@ -96,6 +96,7 @@ impl App {
             native_mcp: None,
             native_tasks: None,
             objective_batch: None,
+            code_task: None,
             native_undo: Vec::new(),
             mcp_trusted: std::collections::HashSet::new(),
             mcp_recent: std::collections::BTreeMap::new(),
@@ -317,6 +318,7 @@ pub struct App {
     pub(crate) native_mcp: Option<McpToolWait>,
     /// Parallel read-only subagents started by native/tasks.
     pub(crate) native_tasks: Option<NativeTaskBatch>,
+    pub(crate) code_task: Option<crate::app::ai_ops::CodeTask>,
     /// Parallel read-only subagents executing independent objectives.
     pub(crate) objective_batch: Option<ObjectiveBatch>,
     pub(crate) native_undo: Vec<crate::native::UndoState>,
@@ -518,6 +520,7 @@ impl App {
             native_mcp: None,
             native_tasks: None,
             objective_batch: None,
+            code_task: None,
             native_undo: Vec::new(),
             mcp_trusted,
             mcp_recent,

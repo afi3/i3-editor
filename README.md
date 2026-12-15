@@ -952,8 +952,10 @@ The harness also exposes built-in tools, independent of MCP:
   `codemode.step(name, fn)` value instead of repeating side effects; a changed
   tool, target, or arguments fails as a replay divergence. `codemode.step`
   captures nondeterministic work, cannot contain writes, and runs once.
-  `codemode.run(name, input)` calls a named snippet (see below). Plan mode and
-  background agents reject writes instead of asking. Every applied
+  `codemode.run(name, input)` calls a named snippet (see below). The pass runs
+  on a worker thread, so `print(...)` lines appear in the panel as the script
+  runs; streamed lines are not repeated in the tool result. Esc cancels a
+  running pass. Plan mode and background agents reject writes instead of asking. Every applied
   write records undo state, reloads open buffers, and shows its diff in the
   transcript, with at most 16 writes per execution. `read_file` and write
   targets reject dirty buffers like the direct tools, and `ai_code_rollback`

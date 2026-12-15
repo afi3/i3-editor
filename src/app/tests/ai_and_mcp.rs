@@ -619,9 +619,21 @@ fn code_call(id: &str, code: &str) -> AiToolCall {
     }
 }
 
+fn settle_code(app: &mut crate::app::App) {
+    for _ in 0..20_000 {
+        app.pump_code();
+        if app.code_task.is_none() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    panic!("code task did not finish");
+}
+
 fn start_code(app: &mut crate::app::App, id: &str, code: &str) {
     app.state.ai.pending.push_back(code_call(id, code));
     app.allow_ai_tool();
+    settle_code(app);
 }
 
 fn last_tool_result(app: &crate::app::App) -> (String, bool) {
@@ -688,6 +700,7 @@ fn code_mode_pauses_for_an_unapproved_write() {
     assert!(!dir.join("new.txt").exists());
 
     app.approve_code_pause(None);
+    settle_code(&mut app);
     assert!(app.state.ai.code_run.is_none());
     assert_eq!(
         std::fs::read_to_string(dir.join("new.txt")).expect("written file"),
@@ -742,6 +755,7 @@ fn code_mode_grant_applies_to_the_pause() {
         "return tools.write_file({path = 'new.txt', content = 'data\\n'})",
     );
     app.approve_code_pause(Some((false, false)));
+    settle_code(&mut app);
     assert!(app.state.ai.code_run.is_none());
     assert_eq!(
         std::fs::read_to_string(dir.join("new.txt")).expect("written file"),
@@ -5612,6 +5626,7 @@ fn code_mode_approval_uses_the_confirmation_keys() {
         mods: ratatui::crossterm::event::KeyModifiers::empty(),
     };
     assert!(app.handle_ai_key(yes));
+    settle_code(&mut app);
     assert!(app.state.ai.code_run.is_none());
     assert!(dir.join("new.txt").exists());
     std::fs::remove_dir_all(&dir).ok();
@@ -5809,6 +5824,7 @@ fn code_mode_pause_survives_a_reload() {
     assert_eq!(conversation.len(), 1, "the restored call stays open");
 
     app.approve_code_pause(None);
+    settle_code(&mut app);
     assert!(app.state.ai.code_run.is_none());
     assert!(!store.exists(), "a finished run clears the store");
     assert_eq!(
@@ -5946,6 +5962,7 @@ fn code_mode_history_and_rerun() {
 
     std::fs::remove_file(dir.join("one.txt")).expect("remove");
     app.dispatch(Command::AiCodeRerun).expect("rerun");
+    settle_code(&mut app);
     assert!(dir.join("one.txt").exists(), "rerun recreates the file");
     assert_eq!(app.state.ai.code_history.len(), 2);
     assert_eq!(
@@ -5985,9 +6002,11 @@ fn code_mode_user_run_pauses_and_approves_without_the_model() {
     std::fs::remove_file(dir.join("one.txt")).expect("remove");
 
     app.dispatch(Command::AiCodeRerun).expect("rerun");
+    settle_code(&mut app);
     assert!(app.state.ai.code_run.is_some(), "user run pauses");
     assert!(!dir.join("one.txt").exists());
     app.approve_code_pause(None);
+    settle_code(&mut app);
     assert!(app.state.ai.code_run.is_none());
     assert!(dir.join("one.txt").exists());
     let tool_messages = app
@@ -6104,6 +6123,65 @@ fn code_snippet_command_needs_a_recent_script() {
         app.state.ui.message.contains("no code execution"),
         "{}",
         app.state.ui.message
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn code_mode_streams_print_lines() {
+    let (mut app, dir) = fixture("needle\n");
+    start_code(
+        &mut app,
+        "code",
+        "print('first')\nprint('second')\nreturn 'done'",
+    );
+    let (text, error) = last_tool_result(&app);
+    assert!(!error, "{text}");
+    assert_eq!(
+        text.trim(),
+        "done",
+        "streamed logs are not duplicated in the tool result"
+    );
+    assert!(
+        app.state.ai.entries.iter().any(|line| line == "first"),
+        "{:?}",
+        app.state.ai.entries
+    );
+    assert!(
+        app.state.ai.entries.iter().any(|line| line == "second"),
+        "{:?}",
+        app.state.ai.entries
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn code_mode_cancel_stops_a_running_script() {
+    let (mut app, dir) = fixture("needle\n");
+    app.state.ai.pending.push_back(code_call(
+        "code",
+        "for i = 1, 50000000 do end\nreturn 'done'",
+    ));
+    app.allow_ai_tool();
+    app.cancel_ai_turn();
+    settle_code(&mut app);
+    assert!(app.code_task.is_none());
+    assert!(
+        app.state
+            .ai
+            .entries
+            .iter()
+            .any(|line| line.contains("[cancelled]")),
+        "{:?}",
+        app.state.ai.entries
+    );
+    assert_eq!(
+        app.state
+            .ai
+            .code_history
+            .first()
+            .map(|entry| entry.status.as_str()),
+        Some("cancelled")
     );
     std::fs::remove_dir_all(&dir).ok();
 }
