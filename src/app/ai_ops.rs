@@ -3700,6 +3700,30 @@ impl App {
         false
     }
 
+    /// A script writes only where the normal per-target decision already allows
+    /// it; plan mode and background agents never write from a script.
+    fn ai_code_write_allowed(&self, tool: &str, target: &str) -> Result<(), String> {
+        if self.state.ai.plan_mode {
+            return Err("plan mode is read-only".to_string());
+        }
+        if self.background_agent {
+            return Err("background agents cannot write from a script".to_string());
+        }
+        let call = AiToolCall {
+            id: "code".to_string(),
+            server: crate::native::SERVER.to_string(),
+            tool: tool.to_string(),
+            capability: crate::native::capability(tool).to_string(),
+            arguments: json!({"path": target}),
+        };
+        if self.ai_approval_decision(&call) == crate::ai::approval::Decision::Auto {
+            return Ok(());
+        }
+        Err(format!(
+            "{tool} {target} is not pre-approved; call native__{tool} for that target once, then re-run the script"
+        ))
+    }
+
     pub(crate) fn ai_call_target(&self, arguments: &Value) -> Option<String> {
         let raw = arguments
             .get("path")
@@ -5364,7 +5388,53 @@ impl App {
                 .filter(|document| document.dirty)
                 .filter_map(|document| document.path.clone())
                 .collect();
-            return crate::ai::codemode::run(root, &git, &dirty, &call.arguments);
+            let (result, effects) = {
+                let policy = |tool: &str, target: &str| self.ai_code_write_allowed(tool, target);
+                crate::ai::codemode::run(
+                    root,
+                    &git,
+                    &dirty,
+                    self.state.config.ai.max_tool_output_chars,
+                    &policy,
+                    &call.arguments,
+                )
+            };
+            for undo in effects.undo {
+                self.native_undo.push(undo);
+            }
+            for preview in effects.previews {
+                self.state
+                    .ai
+                    .entries
+                    .extend(preview.lines().map(str::to_string));
+            }
+            for write in effects.writes {
+                crate::logging::event("code_write", json!({"write": &write}));
+                self.state.ai.entries.push(format!("[write] {write}"));
+            }
+            let reload: Vec<_> = self
+                .state
+                .documents
+                .values()
+                .filter_map(|document| {
+                    let path = document.path.as_deref()?;
+                    effects
+                        .reload
+                        .iter()
+                        .any(|target| super::same_path(path, target))
+                        .then_some(document.id)
+                })
+                .collect();
+            let mut failure = None;
+            for id in reload {
+                if let Err(error) = self.reload_document(id) {
+                    failure.get_or_insert(format!("reload after write: {error}"));
+                }
+            }
+            if let Some(error) = failure {
+                return Err(error);
+            }
+            return result;
         }
         if call.tool == "git_status" {
             return crate::native::git_status(&git, root);

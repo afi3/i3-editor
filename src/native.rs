@@ -55,13 +55,16 @@ pub fn description(tool: &str) -> &'static str {
         "git_diff" => "Show a unified diff for one path or the whole work tree",
         "git_log" => "Show recent commits",
         "code" => {
-            "Run a Lua script that composes read-only tools in one call. Globals: \
+            "Run a Lua script that composes native tools in one call. Globals: \
 tools.read_file{path, start_line?, end_line?}, tools.list_dir{path?, depth?, max_entries?, show_hidden?}, \
 tools.search{query, glob?, show_hidden?, case_sensitive?, max_results?}, tools.read_output{id, start_line?, end_line?}, \
-tools.git_status{}, tools.git_diff{path?, staged?}, tools.git_log{limit?}, tools.memory_read{}. \
+tools.git_status{}, tools.git_diff{path?, staged?}, tools.git_log{limit?}, tools.memory_read{}, \
+tools.write_file{path, content, snapshot?}, and tools.edit_file{path, snapshot, edits}. \
 Each returns text; a failed call raises a Lua error, so wrap it with pcall to continue. \
+Writes apply only to a target already approved for that tool; otherwise the call fails and you must call the tool directly once. \
+Plan mode and background agents never write from a script. \
 Use print(...) for intermediate output and return a string or table as the answer. \
-Bounded by a 5 second budget, 128 tool calls, and 64 MiB. No writes, shell, network, io, or os."
+Bounded by a 5 second budget, 128 tool calls, and 64 MiB. No shell, network, io, or os."
         }
         "git_stage" => "Stage one path in the repository",
         "git_unstage" => "Unstage one path in the repository",

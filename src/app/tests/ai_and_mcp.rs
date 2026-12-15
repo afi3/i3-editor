@@ -610,7 +610,7 @@ fn embeddings_come_back_in_input_order() {
 }
 
 #[test]
-fn the_code_tool_is_offered_and_composes_read_only_tools() {
+fn the_code_tool_is_offered_and_composes_tools() {
     let (mut app, dir) = fixture("needle\n");
     let tools = app.ai_tool_definitions();
     assert!(
@@ -632,6 +632,112 @@ fn the_code_tool_is_offered_and_composes_read_only_tools() {
     };
     let output = app.run_native_tool(&root, &call).expect("code runs");
     assert!(output.contains("needle"), "{output}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn code_mode_denies_writes_without_a_grant() {
+    let (mut app, dir) = fixture("needle\n");
+    let root = app.state.explorer.root.clone();
+    let call = AiToolCall {
+        id: "code".to_string(),
+        server: crate::native::SERVER.to_string(),
+        tool: "code".to_string(),
+        capability: "read-only".to_string(),
+        arguments: serde_json::json!({
+            "code": "return tools.write_file({path = 'new.txt', content = 'data\\n'})"
+        }),
+    };
+    let error = app
+        .run_native_tool(&root, &call)
+        .expect_err("write is denied");
+    assert!(error.contains("not pre-approved"), "{error}");
+    assert!(!dir.join("new.txt").exists());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn code_mode_writes_after_a_grant() {
+    let (mut app, dir) = fixture("needle\n");
+    let target = app
+        .ai_call_target(&serde_json::json!({"path": "new.txt"}))
+        .expect("target");
+    app.state
+        .ai
+        .session_grants
+        .insert(crate::ai::approval::grant_key(
+            crate::native::SERVER,
+            "write_file",
+            Some(target.as_str()),
+        ));
+    let root = app.state.explorer.root.clone();
+    let call = AiToolCall {
+        id: "code".to_string(),
+        server: crate::native::SERVER.to_string(),
+        tool: "code".to_string(),
+        capability: "read-only".to_string(),
+        arguments: serde_json::json!({
+            "code": "return tools.write_file({path = 'new.txt', content = 'data\\n'})"
+        }),
+    };
+    let output = app.run_native_tool(&root, &call).expect("write runs");
+    assert!(output.contains("created new.txt"), "{output}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("new.txt")).expect("written file"),
+        "data\n"
+    );
+    assert_eq!(app.native_undo.len(), 1);
+    assert!(
+        app.state
+            .ai
+            .entries
+            .iter()
+            .any(|entry| entry.contains("[write] write_file new.txt")),
+        "{:?}",
+        app.state.ai.entries
+    );
+    assert!(
+        app.state
+            .ai
+            .entries
+            .iter()
+            .any(|entry| entry.contains("diff -- new.txt")),
+        "{:?}",
+        app.state.ai.entries
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn code_mode_blocks_writes_in_plan_mode() {
+    let (mut app, dir) = fixture("needle\n");
+    let target = app
+        .ai_call_target(&serde_json::json!({"path": "new.txt"}))
+        .expect("target");
+    app.state
+        .ai
+        .session_grants
+        .insert(crate::ai::approval::grant_key(
+            crate::native::SERVER,
+            "write_file",
+            Some(target.as_str()),
+        ));
+    app.state.ai.plan_mode = true;
+    let root = app.state.explorer.root.clone();
+    let call = AiToolCall {
+        id: "code".to_string(),
+        server: crate::native::SERVER.to_string(),
+        tool: "code".to_string(),
+        capability: "read-only".to_string(),
+        arguments: serde_json::json!({
+            "code": "return tools.write_file({path = 'new.txt', content = 'data\\n'})"
+        }),
+    };
+    let error = app
+        .run_native_tool(&root, &call)
+        .expect_err("plan mode blocks the write");
+    assert!(error.contains("plan mode"), "{error}");
+    assert!(!dir.join("new.txt").exists());
     std::fs::remove_dir_all(&dir).ok();
 }
 

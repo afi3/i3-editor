@@ -936,14 +936,19 @@ The harness also exposes built-in tools, independent of MCP:
   spilled tool result by the id in its truncation marker. Ids are hex-only;
   path-like values are rejected, and the file lives under the config directory.
 - `native/code {"code": "..."}` runs a Lua script that composes the synchronous
-  read-only tools in one call. The sandbox exposes only `tools.<name>({...})` for
+  native tools in one call. The sandbox exposes `tools.<name>({...})` for
   `read_file`, `list_dir`, `search`, `read_output`, `git_status`, `git_diff`,
-  `git_log`, and `memory_read`; there is no `io`, `os`, `package`, shell,
-  network, or write access. `print(...)` collects log lines and `return` yields a
-  string verbatim or a table as JSON. Scripts are bounded by a 5 second budget,
-  128 tool calls, and 64 MiB; failed calls raise Lua errors, so use `pcall` to
-  continue. The tool is read-only tier, so plan mode and background agents may
-  run it, and `read_file` rejects dirty buffers like `native/read_file`.
+  `git_log`, `memory_read`, `write_file`, and `edit_file`; there is no `io`,
+  `os`, `package`, shell, or network access. `print(...)` collects log lines and
+  `return` yields a string verbatim or a table as JSON. Scripts are bounded by a
+  5 second budget, 128 tool calls, and 64 MiB; failed calls raise Lua errors, so
+  use `pcall` to continue. The tool is read-only tier and never approves a write
+  itself: `write_file`/`edit_file` apply only where the same tool already has a
+  session or persisted approval for that target, using the normal approval mode,
+  grant, and restricted-folder rules. Plan mode and background agents never
+  write from a script, and every applied write records undo state, reloads open
+  buffers, and shows its diff in the transcript. `read_file` and write targets
+  reject dirty buffers like the direct tools.
 - `native/git_status {}` returns porcelain `XY path` entries for the repository
   containing the workspace root, or `working tree clean`.
 - `native/git_diff {"path"?: "...", "staged"?: false}` returns a unified diff for
