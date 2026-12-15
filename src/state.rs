@@ -302,6 +302,14 @@ pub struct AiToolCall {
     pub arguments: serde_json::Value,
 }
 
+/// Writes applied by the last code-mode execution, for an explicit rollback.
+#[derive(Clone, Debug)]
+pub struct CodeRollback {
+    pub id: String,
+    /// `(raw path, after snapshot)` in application order.
+    pub writes: Vec<(String, String)>,
+}
+
 #[derive(Clone, Debug)]
 pub struct AiWaiting {
     pub id: String,
@@ -379,6 +387,8 @@ pub struct AiPanel {
     pub todo: crate::todo::TodoList,
     /// Paused or running `native/code` execution awaiting a write approval.
     pub code_run: Option<crate::ai::codemode::Execution>,
+    /// Writes of the last code-mode execution that can still be rolled back.
+    pub code_rollback: Option<CodeRollback>,
     pub mention: Option<MentionPopup>,
     pub tool_map: std::collections::BTreeMap<String, (String, String)>,
     pub prompt_tokens: u64,
@@ -414,6 +424,7 @@ impl Default for AiPanel {
             attachments: Vec::new(),
             todo: crate::todo::TodoList::default(),
             code_run: None,
+            code_rollback: None,
             mention: None,
             tool_map: std::collections::BTreeMap::new(),
             prompt_tokens: 0,

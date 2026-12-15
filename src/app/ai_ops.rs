@@ -629,6 +629,7 @@ impl App {
         self.native_lsp = None;
         self.native_mcp = None;
         if let Some(execution) = self.state.ai.code_run.take() {
+            self.record_code_rollback(&execution);
             let waiting = AiWaiting {
                 id: execution.id.clone(),
                 server: crate::native::SERVER.to_string(),
@@ -1001,6 +1002,7 @@ impl App {
         self.state.ai.pending.clear();
         self.state.ai.waiting = None;
         self.state.ai.code_run = None;
+        self.state.ai.code_rollback = None;
         self.state.ai.checkpoint = None;
         self.ai_session_appended = 0;
         self.state.ai.rounds = 0;
@@ -1324,6 +1326,7 @@ impl App {
         self.state.ai.pending.clear();
         self.state.ai.waiting = None;
         self.state.ai.code_run = None;
+        self.state.ai.code_rollback = None;
         self.state.ai.checkpoint = None;
         self.state.ai.last_prompt_tokens = 0;
         self.state.ai.rounds = 0;
@@ -1430,6 +1433,7 @@ impl App {
         self.state.ai.pending.clear();
         self.state.ai.waiting = None;
         self.state.ai.code_run = None;
+        self.state.ai.code_rollback = None;
         self.state.ai.checkpoint = None;
         self.state.ai.rounds = 0;
         self.state.ai.queued_question = None;
@@ -1550,6 +1554,7 @@ impl App {
         self.state.ai.pending.clear();
         self.state.ai.waiting = None;
         self.state.ai.code_run = None;
+        self.state.ai.code_rollback = None;
         self.state.ai.rounds = 0;
         self.ai_compacted = false;
         self.ai_compact_dropped = None;
@@ -3794,16 +3799,19 @@ impl App {
                 approved,
             )
         };
-        let failure = self.apply_code_effects(effects);
+        let (failure, applied) = self.apply_code_effects(effects);
+        execution.applied.extend(applied);
         match outcome {
             crate::ai::codemode::Outcome::Done(text) => {
                 let result = match failure {
                     Some(error) => Err(error),
                     None => Ok(text),
                 };
+                self.record_code_rollback(&execution);
                 self.finish_code(execution.id, result);
             }
             crate::ai::codemode::Outcome::Failed(error) => {
+                self.record_code_rollback(&execution);
                 self.finish_code(execution.id, Err(failure.unwrap_or(error)));
             }
             crate::ai::codemode::Outcome::Paused(pending) => {
@@ -3849,6 +3857,7 @@ impl App {
         let Some(execution) = self.state.ai.code_run.take() else {
             return;
         };
+        self.record_code_rollback(&execution);
         let Some(pending) = execution.paused else {
             self.finish_code(execution.id, Err("code: no pending action".to_string()));
             return;
@@ -3920,7 +3929,21 @@ impl App {
         self.dirty = true;
     }
 
-    fn apply_code_effects(&mut self, effects: crate::ai::codemode::Effects) -> Option<String> {
+    fn record_code_rollback(&mut self, execution: &crate::ai::codemode::Execution) {
+        if execution.applied.is_empty() {
+            return;
+        }
+        self.state.ai.code_rollback = Some(crate::state::CodeRollback {
+            id: execution.id.clone(),
+            writes: execution.applied.clone(),
+        });
+    }
+
+    fn apply_code_effects(
+        &mut self,
+        effects: crate::ai::codemode::Effects,
+    ) -> (Option<String>, Vec<(String, String)>) {
+        let applied = effects.applied;
         for undo in effects.undo {
             self.native_undo.push(undo);
         }
@@ -3953,7 +3976,7 @@ impl App {
                 failure.get_or_insert(format!("reload after write: {error}"));
             }
         }
-        failure
+        (failure, applied)
     }
 
     fn code_pause_call(pending: &crate::ai::codemode::Pending) -> AiToolCall {
@@ -5804,6 +5827,94 @@ impl App {
             }
             Err(error) => Err(error),
         }
+    }
+
+    /// Revert the writes of the last code-mode execution in reverse order. The
+    /// native undo stack must still end with exactly those writes.
+    pub(crate) fn rollback_code_writes(&mut self) {
+        let Some(record) = self.state.ai.code_rollback.clone() else {
+            self.notify("no code execution to roll back");
+            return;
+        };
+        let count = record.writes.len();
+        let matching = self.native_undo.len() >= count
+            && self.native_undo[self.native_undo.len() - count..]
+                .iter()
+                .zip(record.writes.iter())
+                .all(|(undo, (raw, after))| {
+                    undo.raw == *raw && crate::native::snapshot(&undo.after) == *after
+                });
+        if !matching {
+            self.state
+                .ai
+                .entries
+                .push("[rollback] refused: undo stack changed".to_string());
+            self.notify("native undo stack changed; rollback refused");
+            self.dirty = true;
+            return;
+        }
+
+        let root = self.state.explorer.root.clone();
+        let mut reverted = 0;
+        let mut failure = None;
+        let mut paths = Vec::new();
+        for index in (0..count).rev() {
+            let Some(undo) = self.native_undo.pop() else {
+                break;
+            };
+            match crate::native::undo_edit(&root, &undo) {
+                Ok(path) => {
+                    paths.push(path);
+                    reverted += 1;
+                }
+                Err(error) => {
+                    self.native_undo.push(undo);
+                    failure = Some(format!("stopped at write {}: {error}", index + 1));
+                    break;
+                }
+            }
+        }
+
+        let remaining = count - reverted;
+        if remaining == 0 {
+            self.state.ai.code_rollback = None;
+        } else if let Some(record) = self.state.ai.code_rollback.as_mut() {
+            record.writes.truncate(remaining);
+        }
+
+        let reload: Vec<_> = self
+            .state
+            .documents
+            .values()
+            .filter_map(|document| {
+                let path = document.path.as_deref()?;
+                paths
+                    .iter()
+                    .any(|target| super::same_path(path, target))
+                    .then_some(document.id)
+            })
+            .collect();
+        for id in reload {
+            if let Err(error) = self.reload_document(id) {
+                failure.get_or_insert(format!("reload after rollback: {error}"));
+            }
+        }
+
+        let message = match failure {
+            Some(error) => format!("[rollback] {reverted}/{count} write(s) reverted; {error}"),
+            None => format!("[rollback] {reverted} write(s) reverted"),
+        };
+        crate::logging::event(
+            "code_rollback",
+            json!({"execution": &record.id, "reverted": reverted, "total": count}),
+        );
+        self.state.ai.entries.push(message);
+        self.notify(if reverted == count {
+            format!("rolled back {count} write(s)")
+        } else {
+            format!("rolled back {reverted}/{count} write(s); see the transcript")
+        });
+        self.dirty = true;
     }
 
     pub(crate) fn undo_ai_edit(&mut self) {

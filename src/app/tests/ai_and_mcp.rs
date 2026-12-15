@@ -5636,3 +5636,119 @@ fn code_mode_escape_denies_the_pending_write() {
     assert!(!dir.join("new.txt").exists());
     std::fs::remove_dir_all(&dir).ok();
 }
+
+fn grant_code_write(app: &mut crate::app::App, name: &str) {
+    let target = app
+        .ai_call_target(&serde_json::json!({"path": name}))
+        .expect("target");
+    app.state
+        .ai
+        .session_grants
+        .insert(crate::ai::approval::grant_key(
+            crate::native::SERVER,
+            "write_file",
+            Some(target.as_str()),
+        ));
+}
+
+#[test]
+fn code_mode_rollback_reverts_the_last_execution() {
+    let (mut app, dir) = fixture("needle\n");
+    grant_code_write(&mut app, "one.txt");
+    grant_code_write(&mut app, "two.txt");
+    run_code(
+        &mut app,
+        "tools.write_file({path = 'one.txt', content = '1'})\n\
+return tools.write_file({path = 'two.txt', content = '2'})",
+    )
+    .expect("script completes");
+    assert!(dir.join("one.txt").exists());
+    assert!(dir.join("two.txt").exists());
+    assert_eq!(
+        app.state
+            .ai
+            .code_rollback
+            .as_ref()
+            .expect("rollback record")
+            .writes
+            .len(),
+        2
+    );
+
+    app.dispatch(Command::AiCodeRollback).expect("rollback");
+    assert!(!dir.join("one.txt").exists());
+    assert!(!dir.join("two.txt").exists());
+    assert!(app.state.ai.code_rollback.is_none());
+    assert!(app.native_undo.is_empty());
+    assert!(
+        app.state
+            .ai
+            .entries
+            .iter()
+            .any(|entry| entry.contains("[rollback] 2 write(s) reverted")),
+        "{:?}",
+        app.state.ai.entries
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn code_mode_rollback_refuses_after_a_manual_undo() {
+    let (mut app, dir) = fixture("needle\n");
+    grant_code_write(&mut app, "one.txt");
+    grant_code_write(&mut app, "two.txt");
+    run_code(
+        &mut app,
+        "tools.write_file({path = 'one.txt', content = '1'})\n\
+return tools.write_file({path = 'two.txt', content = '2'})",
+    )
+    .expect("script completes");
+    app.undo_ai_edit();
+    assert!(!dir.join("two.txt").exists());
+
+    app.dispatch(Command::AiCodeRollback).expect("rollback");
+    assert!(
+        dir.join("one.txt").exists(),
+        "refused rollback must not write"
+    );
+    assert!(app.state.ai.code_rollback.is_some());
+    assert!(
+        app.state
+            .ai
+            .entries
+            .iter()
+            .any(|entry| entry.contains("[rollback] refused")),
+        "{:?}",
+        app.state.ai.entries
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn code_mode_rollback_covers_writes_before_a_denied_pause() {
+    let (mut app, dir) = fixture("needle\n");
+    grant_code_write(&mut app, "one.txt");
+    start_code(
+        &mut app,
+        "code",
+        "tools.write_file({path = 'one.txt', content = '1'})\n\
+return tools.write_file({path = 'two.txt', content = '2'})",
+    );
+    assert!(app.state.ai.code_run.is_some(), "second write pauses");
+    assert!(dir.join("one.txt").exists());
+    app.deny_code_pause();
+    assert_eq!(
+        app.state
+            .ai
+            .code_rollback
+            .as_ref()
+            .expect("rollback record")
+            .writes
+            .len(),
+        1
+    );
+
+    app.dispatch(Command::AiCodeRollback).expect("rollback");
+    assert!(!dir.join("one.txt").exists());
+    std::fs::remove_dir_all(&dir).ok();
+}

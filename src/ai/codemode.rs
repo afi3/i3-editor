@@ -58,6 +58,8 @@ pub struct Effects {
     pub previews: Vec<String>,
     /// Human-readable `tool path` lines, one per applied write.
     pub writes: Vec<String>,
+    /// `(raw path, after snapshot)` per applied write, in call order.
+    pub applied: Vec<(String, String)>,
 }
 
 /// Result of one pass over a script.
@@ -100,6 +102,8 @@ pub struct Execution {
     steps: Vec<Step>,
     values: Vec<StepValue>,
     writes: usize,
+    /// Applied writes so the host can offer a rollback.
+    pub applied: Vec<(String, String)>,
 }
 
 impl Execution {
@@ -111,6 +115,7 @@ impl Execution {
             steps: Vec::new(),
             values: Vec::new(),
             writes: 0,
+            applied: Vec::new(),
         }
     }
 }
@@ -416,6 +421,9 @@ fn execute_pass(code: &str, pass: &Pass) -> Result<String, String> {
                             .previews
                             .push(super::truncate_text(&write.preview, preview_chars));
                         effects.writes.push(format!("{name} {target}"));
+                        effects
+                            .applied
+                            .push((write.undo.raw.clone(), native::snapshot(&write.undo.after)));
                         effects.undo.push(write.undo);
                         if let Some(path) = write.path {
                             effects.reload.push(path);
@@ -897,6 +905,8 @@ return wrote .. '\\n' .. tools.read_file({path = 'a.txt'})",
             "bye\n"
         );
         assert_eq!(effects.undo.len(), 1);
+        assert_eq!(effects.applied.len(), 1);
+        assert_eq!(effects.applied[0].0, "a.txt");
         assert!(exec.paused.is_none());
     }
 

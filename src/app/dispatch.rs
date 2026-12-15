@@ -81,6 +81,7 @@ impl App {
             | Command::AiAttachImage
             | Command::AiClearContext
             | Command::AiUndoEdit
+            | Command::AiCodeRollback
             | Command::AiBackground
             | Command::AiObjectiveAdd
             | Command::AiObjectives
@@ -169,6 +170,7 @@ impl App {
             Command::AiAttachImage => self.attach_ai_image(),
             Command::AiClearContext => self.clear_ai_context(),
             Command::AiUndoEdit => self.undo_ai_edit(),
+            Command::AiCodeRollback => self.rollback_code_writes(),
             Command::AiIndexProject => self.index_ai_context(),
             Command::AiContextFiles => self.open_ai_context_files(),
             Command::SkillInstall => self.open_skill_install(),

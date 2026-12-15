@@ -95,6 +95,7 @@ pub enum Command {
     AiAttachImage,
     AiClearContext,
     AiUndoEdit,
+    AiCodeRollback,
     AiBackground,
     AiObjectiveAdd,
     AiObjectives,
@@ -232,6 +233,7 @@ impl Command {
                 | Command::Backspace
                 | Command::DeleteForward
                 | Command::AiUndoEdit
+                | Command::AiCodeRollback
         )
     }
 
@@ -379,6 +381,10 @@ impl Command {
             Command::AiAttachImage => ("ai_attach_image", "Attach an image file to the AI panel"),
             Command::AiClearContext => ("ai_clear_context", "Clear pending AI attachments"),
             Command::AiUndoEdit => ("ai_undo_edit", "Undo the last native AI edit"),
+            Command::AiCodeRollback => (
+                "ai_code_rollback",
+                "Roll back the last code-mode script writes",
+            ),
             Command::AiBackground => ("ai_background", "Start a read-only background agent"),
             Command::AiIndexProject => ("ai_index_project", "Build the workspace metadata index"),
             Command::AiContextFiles => {
@@ -503,6 +509,7 @@ impl Command {
             | Command::AiAttachImage
             | Command::AiClearContext
             | Command::AiUndoEdit
+            | Command::AiCodeRollback
             | Command::AiBackground
             | Command::AiObjectiveAdd
             | Command::AiObjectives
@@ -794,6 +801,7 @@ impl Command {
             Command::AiAttachImage,
             Command::AiClearContext,
             Command::AiUndoEdit,
+            Command::AiCodeRollback,
             Command::AiBackground,
             Command::AiObjectiveAdd,
             Command::AiObjectives,
@@ -1004,6 +1012,7 @@ mod tests {
             Command::AiAttachImage,
             Command::AiClearContext,
             Command::AiUndoEdit,
+            Command::AiCodeRollback,
             Command::AiBackground,
             Command::AiObjectiveAdd,
             Command::AiObjectives,

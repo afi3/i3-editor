@@ -953,7 +953,8 @@ The harness also exposes built-in tools, independent of MCP:
   mode and background agents reject writes instead of asking. Every applied
   write records undo state, reloads open buffers, and shows its diff in the
   transcript, with at most 16 writes per execution. `read_file` and write
-  targets reject dirty buffers like the direct tools.
+  targets reject dirty buffers like the direct tools, and `ai_code_rollback`
+  reverts the writes of the last script that wrote.
 - `native/git_status {}` returns porcelain `XY path` entries for the repository
   containing the workspace root, or `working tree clean`.
 - `native/git_diff {"path"?: "...", "staged"?: false}` returns a unified diff for
@@ -1036,6 +1037,11 @@ The harness also exposes built-in tools, independent of MCP:
   background agent needs `background_auto_tools` to run it without asking.
 - After a Rust edit, a bounded background `cargo check` result is attached to
   the tool response; it does not block the UI.
+- `ai_code_rollback` reverts the writes of the last code-mode script in reverse
+  order. It refuses when the native undo stack no longer ends with exactly those
+  writes, so a manual `ai_undo_edit` or a direct edit in between cannot make it
+  revert someone else's change. Created files are removed; a file that changed
+  after the script stops the rollback and is reported in the transcript.
 - `ai_undo_edit` restores the last native edit when the file still matches the
   post-edit snapshot. Undo is refused after further external or manual changes.
   `native/read_file`, `native/search`, and `native/edit_file` are visible even
