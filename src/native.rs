@@ -34,7 +34,7 @@ pub fn capability(tool: &str) -> &'static str {
     match tool {
         "read_file" | "list_dir" | "search" | "read_output" | "git_status" | "git_diff"
         | "git_log" | "lsp_diagnostics" | "lsp_hover" | "lsp_definition" | "lsp_references"
-        | "memory_read" | "todo" => "read-only",
+        | "memory_read" | "todo" | "code" => "read-only",
         "git_stage" | "git_unstage" | "memory_write" => "write",
         "edit_file" | "write_file" | "verify" | "task" | "tasks" | "git_commit" => "destructive",
         _ => "unknown",
@@ -54,6 +54,15 @@ pub fn description(tool: &str) -> &'static str {
         "git_status" => "Show porcelain status for the repository",
         "git_diff" => "Show a unified diff for one path or the whole work tree",
         "git_log" => "Show recent commits",
+        "code" => {
+            "Run a Lua script that composes read-only tools in one call. Globals: \
+tools.read_file{path, start_line?, end_line?}, tools.list_dir{path?, depth?, max_entries?, show_hidden?}, \
+tools.search{query, glob?, show_hidden?, case_sensitive?, max_results?}, tools.read_output{id, start_line?, end_line?}, \
+tools.git_status{}, tools.git_diff{path?, staged?}, tools.git_log{limit?}, tools.memory_read{}. \
+Each returns text; a failed call raises a Lua error, so wrap it with pcall to continue. \
+Use print(...) for intermediate output and return a string or table as the answer. \
+Bounded by a 5 second budget, 128 tool calls, and 64 MiB. No writes, shell, network, io, or os."
+        }
         "git_stage" => "Stage one path in the repository",
         "git_unstage" => "Unstage one path in the repository",
         "git_commit" => "Commit the staged changes with a message",
@@ -106,6 +115,7 @@ pub fn tools() -> Vec<(&'static str, Value)> {
         ("write_file", write_file_schema()),
         ("search", search_schema()),
         ("read_output", read_output_schema()),
+        ("code", code_schema()),
         ("git_status", git_status_schema()),
         ("git_diff", git_diff_schema()),
         ("git_log", git_log_schema()),
@@ -235,6 +245,16 @@ fn read_output_schema() -> Value {
             "end_line": {"type": "integer", "description": "Last 1-based line, inclusive"}
         },
         "required": ["id"]
+    })
+}
+
+fn code_schema() -> Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": {
+            "code": {"type": "string", "description": "Lua script body; call tools.<name>({...}) and return the final string or table"}
+        },
+        "required": ["code"]
     })
 }
 

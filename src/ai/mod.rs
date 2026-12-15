@@ -54,6 +54,7 @@ mod stream;
 pub use stream::{StreamEvent, StreamTask, spawn_stream};
 pub mod approval;
 pub mod approval_cache;
+pub mod codemode;
 pub mod export;
 pub mod rules;
 pub mod session;

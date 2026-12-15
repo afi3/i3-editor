@@ -610,6 +610,55 @@ fn embeddings_come_back_in_input_order() {
 }
 
 #[test]
+fn the_code_tool_is_offered_and_composes_read_only_tools() {
+    let (mut app, dir) = fixture("needle\n");
+    let tools = app.ai_tool_definitions();
+    assert!(
+        tools
+            .iter()
+            .any(|tool| tool["function"]["name"] == "native__code"),
+        "{tools:?}"
+    );
+    assert_eq!(crate::native::capability("code"), "read-only");
+    let root = app.state.explorer.root.clone();
+    let call = AiToolCall {
+        id: "code".to_string(),
+        server: crate::native::SERVER.to_string(),
+        tool: "code".to_string(),
+        capability: "read-only".to_string(),
+        arguments: serde_json::json!({
+            "code": "local hits = tools.search({query = 'needle'})\nreturn hits"
+        }),
+    };
+    let output = app.run_native_tool(&root, &call).expect("code runs");
+    assert!(output.contains("needle"), "{output}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn code_mode_rejects_a_dirty_buffer() {
+    let (mut app, dir) = fixture("needle\n");
+    for document in app.state.documents.values_mut() {
+        document.dirty = true;
+    }
+    let root = app.state.explorer.root.clone();
+    let call = AiToolCall {
+        id: "code".to_string(),
+        server: crate::native::SERVER.to_string(),
+        tool: "code".to_string(),
+        capability: "read-only".to_string(),
+        arguments: serde_json::json!({
+            "code": "return tools.read_file({path = 'note.txt'})"
+        }),
+    };
+    let error = app
+        .run_native_tool(&root, &call)
+        .expect_err("dirty buffer is rejected");
+    assert!(error.contains("unsaved changes"), "{error}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn the_native_search_tool_needs_no_path_argument() {
     let (mut app, dir) = fixture("needle in the haystack\n");
     let call = crate::state::AiToolCall {

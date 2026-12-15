@@ -5356,6 +5356,16 @@ impl App {
             return crate::native::read_output(&call.arguments);
         }
         let git = self.state.config.git.binary.clone();
+        if call.tool == "code" {
+            let dirty: Vec<std::path::PathBuf> = self
+                .state
+                .documents
+                .values()
+                .filter(|document| document.dirty)
+                .filter_map(|document| document.path.clone())
+                .collect();
+            return crate::ai::codemode::run(root, &git, &dirty, &call.arguments);
+        }
         if call.tool == "git_status" {
             return crate::native::git_status(&git, root);
         }
