@@ -554,6 +554,19 @@ fn execute_pass(code: &str, pass: &Pass) -> Result<String, String> {
                 result
             })?;
         codemode.set("run", run_snippet)?;
+        let search_snippets = pass.snippets;
+        let search = scope.create_function(move |lua, query: String| {
+            json_to_value(lua, &search_value(&query, search_snippets))
+        })?;
+        codemode.set("search", search)?;
+        let describe_snippets = pass.snippets;
+        let describe = scope.create_function(move |lua, name: String| {
+            match describe_value(&name, describe_snippets) {
+                Ok(value) => json_to_value(lua, &value),
+                Err(error) => Err(mlua::Error::runtime(error)),
+            }
+        })?;
+        codemode.set("describe", describe)?;
         globals.set("codemode", codemode)?;
 
         lua.load(code).set_name("codemode").eval::<Value>()
@@ -828,6 +841,7 @@ fn json_to_value(lua: &Lua, value: &Json) -> mlua::Result<Value> {
 pub struct Snippet {
     pub name: String,
     pub description: Option<String>,
+    pub input: Option<Json>,
     pub source: String,
 }
 
@@ -887,6 +901,7 @@ fn load_snippets_from(dirs: &[PathBuf]) -> Snippets {
                 Snippet {
                     name: name.to_string(),
                     description: snippet_description(&source),
+                    input: snippet_input(&source),
                     source,
                 },
             );
@@ -917,6 +932,96 @@ fn snippet_description(source: &str) -> Option<String> {
         short.push('…');
     }
     Some(short)
+}
+
+fn snippet_input(source: &str) -> Option<Json> {
+    for line in source.lines().take(8) {
+        let Some(rest) = line.trim().strip_prefix("--") else {
+            continue;
+        };
+        let Some(raw) = rest.trim().strip_prefix("input:") else {
+            continue;
+        };
+        return serde_json::from_str(raw.trim()).ok();
+    }
+    None
+}
+
+fn tool_schema(name: &str) -> Option<Json> {
+    native::tools()
+        .into_iter()
+        .find(|(tool, _)| *tool == name)
+        .map(|(_, schema)| schema)
+}
+
+fn search_score(query: &str, name: &str, description: &str) -> u8 {
+    if query.is_empty() {
+        return 1;
+    }
+    if name.to_lowercase().contains(query) {
+        2
+    } else if description.to_lowercase().contains(query) {
+        1
+    } else {
+        0
+    }
+}
+
+fn search_value(query: &str, snippets: &Snippets) -> Json {
+    let query = query.trim().to_lowercase();
+    let mut hits: Vec<(u8, String, Json)> = Vec::new();
+    for &name in TOOLS.iter().chain(WRITE_TOOLS) {
+        let description = native::description(name);
+        let score = search_score(&query, name, description);
+        if score > 0 {
+            hits.push((
+                score,
+                name.to_string(),
+                serde_json::json!({
+                    "kind": "tool",
+                    "name": name,
+                    "description": description
+                }),
+            ));
+        }
+    }
+    for snippet in &snippets.entries {
+        let description = snippet.description.clone().unwrap_or_default();
+        let score = search_score(&query, &snippet.name, &description);
+        if score > 0 {
+            hits.push((
+                score,
+                snippet.name.clone(),
+                serde_json::json!({
+                    "kind": "snippet",
+                    "name": snippet.name,
+                    "description": description
+                }),
+            ));
+        }
+    }
+    hits.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    Json::Array(hits.into_iter().take(20).map(|(_, _, hit)| hit).collect())
+}
+
+fn describe_value(name: &str, snippets: &Snippets) -> Result<Json, String> {
+    if TOOLS.contains(&name) || WRITE_TOOLS.contains(&name) {
+        return Ok(serde_json::json!({
+            "kind": "tool",
+            "name": name,
+            "description": native::description(name),
+            "parameters": tool_schema(name).unwrap_or(Json::Null)
+        }));
+    }
+    if let Some(snippet) = snippets.entries.iter().find(|snippet| snippet.name == name) {
+        return Ok(serde_json::json!({
+            "kind": "snippet",
+            "name": snippet.name,
+            "description": snippet.description,
+            "input": snippet.input
+        }));
+    }
+    Err(format!("unknown tool or snippet '{name}'"))
 }
 
 /// Tool description with the snippet names the model can call.
@@ -1429,6 +1534,49 @@ end)",
             "{:?}",
             snippets.skipped
         );
+    }
+
+    #[test]
+    fn search_and_describe_cover_tools_and_snippets() {
+        let dir = workspace();
+        add_snippet(
+            &dir,
+            "greet",
+            "-- greet\n-- input: {\"name\":\"string\"}\nreturn function(input) return input.name end\n",
+        );
+        let mut exec = Execution::new(
+            "code",
+            "local names = {}\nfor _, hit in ipairs(codemode.search('read')) do names[#names + 1] = hit.name end\nlocal tool = codemode.describe('read_file')\nlocal snippet = codemode.describe('greet')\nreturn { names = names, parameters = tool.parameters ~= nil, input = snippet.input }",
+        );
+        let output = text(pass(&dir, &mut exec, &deny).0).expect("runs");
+        assert!(output.contains("read_file"), "{output}");
+        assert!(output.contains("read_output"), "{output}");
+        assert!(output.contains("\"parameters\": true"), "{output}");
+        assert!(output.contains("\"name\": \"string\""), "{output}");
+    }
+
+    #[test]
+    fn search_matches_snippet_descriptions() {
+        let dir = workspace();
+        add_snippet(
+            &dir,
+            "greet",
+            "-- greet the caller\nreturn function() end\n",
+        );
+        let mut exec = Execution::new(
+            "code",
+            "local hits = codemode.search('caller')\nreturn hits[1].name",
+        );
+        let output = text(pass(&dir, &mut exec, &deny).0).expect("runs");
+        assert_eq!(output, "greet");
+    }
+
+    #[test]
+    fn unknown_describes_are_errors() {
+        let dir = workspace();
+        let mut exec = Execution::new("code", "return codemode.describe('nope')");
+        let error = text(pass(&dir, &mut exec, &deny).0).expect_err("unknown");
+        assert!(error.contains("unknown tool or snippet 'nope'"), "{error}");
     }
 
     #[test]

@@ -942,7 +942,9 @@ The harness also exposes built-in tools, independent of MCP:
   `os`, `package`, shell, or network access. `print(...)` collects log lines and
   `return` yields a string verbatim or a table as JSON. Scripts are bounded by a
   5 second budget, 128 tool calls, and 64 MiB; failed calls raise Lua errors, so
-  use `pcall` to continue. The tool is read-only tier and never approves a write
+  use `pcall` to continue. `codemode.search(query)` lists tools and snippets with
+  one-line descriptions, and `codemode.describe(name)` returns a tool's parameter
+  schema or a snippet's input schema. The tool is read-only tier and never approves a write
   itself. A write whose target is not already approved pauses the script and
   asks in the transcript: `y` resumes for that call, `a`/`A`/`d`/`D` remember a
   session or permanent file/folder grant, and `n`/`Esc` ends the call with an
@@ -1085,7 +1087,9 @@ return function(input)
 end
 ```
 
-The first line becomes the description when it starts with `--`. Names use
+The first line becomes the description when it starts with `--`; an optional
+`-- input: {"query":"string"}` line documents the input schema returned by
+`codemode.describe(name)`. Names use
 `A-Za-z0-9_-` up to 40 characters; files are capped at 64 KiB and the harness
 loads at most 64 snippets. Valid snippets are listed in the `native/code` tool
 description, and `codemode.run` may nest up to eight levels. Snippets execute in
