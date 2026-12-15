@@ -948,8 +948,13 @@ The harness also exposes built-in tools, independent of MCP:
 - `native/code {"code": "..."}` runs a Lua script that composes the synchronous
   native tools in one call. The sandbox exposes `tools.<name>({...})` for
   `read_file`, `list_dir`, `search`, `read_output`, `git_status`, `git_diff`,
-  `git_log`, `memory_read`, `write_file`, and `edit_file`; there is no `io`,
-  `os`, `package`, shell, or network access. `print(...)` collects log lines and
+  `git_log`, `memory_read`, `write_file`, and `edit_file`, plus the
+  host-answered `todo`, `lsp_diagnostics`, `git_stage`, `git_unstage`, and
+  `memory_write`; those five run on the editor thread while the worker waits,
+  so they see live diagnostics and the pinned checklist. The request tools
+  (`verify`, `git_commit`, `task`/`tasks`, LSP navigation, and MCP) are not
+  available inside a script. There is no `io`, `os`, `package`, shell, or
+  network access. `print(...)` collects log lines and
   `return` yields a string verbatim or a table as JSON. Scripts are bounded by a
   5 second budget, 128 tool calls, and 64 MiB; failed calls raise Lua errors, so
   use `pcall` to continue. `codemode.search(query)` lists tools and snippets with
@@ -967,7 +972,9 @@ The harness also exposes built-in tools, independent of MCP:
   runs; streamed lines are not repeated in the tool result. Esc cancels a
   running pass. Plan mode and background agents reject writes instead of asking. Every applied
   write records undo state, reloads open buffers, and shows its diff in the
-  transcript, with at most 16 writes per execution. `read_file` and write
+  transcript, with at most 16 writes per execution. Host-answered writes need
+  the same approval but leave no file undo, so `ai_code_rollback` never reverts
+  them. `read_file` and write
   targets reject dirty buffers like the direct tools, and `ai_code_rollback`
   reverts the writes of the last script that wrote. With `persist_history`
   enabled, a paused script is saved to the workspace AI directory and restored

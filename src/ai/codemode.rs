@@ -41,6 +41,13 @@ pub const TOOLS: &[&str] = &[
 /// Write tools a script may call after the host policy approves the target.
 pub const WRITE_TOOLS: &[&str] = &["write_file", "edit_file"];
 
+/// Native tools the host thread answers during a pass; they touch no file
+/// content, so a pass does not record them as file writes.
+pub const HOST_READS: &[&str] = &["todo", "lsp_diagnostics"];
+
+/// Host-answered tools whose effects need the same approval as a file write.
+pub const HOST_WRITES: &[&str] = &["git_stage", "git_unstage", "memory_write"];
+
 const PAUSE: &str = "codemode: paused for approval";
 const TIME_BUDGET: Duration = Duration::from_secs(5);
 const MAX_TOOL_CALLS: usize = 128;
@@ -184,9 +191,14 @@ struct PassLog {
     in_step: bool,
 }
 
+/// Answers a host-answered tool call; the worker waits for the result.
+pub type HostCall<'a> = dyn Fn(&str, &Json) -> Result<String, String> + 'a;
+
 /// Host callbacks for one pass.
 pub struct Frontend<'a> {
     pub policy: &'a dyn Fn(&str, &str) -> Permission,
+    /// Answers host-answered tools (`HOST_READS`/`HOST_WRITES`); `None` denies.
+    pub host: Option<&'a HostCall<'a>>,
     /// When set, print lines are streamed to the host and left out of the result.
     pub log: Option<&'a dyn Fn(&str)>,
     pub cancel: Arc<AtomicBool>,
@@ -198,6 +210,7 @@ struct Pass<'a> {
     dirty: &'a [PathBuf],
     preview_chars: usize,
     policy: &'a dyn Fn(&str, &str) -> Permission,
+    host: Option<&'a HostCall<'a>>,
     stream: Option<&'a dyn Fn(&str)>,
     cancel: Arc<AtomicBool>,
     log: &'a Rc<RefCell<PassLog>>,
@@ -219,6 +232,7 @@ pub fn run(
 ) -> (Outcome, Effects) {
     let frontend = Frontend {
         policy,
+        host: None,
         log: None,
         cancel: Arc::new(AtomicBool::new(false)),
     };
@@ -268,6 +282,7 @@ pub fn run_with(
         dirty,
         preview_chars,
         policy: frontend.policy,
+        host: frontend.host,
         stream: frontend.log,
         cancel: Arc::clone(&frontend.cancel),
         log: &log,
@@ -365,12 +380,13 @@ fn execute_pass(code: &str, pass: &Pass) -> Result<String, String> {
         })?;
         globals.set("print", print)?;
         let tools = lua.create_table()?;
-        for &name in TOOLS {
+        for &name in TOOLS.iter().chain(HOST_READS) {
             let tool_root = pass.root;
             let tool_git = pass.git;
             let tool_dirty = Rc::clone(&dirty);
             let tool_calls = Rc::clone(&calls);
             let tool_log = Rc::clone(pass.log);
+            let tool_host = pass.host;
             let call = scope.create_function(move |_, arguments: Value| {
                 charge(&tool_calls)?;
                 if tool_log.borrow().paused {
@@ -387,7 +403,14 @@ fn execute_pass(code: &str, pass: &Pass) -> Result<String, String> {
                 {
                     return result.map_err(mlua::Error::runtime);
                 }
-                let result = call_tool(name, tool_root, tool_git, &tool_dirty, &arguments);
+                let result = if HOST_READS.contains(&name) {
+                    match tool_host {
+                        Some(host) => host(name, &arguments),
+                        None => Err(format!("{name} is not available in this pass")),
+                    }
+                } else {
+                    call_tool(name, tool_root, tool_git, &tool_dirty, &arguments)
+                };
                 if tool_log.borrow().in_step {
                     return result.map_err(mlua::Error::runtime);
                 }
@@ -402,13 +425,14 @@ fn execute_pass(code: &str, pass: &Pass) -> Result<String, String> {
             })?;
             tools.set(name, call)?;
         }
-        for &name in WRITE_TOOLS {
+        for &name in WRITE_TOOLS.iter().chain(HOST_WRITES) {
             let tool_root = pass.root;
             let tool_dirty = Rc::clone(&dirty);
             let tool_calls = Rc::clone(&calls);
             let tool_log = Rc::clone(pass.log);
             let tool_effects = Rc::clone(pass.effects);
             let tool_policy = pass.policy;
+            let tool_host = pass.host;
             let preview_chars = pass.preview_chars;
             let call = scope.create_function(move |_, arguments: Value| {
                 charge(&tool_calls)?;
@@ -421,7 +445,11 @@ fn execute_pass(code: &str, pass: &Pass) -> Result<String, String> {
                         "writes are not allowed inside codemode.step",
                     ));
                 }
-                let target = path_argument(&arguments);
+                let target = if name == "memory_write" {
+                    crate::ai::rules::MEMORY_FILE.to_string()
+                } else {
+                    path_argument(&arguments)
+                };
                 let call = canonical(&arguments);
                 if let Some(result) = {
                     let mut log = tool_log.borrow_mut();
@@ -429,7 +457,8 @@ fn execute_pass(code: &str, pass: &Pass) -> Result<String, String> {
                 } {
                     return result.map_err(mlua::Error::runtime);
                 }
-                reject_dirty(tool_root, &arguments, &tool_dirty).map_err(mlua::Error::runtime)?;
+                reject_write_target(name, tool_root, &arguments, &tool_dirty)
+                    .map_err(mlua::Error::runtime)?;
                 let approved = {
                     let mut log = tool_log.borrow_mut();
                     if log.writes >= MAX_WRITES {
@@ -475,6 +504,18 @@ fn execute_pass(code: &str, pass: &Pass) -> Result<String, String> {
                         });
                         return Err(mlua::Error::runtime(reason));
                     }
+                }
+                if HOST_WRITES.contains(&name) {
+                    return host_write(
+                        name,
+                        &target,
+                        &call,
+                        &arguments,
+                        tool_host,
+                        &tool_log,
+                        &tool_effects,
+                    )
+                    .map_err(mlua::Error::runtime);
                 }
                 match apply_write(name, tool_root, &tool_dirty, &arguments) {
                     Ok(write) => {
@@ -761,6 +802,41 @@ struct WriteOutcome {
     path: Option<PathBuf>,
 }
 
+/// Run an approved host-answered write and record it like any other step.
+fn host_write(
+    name: &str,
+    target: &str,
+    call: &str,
+    arguments: &Json,
+    host: Option<&HostCall>,
+    log: &Rc<RefCell<PassLog>>,
+    effects: &Rc<RefCell<Effects>>,
+) -> Result<String, String> {
+    let result = match host {
+        Some(host) => host(name, arguments),
+        None => Err(format!("{name} is not available in this pass")),
+    };
+    let mut log = log.borrow_mut();
+    let step = Step {
+        tool: name.to_string(),
+        target: target.to_string(),
+        call: call.to_string(),
+        result: match &result {
+            Ok(text) => Recorded::Ok(text.clone()),
+            Err(error) => Recorded::Err(error.clone()),
+        },
+    };
+    if result.is_ok() {
+        log.writes += 1;
+    }
+    log.fresh_steps.push(step);
+    drop(log);
+    if result.is_ok() {
+        effects.borrow_mut().writes.push(format!("{name} {target}"));
+    }
+    result
+}
+
 fn apply_write(
     name: &str,
     root: &Path,
@@ -787,6 +863,19 @@ fn apply_write(
         preview,
         path,
     })
+}
+
+/// A host write touches no open buffer, so only file writes check dirtiness.
+fn reject_write_target(
+    name: &str,
+    root: &Path,
+    arguments: &Json,
+    dirty: &[PathBuf],
+) -> Result<(), String> {
+    if HOST_WRITES.contains(&name) {
+        return Ok(());
+    }
+    reject_dirty(root, arguments, dirty)
 }
 
 /// Match `native/read_file` and `native/write_file`, which refuse a buffer with
@@ -1020,7 +1109,12 @@ fn search_score(query: &str, name: &str, description: &str) -> u8 {
 fn search_value(query: &str, snippets: &Snippets) -> Json {
     let query = query.trim().to_lowercase();
     let mut hits: Vec<(u8, String, Json)> = Vec::new();
-    for &name in TOOLS.iter().chain(WRITE_TOOLS) {
+    for &name in TOOLS
+        .iter()
+        .chain(WRITE_TOOLS)
+        .chain(HOST_READS)
+        .chain(HOST_WRITES)
+    {
         let description = native::description(name);
         let score = search_score(&query, name, description);
         if score > 0 {
@@ -1055,7 +1149,11 @@ fn search_value(query: &str, snippets: &Snippets) -> Json {
 }
 
 fn describe_value(name: &str, snippets: &Snippets) -> Result<Json, String> {
-    if TOOLS.contains(&name) || WRITE_TOOLS.contains(&name) {
+    if TOOLS.contains(&name)
+        || WRITE_TOOLS.contains(&name)
+        || HOST_READS.contains(&name)
+        || HOST_WRITES.contains(&name)
+    {
         return Ok(serde_json::json!({
             "kind": "tool",
             "name": name,
@@ -1281,7 +1379,7 @@ mod tests {
         let output = text(pass(&dir, &mut exec, &ask).0).expect("script runs");
         assert_eq!(
             output,
-            "edit_file,git_diff,git_log,git_status,list_dir,memory_read,read_file,read_output,search,write_file"
+            "edit_file,git_diff,git_log,git_stage,git_status,git_unstage,list_dir,lsp_diagnostics,memory_read,memory_write,read_file,read_output,search,todo,write_file"
         );
     }
 
@@ -1640,6 +1738,7 @@ end)",
         let policy = |_: &str, _: &str| Permission::Deny("reads only".to_string());
         let frontend = super::Frontend {
             policy: &policy,
+            host: None,
             log: Some(&log),
             cancel,
         };
@@ -1651,6 +1750,57 @@ end)",
     }
 
     #[test]
+    fn host_tools_run_on_the_host_and_gate_writes() {
+        let dir = workspace();
+        let seen = std::cell::RefCell::new(Vec::new());
+        let host = |tool: &str, _: &serde_json::Value| {
+            seen.borrow_mut().push(tool.to_string());
+            Ok(format!("{tool} done"))
+        };
+        let policy = |_: &str, _: &str| Permission::Ask;
+        let frontend = || super::Frontend {
+            policy: &policy,
+            host: Some(&host),
+            log: None,
+            cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        };
+        let mut exec = Execution::new(
+            "code",
+            "local a = tools.lsp_diagnostics({})\nreturn tools.memory_write({text = 'x'})",
+        );
+        let (outcome, _) =
+            super::run_with(&mut exec, dir.path(), "git", &[], 4000, &frontend(), false);
+        let pending = match outcome {
+            Outcome::Paused(pending) => pending,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(pending.tool, "memory_write");
+        assert_eq!(pending.target, crate::ai::rules::MEMORY_FILE);
+        assert_eq!(&*seen.borrow(), &["lsp_diagnostics".to_string()]);
+
+        let (outcome, effects) =
+            super::run_with(&mut exec, dir.path(), "git", &[], 4000, &frontend(), true);
+        assert!(matches!(outcome, Outcome::Done(_)), "{outcome:?}");
+        assert_eq!(
+            &*seen.borrow(),
+            &["lsp_diagnostics".to_string(), "memory_write".to_string()]
+        );
+        assert_eq!(effects.writes, vec!["memory_write MEMORY.md".to_string()]);
+        assert!(effects.undo.is_empty());
+        cleanup_workspace(&dir);
+    }
+
+    #[test]
+    fn host_tools_without_a_host_are_rejected() {
+        let dir = workspace();
+        let mut exec = Execution::new("code", "return tools.todo({items = {}})");
+        let error =
+            text(run(&mut exec, dir.path(), "git", &[], 4000, &ask, false).0).expect_err("no host");
+        assert!(error.contains("not available"), "{error}");
+        cleanup_workspace(&dir);
+    }
+
+    #[test]
     fn cancellation_stops_a_running_pass() {
         let dir = workspace();
         let mut exec = Execution::new("code", "while true do end");
@@ -1659,6 +1809,7 @@ end)",
         let log: Option<&dyn Fn(&str)> = None;
         let frontend = super::Frontend {
             policy: &policy,
+            host: None,
             log,
             cancel,
         };

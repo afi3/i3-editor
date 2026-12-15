@@ -6244,3 +6244,106 @@ fn ai_code_only_toggles_and_persists() {
     assert!(text.contains("code_only = false"), "{text}");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn code_scripts_read_diagnostics_and_update_the_todo() {
+    let (mut app, dir) = fixture("x\n");
+    let output = run_code(&mut app, "return tools.lsp_diagnostics({})").expect("diagnostics");
+    assert!(output.contains("no diagnostics"), "{output}");
+    let output = run_code(
+        &mut app,
+        "return tools.todo({items = {{text = 'wire host tools'}}})",
+    )
+    .expect("todo");
+    assert!(output.contains("todo: 0/1 done"), "{output}");
+    assert_eq!(app.state.ai.todo.total(), 1);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn code_mode_pauses_for_a_host_write() {
+    let (mut app, dir) = fixture("x\n");
+    start_code(
+        &mut app,
+        "host",
+        "return tools.memory_write({text = 'note'})",
+    );
+    let paused = app
+        .state
+        .ai
+        .code_run
+        .as_ref()
+        .and_then(|execution| execution.paused.as_ref())
+        .expect("host write is pending");
+    assert_eq!(paused.tool, "memory_write");
+    assert_eq!(paused.target, "MEMORY.md");
+    assert!(!dir.join("MEMORY.md").exists());
+
+    app.approve_code_pause(None);
+    settle_code(&mut app);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("MEMORY.md")).expect("memory file"),
+        "note\n"
+    );
+    assert!(app.native_undo.is_empty(), "host writes carry no file undo");
+    assert!(
+        app.state
+            .ai
+            .entries
+            .iter()
+            .any(|entry| entry == "[write] memory_write MEMORY.md"),
+        "{:?}",
+        app.state.ai.entries
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn code_scripts_stage_through_the_host_after_approval() {
+    use std::process::Command as Process;
+
+    if Process::new("git").arg("--version").output().is_err() {
+        eprintln!("skipping host git stage: git unavailable");
+        return;
+    }
+    let (mut app, dir) = fixture("needle\n");
+    let git = |args: &[&str]| {
+        let status = Process::new("git")
+            .args(args)
+            .current_dir(&dir)
+            .status()
+            .expect("git");
+        assert!(status.success(), "git {args:?}");
+    };
+    git(&["init", "-q"]);
+    git(&["config", "user.email", "test@example.com"]);
+    git(&["config", "user.name", "Test"]);
+
+    start_code(
+        &mut app,
+        "stage",
+        "return tools.git_stage({path = 'note.txt'})",
+    );
+    let paused = app
+        .state
+        .ai
+        .code_run
+        .as_ref()
+        .and_then(|execution| execution.paused.as_ref())
+        .expect("stage is pending");
+    assert_eq!(paused.tool, "git_stage");
+    assert_eq!(paused.target, "note.txt");
+
+    app.approve_code_pause(None);
+    settle_code(&mut app);
+    let (text, error) = last_tool_result(&app);
+    assert!(!error, "{text}");
+    assert!(text.contains("staged note.txt"), "{text}");
+    let staged = Process::new("git")
+        .args(["diff", "--cached", "--name-only"])
+        .current_dir(&dir)
+        .output()
+        .expect("git diff");
+    assert_eq!(String::from_utf8_lossy(&staged.stdout).trim(), "note.txt");
+    std::fs::remove_dir_all(&dir).ok();
+}

@@ -21,6 +21,12 @@ pub(crate) enum CodeEvent {
         target: String,
         reply: std::sync::mpsc::SyncSender<crate::ai::codemode::Permission>,
     },
+    /// A host-answered tool call; the worker blocks until the reply lands.
+    Host {
+        tool: String,
+        arguments: Value,
+        reply: std::sync::mpsc::SyncSender<std::result::Result<String, String>>,
+    },
     Finished(Box<FinishedCode>),
 }
 
@@ -3955,11 +3961,26 @@ impl App {
                     )
                 })
             };
+            let host_events = sender.clone();
+            let host = |tool: &str, arguments: &Value| {
+                let (reply, wait) = std::sync::mpsc::sync_channel(1);
+                let event = CodeEvent::Host {
+                    tool: tool.to_string(),
+                    arguments: arguments.clone(),
+                    reply,
+                };
+                if host_events.send(event).is_err() {
+                    return Err("the editor stopped this script".to_string());
+                }
+                wait.recv()
+                    .unwrap_or_else(|_| Err("the editor stopped this script".to_string()))
+            };
             let stream = |line: &str| {
                 let _ = log_events.send(CodeEvent::Log(line.to_string()));
             };
             let frontend = crate::ai::codemode::Frontend {
                 policy: &policy,
+                host: Some(&host),
                 log: Some(&stream),
                 cancel: worker_cancel,
             };
@@ -4031,6 +4052,15 @@ impl App {
                 }) => {
                     let decision = self.ai_code_write_allowed(&tool, &target);
                     let _ = reply.send(decision);
+                }
+                Poll::Event(CodeEvent::Host {
+                    tool,
+                    arguments,
+                    reply,
+                }) => {
+                    let result = self.run_code_host_tool(&tool, &arguments);
+                    let _ = reply.send(result);
+                    self.dirty = true;
                 }
                 Poll::Event(CodeEvent::Finished(finished)) => {
                     let cancelled = self
@@ -6217,6 +6247,21 @@ impl App {
                 Ok(text)
             }
             Err(error) => Err(error),
+        }
+    }
+
+    /// Answer one host tool call from a sandbox pass. These tools run on the UI
+    /// thread, so a pass never touches editor state from the worker.
+    fn run_code_host_tool(&mut self, tool: &str, arguments: &Value) -> Result<String, String> {
+        let root = self.state.explorer.root.clone();
+        let git = self.state.config.git.binary.clone();
+        match tool {
+            "todo" => self.apply_todo(arguments),
+            "lsp_diagnostics" => self.lsp_diagnostics_text(&root, arguments),
+            "git_stage" => crate::native::git_stage(&git, &root, arguments),
+            "git_unstage" => crate::native::git_unstage(&git, &root, arguments),
+            "memory_write" => crate::native::memory_write(&root, arguments),
+            other => Err(format!("unknown host tool {other}")),
         }
     }
 
