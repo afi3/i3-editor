@@ -5909,3 +5909,147 @@ fn code_mode_snippets_are_listed_and_run() {
     assert_eq!(output, "hi bob");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn code_mode_history_and_rerun() {
+    let (mut app, dir) = fixture("needle\n");
+    grant_code_write(&mut app, "one.txt");
+    run_code(
+        &mut app,
+        "return tools.write_file({path = 'one.txt', content = '1'})",
+    )
+    .expect("run");
+    assert_eq!(app.state.ai.code_history.len(), 1);
+    let entry = &app.state.ai.code_history[0];
+    assert_eq!(entry.status, "completed");
+    assert_eq!(entry.writes, 1);
+    assert_eq!(entry.origin, crate::ai::codemode::Origin::Model);
+    let tool_messages = app
+        .state
+        .ai
+        .conversation
+        .iter()
+        .filter(|message| message["role"] == "tool")
+        .count();
+    assert_eq!(tool_messages, 1);
+
+    app.dispatch(Command::AiCodeHistory).expect("history");
+    assert!(
+        app.state
+            .ai
+            .entries
+            .iter()
+            .any(|line| line.contains("[code] #1 completed 1 write(s)")),
+        "{:?}",
+        app.state.ai.entries
+    );
+
+    std::fs::remove_file(dir.join("one.txt")).expect("remove");
+    app.dispatch(Command::AiCodeRerun).expect("rerun");
+    assert!(dir.join("one.txt").exists(), "rerun recreates the file");
+    assert_eq!(app.state.ai.code_history.len(), 2);
+    assert_eq!(
+        app.state.ai.code_history[0].origin,
+        crate::ai::codemode::Origin::User
+    );
+    let tool_messages = app
+        .state
+        .ai
+        .conversation
+        .iter()
+        .filter(|message| message["role"] == "tool")
+        .count();
+    assert_eq!(tool_messages, 1, "user runs do not answer a model call");
+    assert!(
+        app.state
+            .ai
+            .entries
+            .iter()
+            .any(|line| line.contains("[code] done:")),
+        "{:?}",
+        app.state.ai.entries
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn code_mode_user_run_pauses_and_approves_without_the_model() {
+    let (mut app, dir) = fixture("needle\n");
+    grant_code_write(&mut app, "one.txt");
+    run_code(
+        &mut app,
+        "return tools.write_file({path = 'one.txt', content = '1'})",
+    )
+    .expect("run");
+    app.state.ai.session_grants.clear();
+    std::fs::remove_file(dir.join("one.txt")).expect("remove");
+
+    app.dispatch(Command::AiCodeRerun).expect("rerun");
+    assert!(app.state.ai.code_run.is_some(), "user run pauses");
+    assert!(!dir.join("one.txt").exists());
+    app.approve_code_pause(None);
+    assert!(app.state.ai.code_run.is_none());
+    assert!(dir.join("one.txt").exists());
+    let tool_messages = app
+        .state
+        .ai
+        .conversation
+        .iter()
+        .filter(|message| message["role"] == "tool")
+        .count();
+    assert_eq!(tool_messages, 1, "approval must not append a model result");
+    assert!(
+        app.state
+            .ai
+            .entries
+            .iter()
+            .any(|line| line.contains("[code] done:")),
+        "{:?}",
+        app.state.ai.entries
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn code_mode_expired_pause_is_discarded() {
+    let (mut app, dir) = fixture("needle\n");
+    app.state.config.ai.persist_history = true;
+    start_code(
+        &mut app,
+        "code",
+        "return tools.write_file({path = 'new.txt', content = 'data\\n'})",
+    );
+    let store = crate::ai::codemode::stored_path(&app.state.explorer.root).expect("store path");
+    assert!(store.is_file());
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 24 * 60 * 60);
+    std::fs::File::options()
+        .write(true)
+        .open(&store)
+        .expect("open")
+        .set_modified(old)
+        .expect("mtime");
+
+    app.state.ai.code_run = None;
+    app.state.ai.conversation = vec![serde_json::json!({
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [{
+            "id": "code",
+            "type": "function",
+            "function": {"name": "native__code", "arguments": "{}"}
+        }]
+    })];
+    assert_eq!(app.restore_code_run(), None);
+    assert!(app.state.ai.code_run.is_none());
+    assert!(!store.exists());
+    assert!(
+        app.state
+            .ai
+            .entries
+            .iter()
+            .any(|line| line.contains("expired")),
+        "{:?}",
+        app.state.ai.entries
+    );
+    cleanup_ai_workspace(&app, &dir);
+}

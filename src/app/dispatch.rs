@@ -82,6 +82,8 @@ impl App {
             | Command::AiClearContext
             | Command::AiUndoEdit
             | Command::AiCodeRollback
+            | Command::AiCodeHistory
+            | Command::AiCodeRerun
             | Command::AiBackground
             | Command::AiObjectiveAdd
             | Command::AiObjectives
@@ -171,6 +173,8 @@ impl App {
             Command::AiClearContext => self.clear_ai_context(),
             Command::AiUndoEdit => self.undo_ai_edit(),
             Command::AiCodeRollback => self.rollback_code_writes(),
+            Command::AiCodeHistory => self.print_code_history(),
+            Command::AiCodeRerun => self.rerun_last_code(),
             Command::AiIndexProject => self.index_ai_context(),
             Command::AiContextFiles => self.open_ai_context_files(),
             Command::SkillInstall => self.open_skill_install(),

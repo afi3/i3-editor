@@ -1044,6 +1044,11 @@ The harness also exposes built-in tools, independent of MCP:
   background agent needs `background_auto_tools` to run it without asking.
 - After a Rust edit, a bounded background `cargo check` result is attached to
   the tool response; it does not block the UI.
+- `ai_code_history` lists the last 20 code-mode executions with status, write
+  count, age, and origin (model or user). `ai_code_rerun` runs the newest one
+  again as a user command: it finishes in the transcript instead of answering a
+  model tool call, and its writes still pause for approval. Paused scripts
+  expire after seven days.
 - `ai_code_rollback` reverts the writes of the last code-mode script in reverse
   order. It refuses when the native undo stack no longer ends with exactly those
   writes, so a manual `ai_undo_edit` or a direct edit in between cannot make it

@@ -302,6 +302,17 @@ pub struct AiToolCall {
     pub arguments: serde_json::Value,
 }
 
+/// One finished code-mode execution kept for the history and re-run commands.
+#[derive(Clone, Debug)]
+pub struct CodeHistoryEntry {
+    pub status: String,
+    pub writes: usize,
+    /// Epoch seconds.
+    pub at: u64,
+    pub code: String,
+    pub origin: crate::ai::codemode::Origin,
+}
+
 /// Writes applied by the last code-mode execution, for an explicit rollback.
 #[derive(Clone, Debug)]
 pub struct CodeRollback {
@@ -389,6 +400,10 @@ pub struct AiPanel {
     pub code_run: Option<crate::ai::codemode::Execution>,
     /// Writes of the last code-mode execution that can still be rolled back.
     pub code_rollback: Option<CodeRollback>,
+    /// Recent code-mode executions, newest first, capped at 20.
+    pub code_history: Vec<CodeHistoryEntry>,
+    /// Source of the most recent code-mode execution, for saving a snippet.
+    pub last_code: Option<String>,
     pub mention: Option<MentionPopup>,
     pub tool_map: std::collections::BTreeMap<String, (String, String)>,
     pub prompt_tokens: u64,
@@ -425,6 +440,8 @@ impl Default for AiPanel {
             todo: crate::todo::TodoList::default(),
             code_run: None,
             code_rollback: None,
+            code_history: Vec::new(),
+            last_code: None,
             mention: None,
             tool_map: std::collections::BTreeMap::new(),
             prompt_tokens: 0,

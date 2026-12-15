@@ -96,6 +96,8 @@ pub enum Command {
     AiClearContext,
     AiUndoEdit,
     AiCodeRollback,
+    AiCodeHistory,
+    AiCodeRerun,
     AiBackground,
     AiObjectiveAdd,
     AiObjectives,
@@ -234,6 +236,8 @@ impl Command {
                 | Command::DeleteForward
                 | Command::AiUndoEdit
                 | Command::AiCodeRollback
+                | Command::AiCodeHistory
+                | Command::AiCodeRerun
         )
     }
 
@@ -385,6 +389,8 @@ impl Command {
                 "ai_code_rollback",
                 "Roll back the last code-mode script writes",
             ),
+            Command::AiCodeHistory => ("ai_code_history", "List recent code-mode executions"),
+            Command::AiCodeRerun => ("ai_code_rerun", "Re-run the last code-mode script"),
             Command::AiBackground => ("ai_background", "Start a read-only background agent"),
             Command::AiIndexProject => ("ai_index_project", "Build the workspace metadata index"),
             Command::AiContextFiles => {
@@ -510,6 +516,8 @@ impl Command {
             | Command::AiClearContext
             | Command::AiUndoEdit
             | Command::AiCodeRollback
+            | Command::AiCodeHistory
+            | Command::AiCodeRerun
             | Command::AiBackground
             | Command::AiObjectiveAdd
             | Command::AiObjectives
@@ -802,6 +810,8 @@ impl Command {
             Command::AiClearContext,
             Command::AiUndoEdit,
             Command::AiCodeRollback,
+            Command::AiCodeHistory,
+            Command::AiCodeRerun,
             Command::AiBackground,
             Command::AiObjectiveAdd,
             Command::AiObjectives,
@@ -1013,6 +1023,8 @@ mod tests {
             Command::AiClearContext,
             Command::AiUndoEdit,
             Command::AiCodeRollback,
+            Command::AiCodeHistory,
+            Command::AiCodeRerun,
             Command::AiBackground,
             Command::AiObjectiveAdd,
             Command::AiObjectives,

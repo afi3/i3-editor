@@ -95,12 +95,22 @@ impl Pending {
     }
 }
 
-/// Durable state for one `native/code` tool call across passes.
+/// Who started an execution: the model's `native/code` call or a user command.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Origin {
+    #[default]
+    Model,
+    User,
+}
+
+/// Durable state for one `native/code` execution across passes.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Execution {
     pub id: String,
     pub code: String,
     pub paused: Option<Pending>,
+    #[serde(default)]
+    pub origin: Origin,
     steps: Vec<Step>,
     values: Vec<StepValue>,
     writes: usize,
@@ -111,10 +121,19 @@ pub struct Execution {
 
 impl Execution {
     pub fn new(id: impl Into<String>, code: impl Into<String>) -> Self {
+        Self::with_origin(id, code, Origin::Model)
+    }
+
+    pub fn user(id: impl Into<String>, code: impl Into<String>) -> Self {
+        Self::with_origin(id, code, Origin::User)
+    }
+
+    fn with_origin(id: impl Into<String>, code: impl Into<String>, origin: Origin) -> Self {
         Self {
             id: id.into(),
             code: code.into(),
             paused: None,
+            origin,
             steps: Vec::new(),
             values: Vec::new(),
             writes: 0,

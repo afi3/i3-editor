@@ -14,6 +14,7 @@ use crate::state::{AiToolCall, AiWaiting, HelpView, InputMode, MentionPopup};
 use super::App;
 
 const MAX_ROUNDS: usize = 8;
+const CODE_PAUSE_TTL_SECS: u64 = 7 * 24 * 60 * 60;
 const MAX_MENTIONS: usize = 8;
 const MAX_MENTION_SUGGESTIONS: usize = 8;
 const IDLE_COMPACT_PERCENT: usize = 75;
@@ -632,6 +633,7 @@ impl App {
         if let Some(execution) = self.state.ai.code_run.take() {
             self.clear_stored_code();
             self.record_code_rollback(&execution);
+            self.record_code_history(&execution, "cancelled");
             let waiting = AiWaiting {
                 id: execution.id.clone(),
                 server: crate::native::SERVER.to_string(),
@@ -640,19 +642,23 @@ impl App {
             };
             super::audit::result(&self.state, &waiting, "cancelled", None);
             let content = "Tool call cancelled.";
-            self.state.ai.conversation.push(json!({
-                "role": "tool",
-                "tool_call_id": execution.id.clone(),
-                "content": content,
-                "is_error": true
-            }));
-            self.plugin_tool_result(
-                &execution.id,
-                crate::native::SERVER,
-                "code",
-                true,
-                content.chars().count(),
-            );
+            if execution.origin == crate::ai::codemode::Origin::Model {
+                self.state.ai.conversation.push(json!({
+                    "role": "tool",
+                    "tool_call_id": execution.id.clone(),
+                    "content": content,
+                    "is_error": true
+                }));
+                self.plugin_tool_result(
+                    &execution.id,
+                    crate::native::SERVER,
+                    "code",
+                    true,
+                    content.chars().count(),
+                );
+            } else {
+                self.state.ai.entries.push("[code] cancelled".to_string());
+            }
         }
         if let Some(waiting) = self.state.ai.waiting.take() {
             if let Some(mcp) = self.mcp.as_mut() {
@@ -1438,6 +1444,8 @@ impl App {
         self.state.ai.waiting = None;
         self.state.ai.code_run = None;
         self.state.ai.code_rollback = None;
+        self.state.ai.code_history.clear();
+        self.state.ai.last_code = None;
         self.state.ai.checkpoint = None;
         self.state.ai.rounds = 0;
         self.state.ai.queued_question = None;
@@ -3779,6 +3787,7 @@ impl App {
             .get("code")
             .and_then(Value::as_str)
             .unwrap_or_default();
+        self.state.ai.last_code = Some(code.to_string());
         self.state.ai.code_run = Some(crate::ai::codemode::Execution::new(&call.id, code));
         self.run_code_pass(false);
     }
@@ -3818,11 +3827,11 @@ impl App {
                     None => Ok(text),
                 };
                 self.record_code_rollback(&execution);
-                self.finish_code(execution.id, result);
+                self.finish_code(&execution, result);
             }
             crate::ai::codemode::Outcome::Failed(error) => {
                 self.record_code_rollback(&execution);
-                self.finish_code(execution.id, Err(failure.unwrap_or(error)));
+                self.finish_code(&execution, Err(failure.unwrap_or(error)));
             }
             crate::ai::codemode::Outcome::Paused(pending) => {
                 if let Some(error) = failure {
@@ -3871,8 +3880,9 @@ impl App {
             return;
         };
         self.record_code_rollback(&execution);
-        let Some(pending) = execution.paused else {
-            self.finish_code(execution.id, Err("code: no pending action".to_string()));
+        self.record_code_history(&execution, "denied");
+        let Some(pending) = execution.paused.clone() else {
+            self.finish_code(&execution, Err("code: no pending action".to_string()));
             return;
         };
         super::audit::decision(&self.state, &Self::code_pause_call(&pending), "denied");
@@ -3882,26 +3892,57 @@ impl App {
             crate::native::SERVER,
             pending.tool
         ));
-        self.state.ai.conversation.push(json!({
-            "role": "tool",
-            "tool_call_id": execution.id.clone(),
-            "content": content,
-            "is_error": true
-        }));
-        self.plugin_tool_result(
-            &execution.id,
-            crate::native::SERVER,
-            "code",
-            true,
-            content.chars().count(),
-        );
+        if execution.origin == crate::ai::codemode::Origin::Model {
+            self.state.ai.conversation.push(json!({
+                "role": "tool",
+                "tool_call_id": execution.id.clone(),
+                "content": content,
+                "is_error": true
+            }));
+            self.plugin_tool_result(
+                &execution.id,
+                crate::native::SERVER,
+                "code",
+                true,
+                content.chars().count(),
+            );
+        } else {
+            self.state.ai.entries.push(content);
+        }
         self.state.ai.busy = false;
         self.save_ai_history();
         self.dirty = true;
     }
 
-    fn finish_code(&mut self, id: String, result: Result<String, String>) {
+    fn finish_code(
+        &mut self,
+        execution: &crate::ai::codemode::Execution,
+        result: Result<String, String>,
+    ) {
         self.clear_stored_code();
+        self.record_code_history(
+            execution,
+            if result.is_ok() {
+                "completed"
+            } else {
+                "failed"
+            },
+        );
+        if execution.origin == crate::ai::codemode::Origin::User {
+            let line = match &result {
+                Ok(text) => format!("[code] done: {text}"),
+                Err(error) => format!("[code] failed: {error}"),
+            };
+            self.state
+                .ai
+                .entries
+                .extend(line.lines().map(str::to_string));
+            self.state.ai.busy = false;
+            self.save_ai_history();
+            self.dirty = true;
+            return;
+        }
+        let id = execution.id.clone();
         self.state.ai.waiting = Some(AiWaiting {
             id: id.clone(),
             server: crate::native::SERVER.to_string(),
@@ -3924,6 +3965,82 @@ impl App {
                 true,
             ),
         }
+    }
+
+    fn record_code_history(&mut self, execution: &crate::ai::codemode::Execution, status: &str) {
+        self.state.ai.code_history.insert(
+            0,
+            crate::state::CodeHistoryEntry {
+                status: status.to_string(),
+                writes: execution.applied.len(),
+                at: std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|age| age.as_secs())
+                    .unwrap_or_default(),
+                code: execution.code.clone(),
+                origin: execution.origin,
+            },
+        );
+        self.state.ai.code_history.truncate(20);
+    }
+
+    /// Run a script from a user command instead of a model tool call.
+    pub(crate) fn start_user_code(&mut self, code: String) {
+        if self.state.ai.code_run.is_some() {
+            self.notify("a code script is already running");
+            return;
+        }
+        let id = format!(
+            "code-user-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|age| age.as_nanos())
+                .unwrap_or_default()
+        );
+        self.state.ai.last_code = Some(code.clone());
+        let preview = code.lines().next().unwrap_or_default().trim().to_string();
+        self.state
+            .ai
+            .entries
+            .push(format!("[code] running {preview}"));
+        self.state.ai.code_run = Some(crate::ai::codemode::Execution::user(id, code));
+        self.run_code_pass(false);
+    }
+
+    pub(crate) fn rerun_last_code(&mut self) {
+        let Some(entry) = self.state.ai.code_history.first().cloned() else {
+            self.notify("no code execution to re-run");
+            return;
+        };
+        self.start_user_code(entry.code);
+    }
+
+    pub(crate) fn print_code_history(&mut self) {
+        if self.state.ai.code_history.is_empty() {
+            self.notify("no code execution history");
+            return;
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|age| age.as_secs())
+            .unwrap_or_default();
+        for (index, entry) in self.state.ai.code_history.iter().enumerate() {
+            let preview = entry.code.lines().next().unwrap_or_default().trim();
+            let origin = match entry.origin {
+                crate::ai::codemode::Origin::Model => "model",
+                crate::ai::codemode::Origin::User => "user",
+            };
+            self.state.ai.entries.push(format!(
+                "[code] #{} {} {} write(s), {} ago ({origin}): {}",
+                index + 1,
+                entry.status,
+                entry.writes,
+                human_age(now.saturating_sub(entry.at)),
+                preview
+            ));
+        }
+        self.state.ai.follow = true;
+        self.dirty = true;
     }
 
     fn conversation_has_unanswered_call(conversation: &[Value], id: &str) -> bool {
@@ -3975,6 +4092,17 @@ impl App {
             return None;
         }
         let root = self.state.explorer.root.clone();
+        if let Some(path) = crate::ai::codemode::stored_path(&root)
+            && let Ok(modified) = std::fs::metadata(&path).and_then(|metadata| metadata.modified())
+            && pause_expired(modified, std::time::SystemTime::now())
+        {
+            crate::ai::codemode::clear(&root);
+            self.state
+                .ai
+                .entries
+                .push("[code] paused script expired".to_string());
+            return None;
+        }
         let execution = match crate::ai::codemode::load(&root) {
             Ok(Some(execution)) => execution,
             Ok(None) => return None,
@@ -3988,10 +4116,13 @@ impl App {
         };
         let id = execution.id.clone();
         let pending = execution.paused.clone()?;
-        if !Self::conversation_has_unanswered_call(&self.state.ai.conversation, &id) {
+        if execution.origin == crate::ai::codemode::Origin::Model
+            && !Self::conversation_has_unanswered_call(&self.state.ai.conversation, &id)
+        {
             crate::ai::codemode::clear(&root);
             return None;
         }
+        let keep = execution.origin == crate::ai::codemode::Origin::Model;
         let mut execution = execution;
         execution.applied.clear();
         self.state.ai.code_run = Some(execution);
@@ -4002,7 +4133,7 @@ impl App {
             .entries
             .push("[code] restored a paused script".to_string());
         self.dirty = true;
-        Some(id)
+        keep.then_some(id)
     }
 
     fn prompt_code_pause(&mut self, pending: &crate::ai::codemode::Pending) {
@@ -6729,6 +6860,21 @@ fn char_byte(text: &str, char_index: usize) -> usize {
         .map_or(text.len(), |(byte, _)| byte)
 }
 
+fn human_age(seconds: u64) -> String {
+    match seconds {
+        0..=59 => format!("{seconds}s"),
+        60..=3599 => format!("{}m", seconds / 60),
+        3600..=86399 => format!("{}h", seconds / 3600),
+        _ => format!("{}d", seconds / 86400),
+    }
+}
+
+fn pause_expired(modified: std::time::SystemTime, now: std::time::SystemTime) -> bool {
+    now.duration_since(modified)
+        .map(|age| age.as_secs() > CODE_PAUSE_TTL_SECS)
+        .unwrap_or(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -6743,5 +6889,26 @@ mod tests {
         }];
         assert_eq!(format_diagnostics(&diagnostics), "3:5: error: unknown name");
         assert_eq!(format_diagnostics(&[]), "(none)");
+    }
+
+    #[test]
+    fn paused_scripts_expire_after_a_week() {
+        let now = std::time::SystemTime::now();
+        assert!(!pause_expired(
+            now - std::time::Duration::from_secs(6 * 24 * 60 * 60),
+            now
+        ));
+        assert!(pause_expired(
+            now - std::time::Duration::from_secs(8 * 24 * 60 * 60),
+            now
+        ));
+    }
+
+    #[test]
+    fn ages_round_to_compact_units() {
+        assert_eq!(human_age(5), "5s");
+        assert_eq!(human_age(65), "1m");
+        assert_eq!(human_age(3_700), "1h");
+        assert_eq!(human_age(90_000), "1d");
     }
 }
