@@ -93,6 +93,31 @@ impl App {
         self.dirty = true;
     }
 
+    /// Offer only `native__code` among native tools so a script composes them.
+    pub(crate) fn toggle_ai_code_only(&mut self) {
+        if self.ai_turn_active() {
+            self.notify("finish or cancel the active AI turn first");
+            return;
+        }
+        let enabled = !self.state.config.ai.code_only;
+        self.state.config.ai.code_only = enabled;
+        let saved = self.state.config_path.clone().map_or(Ok(()), |path| {
+            crate::config::persist_ai_bool_at(&path, "code_only", enabled)
+        });
+        self.state.ai.entries.push(format!(
+            "[tools] native tools: {}",
+            if enabled { "code only" } else { "all offered" }
+        ));
+        let state = if enabled { "code only" } else { "all offered" };
+        match saved {
+            Ok(()) => self.notify(format!("native tools: {state}")),
+            Err(error) => self.notify(format!(
+                "native tools: {state} (applied in memory; config.toml not saved: {error})"
+            )),
+        }
+        self.dirty = true;
+    }
+
     pub(crate) fn toggle_ai_plan(&mut self) {
         if self.ai_turn_active() {
             self.notify("finish or cancel the active AI turn first");
@@ -6994,6 +7019,9 @@ fn add_tool_definitions(
 }
 
 fn tool_allowed(config: &crate::config::AiConfig, server: &str, tool: &str) -> bool {
+    if config.code_only && server == crate::native::SERVER && tool != "code" {
+        return false;
+    }
     let id = format!("{server}/{tool}");
     if config
         .denied_tools

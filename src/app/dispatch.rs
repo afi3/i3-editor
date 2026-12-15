@@ -109,6 +109,7 @@ impl App {
             | Command::AiCompactSession
             | Command::AiCompactHistory
             | Command::AiPlan
+            | Command::AiCodeOnly
             | Command::AiApprovals
             | Command::AiForgetApproval
             | Command::AiExport
@@ -242,6 +243,7 @@ impl App {
             Command::AiAddProvider => self.open_ai_provider_add(),
             Command::AiSetModel => self.open_ai_model_prompt(),
             Command::AiSetKey => self.open_ai_key_prompt(),
+            Command::AiCodeOnly => self.toggle_ai_code_only(),
             Command::AiTrace => self.open_ai_trace(),
             _ => {}
         }

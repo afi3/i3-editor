@@ -200,6 +200,9 @@ pub struct AiConfig {
     pub allowed_tools: Vec<String>,
     /// `server/tool` entries that are never offered or called.
     pub denied_tools: Vec<String>,
+    /// Offer only `native/code` among native tools. MCP and plugin tools keep
+    /// their own allow/deny policy.
+    pub code_only: bool,
     /// Additional attempts after a retryable request failure.
     pub retry_attempts: usize,
     /// Base backoff delay; doubles per attempt.
@@ -315,6 +318,7 @@ impl Default for AiConfig {
             max_session_cost_usd: 0.0,
             allowed_tools: Vec::new(),
             denied_tools: Vec::new(),
+            code_only: false,
             retry_attempts: 2,
             retry_base_ms: 500,
             retry_max_ms: 8_000,
@@ -1260,6 +1264,7 @@ const AI_KEYS: &[&str] = &[
     "max_session_cost_usd",
     "allowed_tools",
     "denied_tools",
+    "code_only",
     "retry_attempts",
     "retry_base_ms",
     "retry_max_ms",
@@ -1410,7 +1415,7 @@ mod tests {
         let path = dir.join("config.toml");
         std::fs::write(
             &path,
-            "[ai]\nbase_url = \"http://localhost:11434/v1\"\nmodel = \"local\"\napi_key_env = \"LOCAL_KEY\"\ntimeout_secs = 9999\nmax_context_tokens = 4096\nmax_tool_output_chars = 1000\nmax_history_turns = 6\nauto_context = true\nauto_context_files = 3\nauto_context_chars = 4000\nmax_session_tokens = 9000\nmax_session_cost_usd = 0.25\nallowed_tools = [\"mock/echo\"]\ndenied_tools = [\"mock/add\"]\nretry_attempts = 4\nretry_base_ms = 100\nretry_max_ms = 2000\npanel_width = 35\ninput_cost_per_million = 1.5\noutput_cost_per_million = 6.0\n",
+            "[ai]\nbase_url = \"http://localhost:11434/v1\"\nmodel = \"local\"\napi_key_env = \"LOCAL_KEY\"\ntimeout_secs = 9999\nmax_context_tokens = 4096\nmax_tool_output_chars = 1000\nmax_history_turns = 6\nauto_context = true\nauto_context_files = 3\nauto_context_chars = 4000\nmax_session_tokens = 9000\nmax_session_cost_usd = 0.25\nallowed_tools = [\"mock/echo\"]\ndenied_tools = [\"mock/add\"]\ncode_only = true\nretry_attempts = 4\nretry_base_ms = 100\nretry_max_ms = 2000\npanel_width = 35\ninput_cost_per_million = 1.5\noutput_cost_per_million = 6.0\n",
         )
         .expect("write");
         let (config, warnings) = load_from(&path);
@@ -1429,6 +1434,7 @@ mod tests {
         assert_eq!(config.ai.max_session_cost_usd, 0.25);
         assert_eq!(config.ai.allowed_tools, ["mock/echo"]);
         assert_eq!(config.ai.denied_tools, ["mock/add"]);
+        assert!(config.ai.code_only);
         assert_eq!(config.ai.retry_attempts, 4);
         assert_eq!(config.ai.retry_base_ms, 100);
         assert_eq!(config.ai.retry_max_ms, 2000);
@@ -1551,6 +1557,34 @@ mod tests {
             value["ai"]["providers"]["local"]["model"].as_str(),
             Some("new-model")
         );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_code_only_toggle_writes_the_root_ai_table() {
+        let dir = std::env::temp_dir().join(format!("i3-config-codeonly-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("config.toml");
+        std::fs::write(
+            &path,
+            "[ai]\nactive_provider = \"local\"\nmodel = \"old\"\n\n[ai.providers.local]\nmodel = \"old\"\n",
+        )
+        .expect("write");
+
+        persist_ai_bool_at(&path, "code_only", true).expect("persist");
+        let text = std::fs::read_to_string(&path).expect("read");
+        let value: toml::Value = toml::from_str(&text).expect("valid toml");
+        assert_eq!(value["ai"]["code_only"].as_bool(), Some(true));
+        assert_eq!(
+            value["ai"]["providers"]["local"]["model"].as_str(),
+            Some("old")
+        );
+        let (config, _) = load_from(&path);
+        assert!(config.ai.code_only);
+
+        persist_ai_bool_at(&path, "code_only", false).expect("persist");
+        let (config, _) = load_from(&path);
+        assert!(!config.ai.code_only);
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -1689,13 +1723,22 @@ fn is_table_key(line: &str, key: &str) -> bool {
 /// Set `key = "value"` inside `header`, appending the table at the end when the
 /// file does not have it yet. Comments and other keys are left alone.
 fn set_table_value(text: &str, header: &str, key: &str, value: &str) -> String {
-    let line = format!("{key} = {}", toml_string(value));
+    set_table_line(
+        text,
+        header,
+        key,
+        &format!("{key} = {}", toml_string(value)),
+    )
+}
+
+/// Set one already-rendered `key = value` line inside `header`.
+fn set_table_line(text: &str, header: &str, key: &str, line: &str) -> String {
     let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
     match section_bounds(&lines, header) {
         Some((start, end)) => {
             match (start + 1..end).find(|index| is_table_key(&lines[*index], key)) {
-                Some(index) => lines[index] = line,
-                None => lines.insert(start + 1, line),
+                Some(index) => lines[index] = line.to_string(),
+                None => lines.insert(start + 1, line.to_string()),
             }
         }
         None => {
@@ -1703,7 +1746,7 @@ fn set_table_value(text: &str, header: &str, key: &str, value: &str) -> String {
                 lines.push(String::new());
             }
             lines.push(header.to_string());
-            lines.push(line);
+            lines.push(line.to_string());
         }
     }
     let mut out = lines.join("\n");
@@ -1734,6 +1777,15 @@ fn active_provider_name(text: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// Write one top-level `[ai]` boolean, even with a named provider active.
+pub fn persist_ai_bool_at(path: &Path, key: &str, value: bool) -> std::io::Result<()> {
+    let text = read_for_update(path)?;
+    write_private(
+        path,
+        &set_table_line(&text, "[ai]", key, &format!("{key} = {value}")),
+    )
 }
 
 /// Write one `[ai]` key. With a named provider active, its block is updated so

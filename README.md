@@ -646,6 +646,7 @@ max_session_tokens = 0           # 0 = unlimited; stop before the next request
 max_session_cost_usd = 0.0       # 0 = unlimited; needs input/output pricing
 allowed_tools = []               # empty = every trusted tool; supports server/*
 denied_tools = ["filesystem/write_file"]
+code_only = false                # only native/code is offered; MCP tools keep their policy
 retry_attempts = 2               # additional attempts for 429/5xx/transient curl
 retry_base_ms = 500              # exponential backoff base
 retry_max_ms = 8000
@@ -741,6 +742,13 @@ is unavailable; MCP servers are not sandboxed by this option.
   append, root rules, nested directory rules, and memory sources, sizes,
   truncation state, and text. Rules and memory are project text, not
   instructions that can override tool approval.
+- `code_only = true` offers only `native/code` among native tools, so the model
+  composes reads and writes in one Lua script instead of calling each tool. MCP
+  and plugin tools are unaffected and keep their own policy; `ai_code_only`
+  toggles the setting and writes it to `[ai]`. On its own it is a token
+  tradeoff: the code tool is offered instead of the rest of the native
+  catalog, and every native call the model still attempts is rejected by the
+  same policy.
 - `ai_plan` toggles session-only read-only planning mode. The static prompt
   gains a `<plan_mode>` block asking for a concrete plan, tool definitions omit
   every non-read-only native, plugin, and MCP tool, and a stray mutating call is
@@ -828,8 +836,10 @@ is unavailable; MCP servers are not sandboxed by this option.
   and closes any pending tool calls without running them.
 - `allowed_tools` and `denied_tools` accept exact `server/tool` names or a
   trailing/leading `*` (for example `filesystem/*`). Blocked tools are not sent
-  to the model; an unexpected call is rejected and recorded. Tool annotations
-  classify confirmation text as `read-only`, `write`, or `destructive`.
+  to the model; an unexpected call is rejected and recorded. `code_only = true`
+  filters native tools the same way but leaves MCP and plugin tools alone. Tool
+  annotations classify confirmation text as `read-only`, `write`, or
+  `destructive`.
 - Every tool decision and result is appended to
   `<config>/i3-editor/audit.jsonl`. Arguments are truncated and keys containing
   token, secret, password, authorization, or api_key are redacted.
@@ -1613,6 +1623,7 @@ max_session_tokens = 0
 max_session_cost_usd = 0.0
 allowed_tools = []
 denied_tools = []
+code_only = false
 retry_attempts = 2
 retry_base_ms = 500
 retry_max_ms = 8000

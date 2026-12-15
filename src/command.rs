@@ -123,6 +123,7 @@ pub enum Command {
     AiCompactSession,
     AiCompactHistory,
     AiPlan,
+    AiCodeOnly,
     AiApprovals,
     AiForgetApproval,
     AiExport,
@@ -268,6 +269,7 @@ impl Command {
             .or_else(|| self.navigation_spec())
             .or_else(|| self.file_spec())
             .or_else(|| self.explorer_spec())
+            .or_else(|| self.tool_policy_spec())
     }
 
     fn file_spec(&self) -> Option<(&'static str, &'static str)> {
@@ -436,7 +438,18 @@ impl Command {
                 "ai_compact_history",
                 "Summarize older AI turns and keep recent context",
             ),
+            _ => return None,
+        })
+    }
+
+    /// Settings that narrow which native tools the model is offered.
+    fn tool_policy_spec(&self) -> Option<(&'static str, &'static str)> {
+        Some(match self {
             Command::AiPlan => ("ai_plan", "Toggle read-only planning mode"),
+            Command::AiCodeOnly => (
+                "ai_code_only",
+                "Offer only the code tool among native tools",
+            ),
             _ => return None,
         })
     }
@@ -548,6 +561,7 @@ impl Command {
             | Command::AiCompactSession
             | Command::AiCompactHistory
             | Command::AiPlan
+            | Command::AiCodeOnly
             | Command::AiApprovals
             | Command::AiForgetApproval
             | Command::AiExport
@@ -844,6 +858,7 @@ impl Command {
             Command::AiCompactSession,
             Command::AiCompactHistory,
             Command::AiPlan,
+            Command::AiCodeOnly,
             Command::AiApprovals,
             Command::AiForgetApproval,
             Command::AiExport,
@@ -1057,6 +1072,7 @@ mod tests {
             Command::AiCompactSession,
             Command::AiCompactHistory,
             Command::AiPlan,
+            Command::AiCodeOnly,
             Command::AiApprovals,
             Command::AiForgetApproval,
             Command::AiExport,

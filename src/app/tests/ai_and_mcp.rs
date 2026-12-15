@@ -2822,6 +2822,18 @@ fn ai_tool_policy_filters_the_tool_definitions() {
         task.cancel();
     }
     app.ai_task = None;
+
+    app.state.config.ai.allowed_tools.clear();
+    app.state.config.ai.denied_tools.clear();
+    app.state.config.ai.code_only = true;
+    let tools = app.ai_tool_definitions();
+    let names: Vec<&str> = tools
+        .iter()
+        .filter_map(|tool| tool["function"]["name"].as_str())
+        .collect();
+    assert!(names.contains(&"native__code"), "{names:?}");
+    assert!(names.contains(&"mock__echo"), "{names:?}");
+    assert!(!names.contains(&"native__read_file"), "{names:?}");
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -6183,5 +6195,52 @@ fn code_mode_cancel_stops_a_running_script() {
             .map(|entry| entry.status.as_str()),
         Some("cancelled")
     );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn code_only_offers_the_script_tool_alone() {
+    let (mut app, dir) = fixture("x\n");
+    app.state.config.ai.code_only = true;
+    let tools = app.ai_tool_definitions();
+    let names: Vec<&str> = tools
+        .iter()
+        .filter_map(|tool| tool["function"]["name"].as_str())
+        .collect();
+    assert_eq!(names, ["native__code"], "{names:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn code_only_blocks_a_hidden_native_tool_call() {
+    let (mut app, dir) = fixture("x\n");
+    app.state.config.ai.code_only = true;
+    app.state.ai.pending.push_back(AiToolCall {
+        id: "call-hidden".to_string(),
+        server: crate::native::SERVER.to_string(),
+        tool: "read_file".to_string(),
+        capability: "read-only".to_string(),
+        arguments: serde_json::json!({"path": "note.txt"}),
+    });
+    app.allow_ai_tool();
+    let (content, is_error) = last_tool_result(&app);
+    assert!(is_error);
+    assert!(content.contains("blocked by tool policy"), "{content}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn ai_code_only_toggles_and_persists() {
+    let (mut app, dir) = fixture("x\n");
+    let path = dir.join("config.toml");
+    app.state.config_path = Some(path.clone());
+    app.dispatch(Command::AiCodeOnly).expect("dispatch");
+    assert!(app.state.config.ai.code_only);
+    let text = std::fs::read_to_string(&path).expect("read config");
+    assert!(text.contains("code_only = true"), "{text}");
+    app.dispatch(Command::AiCodeOnly).expect("dispatch");
+    assert!(!app.state.config.ai.code_only);
+    let text = std::fs::read_to_string(&path).expect("read config");
+    assert!(text.contains("code_only = false"), "{text}");
     std::fs::remove_dir_all(&dir).ok();
 }
