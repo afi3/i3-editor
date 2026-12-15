@@ -61,8 +61,8 @@ tools.search{query, glob?, show_hidden?, case_sensitive?, max_results?}, tools.r
 tools.git_status{}, tools.git_diff{path?, staged?}, tools.git_log{limit?}, tools.memory_read{}, \
 tools.write_file{path, content, snapshot?}, and tools.edit_file{path, snapshot, edits}. \
 Each returns text; a failed call raises a Lua error, so wrap it with pcall to continue. \
-Writes apply only to a target already approved for that tool; otherwise the call fails and you must call the tool directly once. \
-Plan mode and background agents never write from a script. \
+A write that is not pre-approved pauses the script for the user; resuming replays recorded calls, and codemode.step(name, function) records one value for replay. \
+Plan mode and background agents reject writes instead of asking. \
 Use print(...) for intermediate output and return a string or table as the answer. \
 Bounded by a 5 second budget, 128 tool calls, and 64 MiB. No shell, network, io, or os."
         }

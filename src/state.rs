@@ -377,6 +377,8 @@ pub struct AiPanel {
     pub attachments: Vec<AiAttachment>,
     /// Pinned checklist maintained by the native `todo` tool.
     pub todo: crate::todo::TodoList,
+    /// Paused or running `native/code` execution awaiting a write approval.
+    pub code_run: Option<crate::ai::codemode::Execution>,
     pub mention: Option<MentionPopup>,
     pub tool_map: std::collections::BTreeMap<String, (String, String)>,
     pub prompt_tokens: u64,
@@ -411,6 +413,7 @@ impl Default for AiPanel {
             queued_question: None,
             attachments: Vec::new(),
             todo: crate::todo::TodoList::default(),
+            code_run: None,
             mention: None,
             tool_map: std::collections::BTreeMap::new(),
             prompt_tokens: 0,

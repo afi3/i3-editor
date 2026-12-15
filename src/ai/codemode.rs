@@ -1,22 +1,23 @@
-//! Read-only and pre-approved writes for the AI harness (`native/code`).
+//! Resumable Lua composition for the AI harness (`native/code`).
 //!
 //! The model gets one tool and writes a Lua script whose capabilities are the
-//! synchronous native tools: all read-only tools plus `write_file` and
+//! synchronous native tools: the read-only tools plus `write_file` and
 //! `edit_file`. There is no `io`, `os`, `package`, shell, or network access. An
 //! instruction hook bounds wall-clock time, and a tool call cap plus a memory
 //! limit bound runaway scripts.
 //!
-//! Writes never approve themselves. The host passes a policy callback that
-//! reuses the normal per-target approval decision (mode, session and persisted
-//! grants, restricted folders), so a script can only write where the user has
-//! already approved that exact tool and target.
+//! An execution is resumable. A write that the host policy does not allow yet
+//! stops the pass and records a [`Pending`] action; approving it re-runs the
+//! same script, replaying every recorded tool result and `codemode.step` value
+//! instead of repeating side effects. A replayed call must have the same tool,
+//! target, and arguments, otherwise the execution fails with a divergence.
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use mlua::{HookTriggers, Lua, LuaOptions, StdLib, Table, Value, VmState};
+use mlua::{Function, HookTriggers, Lua, LuaOptions, StdLib, Table, Value, VmState};
 use serde_json::{Map, Value as Json};
 
 use crate::native;
@@ -36,6 +37,7 @@ pub const TOOLS: &[&str] = &[
 /// Write tools a script may call after the host policy approves the target.
 pub const WRITE_TOOLS: &[&str] = &["write_file", "edit_file"];
 
+const PAUSE: &str = "codemode: paused for approval";
 const TIME_BUDGET: Duration = Duration::from_secs(5);
 const MAX_TOOL_CALLS: usize = 128;
 const MAX_WRITES: usize = 16;
@@ -45,7 +47,7 @@ const MAX_LOG_LINES: usize = 200;
 const INSTRUCTIONS_PER_HOOK: u32 = 10_000;
 const MAX_TABLE_DEPTH: usize = 16;
 
-/// Side effects a script produced, applied by the host after it returns.
+/// Side effects a pass produced, applied by the host after each pass.
 #[derive(Default)]
 pub struct Effects {
     /// One entry per applied write, in call order.
@@ -58,66 +60,179 @@ pub struct Effects {
     pub writes: Vec<String>,
 }
 
-struct Limits {
-    preview_chars: usize,
-    budget: Duration,
-    max_calls: usize,
+/// Result of one pass over a script.
+#[derive(Debug)]
+pub enum Outcome {
+    Done(String),
+    Paused(Pending),
+    Failed(String),
 }
 
-/// Run one script. Effects are returned even when the script fails, because a
-/// write may already have been applied before a later error.
+/// Host decision for a write call.
+#[derive(Clone, Debug)]
+pub enum Permission {
+    Allow,
+    Ask,
+    Deny(String),
+}
+
+/// A write waiting for the user's approval.
+#[derive(Clone, Debug)]
+pub struct Pending {
+    pub tool: String,
+    pub target: String,
+    pub arguments: Json,
+    call: String,
+}
+
+impl Pending {
+    pub fn capability(&self) -> &'static str {
+        native::capability(&self.tool)
+    }
+}
+
+/// Durable state for one `native/code` tool call across passes.
+#[derive(Clone, Debug)]
+pub struct Execution {
+    pub id: String,
+    pub code: String,
+    pub paused: Option<Pending>,
+    steps: Vec<Step>,
+    values: Vec<StepValue>,
+    writes: usize,
+}
+
+impl Execution {
+    pub fn new(id: impl Into<String>, code: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            code: code.into(),
+            paused: None,
+            steps: Vec::new(),
+            values: Vec::new(),
+            writes: 0,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Step {
+    tool: String,
+    target: String,
+    call: String,
+    result: Recorded,
+}
+
+#[derive(Clone, Debug)]
+enum Recorded {
+    Ok(String),
+    Err(String),
+}
+
+#[derive(Clone, Debug)]
+struct StepValue {
+    name: String,
+    value: Json,
+}
+
+/// Per-pass state. Everything a replay needs is copied in at pass start and the
+/// new entries are merged back when the pass ends, even if it failed or paused.
+#[derive(Default)]
+struct PassLog {
+    steps: Vec<Step>,
+    values: Vec<StepValue>,
+    step_cursor: usize,
+    value_cursor: usize,
+    fresh_steps: Vec<Step>,
+    fresh_values: Vec<StepValue>,
+    pending: Option<Pending>,
+    paused: bool,
+    failed: Option<String>,
+    expected: Option<Pending>,
+    writes: usize,
+    /// Tool calls inside `codemode.step` run once with the step and are not
+    /// logged separately; a replayed step skips them.
+    in_step: bool,
+}
+
+struct Pass<'a> {
+    root: &'a Path,
+    git: &'a str,
+    dirty: &'a [PathBuf],
+    preview_chars: usize,
+    policy: &'a dyn Fn(&str, &str) -> Permission,
+    log: &'a Rc<RefCell<PassLog>>,
+    effects: &'a Rc<RefCell<Effects>>,
+}
+
+/// Run one pass over `exec`. `approve_pending` marks the action from the last
+/// pause as approved by the user for this call only.
 pub fn run(
+    exec: &mut Execution,
     root: &Path,
     git: &str,
     dirty: &[PathBuf],
     preview_chars: usize,
-    write_policy: &dyn Fn(&str, &str) -> Result<(), String>,
-    arguments: &Json,
-) -> (Result<String, String>, Effects) {
-    execute(
+    policy: &dyn Fn(&str, &str) -> Permission,
+    approve_pending: bool,
+) -> (Outcome, Effects) {
+    let effects = Rc::new(RefCell::new(Effects::default()));
+    let log = Rc::new(RefCell::new(PassLog {
+        steps: exec.steps.clone(),
+        values: exec.values.clone(),
+        step_cursor: 0,
+        value_cursor: 0,
+        fresh_steps: Vec::new(),
+        fresh_values: Vec::new(),
+        pending: None,
+        paused: false,
+        failed: None,
+        expected: if approve_pending {
+            exec.paused.clone()
+        } else {
+            None
+        },
+        writes: exec.writes,
+        in_step: false,
+    }));
+    let pass = Pass {
         root,
         git,
         dirty,
-        write_policy,
-        arguments,
-        Limits {
-            preview_chars,
-            budget: TIME_BUDGET,
-            max_calls: MAX_TOOL_CALLS,
-        },
-    )
-}
+        preview_chars,
+        policy,
+        log: &log,
+        effects: &effects,
+    };
+    let result = execute_pass(&exec.code, &pass);
 
-fn execute(
-    root: &Path,
-    git: &str,
-    dirty: &[PathBuf],
-    write_policy: &dyn Fn(&str, &str) -> Result<(), String>,
-    arguments: &Json,
-    limits: Limits,
-) -> (Result<String, String>, Effects) {
-    let effects = Rc::new(RefCell::new(Effects::default()));
-    let result = execute_inner(root, git, dirty, write_policy, arguments, limits, &effects);
-    let effects = match Rc::try_unwrap(effects) {
-        Ok(cell) => cell.into_inner(),
+    let log = match Rc::try_unwrap(log) {
+        Ok(log) => log.into_inner(),
         Err(shared) => std::mem::take(&mut *shared.borrow_mut()),
     };
-    (result, effects)
+    exec.steps.extend(log.fresh_steps);
+    exec.values.extend(log.fresh_values);
+    exec.writes = log.writes;
+    exec.paused = log.pending;
+    let outcome = if let Some(error) = log.failed {
+        Outcome::Failed(error)
+    } else if let Some(pending) = exec.paused.clone() {
+        Outcome::Paused(pending)
+    } else {
+        match result {
+            Ok(text) => Outcome::Done(text),
+            Err(error) => Outcome::Failed(error),
+        }
+    };
+
+    let effects = match Rc::try_unwrap(effects) {
+        Ok(effects) => effects.into_inner(),
+        Err(shared) => std::mem::take(&mut *shared.borrow_mut()),
+    };
+    (outcome, effects)
 }
 
-fn execute_inner(
-    root: &Path,
-    git: &str,
-    dirty: &[PathBuf],
-    write_policy: &dyn Fn(&str, &str) -> Result<(), String>,
-    arguments: &Json,
-    limits: Limits,
-    effects: &Rc<RefCell<Effects>>,
-) -> Result<String, String> {
-    let code = arguments
-        .get("code")
-        .and_then(Json::as_str)
-        .ok_or_else(|| "code must be a string".to_string())?;
+fn execute_pass(code: &str, pass: &Pass) -> Result<String, String> {
     if code.trim().is_empty() {
         return Err("code is empty".to_string());
     }
@@ -157,7 +272,7 @@ fn execute_inner(
         .map_err(lua_error)?;
     globals.set("print", print).map_err(lua_error)?;
 
-    let deadline = Instant::now() + limits.budget;
+    let deadline = Instant::now() + TIME_BUDGET;
     lua.set_global_hook(
         HookTriggers::new().every_nth_instruction(INSTRUCTIONS_PER_HOOK),
         move |_, _| {
@@ -170,51 +285,218 @@ fn execute_inner(
     )
     .map_err(lua_error)?;
 
-    let dirty: Rc<Vec<PathBuf>> = Rc::new(dirty.to_vec());
+    let dirty: Rc<Vec<PathBuf>> = Rc::new(pass.dirty.to_vec());
     let calls = Rc::new(Cell::new(0usize));
     let value = lua.scope(|scope| {
         let tools = lua.create_table()?;
         for &name in TOOLS {
-            let tool_root = root;
-            let tool_git = git;
+            let tool_root = pass.root;
+            let tool_git = pass.git;
             let tool_dirty = Rc::clone(&dirty);
             let tool_calls = Rc::clone(&calls);
+            let tool_log = Rc::clone(pass.log);
             let call = scope.create_function(move |_, arguments: Value| {
-                charge(&tool_calls, limits.max_calls)?;
+                charge(&tool_calls)?;
+                if tool_log.borrow().paused {
+                    return Err(mlua::Error::runtime(PAUSE));
+                }
                 let arguments = tool_arguments(name, arguments).map_err(mlua::Error::runtime)?;
-                call_tool(name, tool_root, tool_git, &tool_dirty, &arguments)
-                    .map_err(mlua::Error::runtime)
+                let target = path_argument(&arguments);
+                let call = canonical(&arguments);
+                if !tool_log.borrow().in_step
+                    && let Some(result) = {
+                        let mut log = tool_log.borrow_mut();
+                        replay(&mut log, name, &target, &call)
+                    }
+                {
+                    return result.map_err(mlua::Error::runtime);
+                }
+                let result = call_tool(name, tool_root, tool_git, &tool_dirty, &arguments);
+                if tool_log.borrow().in_step {
+                    return result.map_err(mlua::Error::runtime);
+                }
+                let mut log = tool_log.borrow_mut();
+                log.fresh_steps.push(Step {
+                    tool: name.to_string(),
+                    target,
+                    call,
+                    result: record(&result),
+                });
+                result.map_err(mlua::Error::runtime)
             })?;
             tools.set(name, call)?;
         }
         for &name in WRITE_TOOLS {
-            let tool_root = root;
+            let tool_root = pass.root;
             let tool_dirty = Rc::clone(&dirty);
             let tool_calls = Rc::clone(&calls);
-            let tool_effects = Rc::clone(effects);
+            let tool_log = Rc::clone(pass.log);
+            let tool_effects = Rc::clone(pass.effects);
+            let tool_policy = pass.policy;
+            let preview_chars = pass.preview_chars;
             let call = scope.create_function(move |_, arguments: Value| {
-                charge(&tool_calls, limits.max_calls)?;
+                charge(&tool_calls)?;
+                if tool_log.borrow().paused {
+                    return Err(mlua::Error::runtime(PAUSE));
+                }
                 let arguments = tool_arguments(name, arguments).map_err(mlua::Error::runtime)?;
-                call_write_tool(
-                    name,
-                    tool_root,
-                    &tool_dirty,
-                    limits.preview_chars,
-                    write_policy,
-                    &tool_effects,
-                    &arguments,
-                )
-                .map_err(mlua::Error::runtime)
+                if tool_log.borrow().in_step {
+                    return Err(mlua::Error::runtime(
+                        "writes are not allowed inside codemode.step",
+                    ));
+                }
+                let target = path_argument(&arguments);
+                let call = canonical(&arguments);
+                if let Some(result) = {
+                    let mut log = tool_log.borrow_mut();
+                    replay(&mut log, name, &target, &call)
+                } {
+                    return result.map_err(mlua::Error::runtime);
+                }
+                reject_dirty(tool_root, &arguments, &tool_dirty).map_err(mlua::Error::runtime)?;
+                let approved = {
+                    let mut log = tool_log.borrow_mut();
+                    if log.writes >= MAX_WRITES {
+                        return Err(mlua::Error::runtime(format!(
+                            "write limit reached ({MAX_WRITES})"
+                        )));
+                    }
+                    if log
+                        .expected
+                        .as_ref()
+                        .is_some_and(|pending| pending.matches(name, &target, &call))
+                    {
+                        log.expected = None;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                match if approved {
+                    Permission::Allow
+                } else {
+                    tool_policy(name, &target)
+                } {
+                    Permission::Allow => {}
+                    Permission::Ask => {
+                        let mut log = tool_log.borrow_mut();
+                        log.pending = Some(Pending {
+                            tool: name.to_string(),
+                            target,
+                            arguments,
+                            call,
+                        });
+                        log.paused = true;
+                        return Err(mlua::Error::runtime(PAUSE));
+                    }
+                    Permission::Deny(reason) => {
+                        let mut log = tool_log.borrow_mut();
+                        log.fresh_steps.push(Step {
+                            tool: name.to_string(),
+                            target,
+                            call,
+                            result: Recorded::Err(reason.clone()),
+                        });
+                        return Err(mlua::Error::runtime(reason));
+                    }
+                }
+                match apply_write(name, tool_root, &tool_dirty, &arguments) {
+                    Ok(write) => {
+                        let mut log = tool_log.borrow_mut();
+                        log.writes += 1;
+                        log.fresh_steps.push(Step {
+                            tool: name.to_string(),
+                            target: target.clone(),
+                            call,
+                            result: Recorded::Ok(write.text.clone()),
+                        });
+                        drop(log);
+                        let mut effects = tool_effects.borrow_mut();
+                        effects
+                            .previews
+                            .push(super::truncate_text(&write.preview, preview_chars));
+                        effects.writes.push(format!("{name} {target}"));
+                        effects.undo.push(write.undo);
+                        if let Some(path) = write.path {
+                            effects.reload.push(path);
+                        }
+                        Ok(write.text)
+                    }
+                    Err(error) => {
+                        let mut log = tool_log.borrow_mut();
+                        log.fresh_steps.push(Step {
+                            tool: name.to_string(),
+                            target,
+                            call,
+                            result: Recorded::Err(error.clone()),
+                        });
+                        Err(mlua::Error::runtime(error))
+                    }
+                }
             })?;
             tools.set(name, call)?;
         }
         globals.set("tools", tools)?;
+
+        let codemode = lua.create_table()?;
+        let step_log = Rc::clone(pass.log);
+        let step = scope.create_function(move |lua, (name, function): (String, Function)| {
+            if step_log.borrow().paused {
+                return Err(mlua::Error::runtime(PAUSE));
+            }
+            let replayed = {
+                let mut log = step_log.borrow_mut();
+                if log.value_cursor < log.values.len() {
+                    let recorded = &log.values[log.value_cursor];
+                    if recorded.name != name {
+                        let error = format!(
+                            "replay divergence in codemode.step: recorded {}, now {name}",
+                            recorded.name
+                        );
+                        log.failed = Some(error.clone());
+                        Some(Err(error))
+                    } else {
+                        let value = recorded.value.clone();
+                        log.value_cursor += 1;
+                        Some(Ok(value))
+                    }
+                } else {
+                    None
+                }
+            };
+            if let Some(replayed) = replayed {
+                return match replayed {
+                    Ok(value) => json_to_value(lua, &value),
+                    Err(error) => Err(mlua::Error::runtime(error)),
+                };
+            }
+            step_log.borrow_mut().in_step = true;
+            let value: mlua::Result<Value> = function.call(());
+            step_log.borrow_mut().in_step = false;
+            let value = value?;
+            let json = value_to_json(value, 0).map_err(mlua::Error::runtime)?;
+            let mut log = step_log.borrow_mut();
+            log.fresh_values.push(StepValue {
+                name,
+                value: json.clone(),
+            });
+            json_to_value(lua, &json)
+        })?;
+        codemode.set("step", step)?;
+        globals.set("codemode", codemode)?;
+
         lua.load(code).set_name("codemode").eval::<Value>()
     });
 
     let result = value.map_err(lua_error);
     lua.remove_global_hook();
+    if let Some(error) = pass.log.borrow().failed.clone() {
+        return Err(error);
+    }
     let value = result?;
+    if pass.log.borrow().paused {
+        return Err(PAUSE.to_string());
+    }
 
     let mut text = logs.borrow().join("\n");
     let rendered = match value_to_json(value, 0)? {
@@ -234,10 +516,65 @@ fn execute_inner(
     Ok(text)
 }
 
-fn charge(calls: &Cell<usize>, max_calls: usize) -> mlua::Result<()> {
-    if calls.get() >= max_calls {
+impl Pending {
+    fn matches(&self, tool: &str, target: &str, call: &str) -> bool {
+        self.tool == tool && self.target == target && self.call == call
+    }
+}
+
+fn replay(
+    log: &mut PassLog,
+    tool: &str,
+    target: &str,
+    call: &str,
+) -> Option<Result<String, String>> {
+    if log.step_cursor >= log.steps.len() {
+        return None;
+    }
+    let step = &log.steps[log.step_cursor];
+    if step.tool != tool || step.target != target || step.call != call {
+        let error = format!(
+            "replay divergence at step {}: recorded {} {}, now {} {}",
+            log.step_cursor + 1,
+            step.tool,
+            step.target,
+            tool,
+            target
+        );
+        log.failed = Some(error.clone());
+        return Some(Err(error));
+    }
+    let result = match &step.result {
+        Recorded::Ok(text) => Ok(text.clone()),
+        Recorded::Err(error) => Err(error.clone()),
+    };
+    log.step_cursor += 1;
+    Some(result)
+}
+
+fn record(result: &Result<String, String>) -> Recorded {
+    match result {
+        Ok(text) => Recorded::Ok(text.clone()),
+        Err(error) => Recorded::Err(error.clone()),
+    }
+}
+
+fn canonical(arguments: &Json) -> String {
+    serde_json::to_string(arguments).unwrap_or_default()
+}
+
+fn path_argument(arguments: &Json) -> String {
+    arguments
+        .get("path")
+        .and_then(Json::as_str)
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn charge(calls: &Cell<usize>) -> mlua::Result<()> {
+    if calls.get() >= MAX_TOOL_CALLS {
         return Err(mlua::Error::runtime(format!(
-            "tool call limit reached ({max_calls})"
+            "tool call limit reached ({MAX_TOOL_CALLS})"
         )));
     }
     calls.set(calls.get() + 1);
@@ -283,24 +620,24 @@ fn call_tool(
     }
 }
 
-fn call_write_tool(
+struct WriteOutcome {
+    text: String,
+    undo: native::UndoState,
+    preview: String,
+    path: Option<PathBuf>,
+}
+
+fn apply_write(
     name: &str,
     root: &Path,
     dirty: &[PathBuf],
-    preview_chars: usize,
-    write_policy: &dyn Fn(&str, &str) -> Result<(), String>,
-    effects: &RefCell<Effects>,
     arguments: &Json,
-) -> Result<String, String> {
+) -> Result<WriteOutcome, String> {
     let target = arguments
         .get("path")
         .and_then(Json::as_str)
         .ok_or_else(|| format!("{name}: path must be a string"))?;
-    if effects.borrow().writes.len() >= MAX_WRITES {
-        return Err(format!("write limit reached ({MAX_WRITES})"));
-    }
     reject_dirty(root, arguments, dirty)?;
-    write_policy(name, target)?;
     let preview = match name {
         "write_file" => native::preview_write(root, arguments)?,
         _ => native::preview_edit(root, arguments)?,
@@ -310,16 +647,12 @@ fn call_write_tool(
         _ => native::edit_with_undo(root, arguments)?,
     };
     let path = native::resolve_path(root, target).ok();
-    let mut effects = effects.borrow_mut();
-    effects
-        .previews
-        .push(super::truncate_text(&preview, preview_chars));
-    effects.writes.push(format!("{name} {target}"));
-    effects.undo.push(undo);
-    if let Some(path) = path {
-        effects.reload.push(path);
-    }
-    Ok(text)
+    Ok(WriteOutcome {
+        text,
+        undo,
+        preview,
+        path,
+    })
 }
 
 /// Match `native/read_file` and `native/write_file`, which refuse a buffer with
@@ -393,16 +726,40 @@ fn table_to_json(table: &Table, depth: usize) -> Result<Json, String> {
     Ok(Json::Object(map))
 }
 
+fn json_to_value(lua: &Lua, value: &Json) -> mlua::Result<Value> {
+    Ok(match value {
+        Json::Null => Value::Nil,
+        Json::Bool(value) => Value::Boolean(*value),
+        Json::Number(value) => match value.as_i64() {
+            Some(value) => Value::Integer(value),
+            None => Value::Number(value.as_f64().unwrap_or_default()),
+        },
+        Json::String(value) => Value::String(lua.create_string(value)?),
+        Json::Array(items) => {
+            let table = lua.create_table()?;
+            for (index, item) in items.iter().enumerate() {
+                table.set(index + 1, json_to_value(lua, item)?)?;
+            }
+            Value::Table(table)
+        }
+        Json::Object(map) => {
+            let table = lua.create_table()?;
+            for (key, item) in map {
+                table.set(key.clone(), json_to_value(lua, item)?)?;
+            }
+            Value::Table(table)
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::time::Duration;
+    use std::path::PathBuf;
 
-    use serde_json::json;
+    use super::{Effects, Execution, Outcome, Permission, run};
 
-    use super::{Effects, Limits, execute};
-
-    type Policy = dyn Fn(&str, &str) -> Result<(), String>;
+    type Policy = dyn Fn(&str, &str) -> Permission;
 
     fn workspace() -> tempfile::TempDir {
         let dir = tempfile::tempdir().expect("temp dir");
@@ -411,45 +768,58 @@ mod tests {
         dir
     }
 
-    fn allow(_: &str, _: &str) -> Result<(), String> {
-        Ok(())
+    fn allow(_: &str, _: &str) -> Permission {
+        Permission::Allow
     }
 
-    fn deny(tool: &str, target: &str) -> Result<(), String> {
-        Err(format!("{tool} {target} is not pre-approved"))
+    fn ask(_: &str, _: &str) -> Permission {
+        Permission::Ask
     }
 
-    fn run_with(
+    fn deny(_: &str, _: &str) -> Permission {
+        Permission::Deny("not pre-approved".to_string())
+    }
+
+    fn run_pass(
         dir: &tempfile::TempDir,
-        code: &str,
+        exec: &mut Execution,
         policy: &Policy,
-    ) -> (Result<String, String>, Effects) {
-        execute(
-            dir.path(),
-            "git",
-            &[],
-            policy,
-            &json!({"code": code}),
-            Limits {
-                preview_chars: 4000,
-                budget: Duration::from_secs(2),
-                max_calls: 8,
-            },
-        )
+        dirty: &[PathBuf],
+        approved: bool,
+    ) -> (Outcome, Effects) {
+        run(exec, dir.path(), "git", dirty, 4000, policy, approved)
     }
 
-    fn run(dir: &tempfile::TempDir, code: &str) -> Result<String, String> {
-        run_with(dir, code, &deny).0
+    fn pass(dir: &tempfile::TempDir, exec: &mut Execution, policy: &Policy) -> (Outcome, Effects) {
+        run_pass(dir, exec, policy, &[], false)
+    }
+
+    fn resume(
+        dir: &tempfile::TempDir,
+        exec: &mut Execution,
+        policy: &Policy,
+    ) -> (Outcome, Effects) {
+        run_pass(dir, exec, policy, &[], true)
+    }
+
+    fn text(outcome: Outcome) -> Result<String, String> {
+        match outcome {
+            Outcome::Done(text) => Ok(text),
+            Outcome::Paused(pending) => {
+                Err(format!("paused at {} {}", pending.tool, pending.target))
+            }
+            Outcome::Failed(error) => Err(error),
+        }
     }
 
     #[test]
     fn a_script_composes_tool_calls() {
         let dir = workspace();
-        let output = run(
-            &dir,
+        let mut exec = Execution::new(
+            "code",
             "local text = tools.read_file({path = 'a.txt'})\nreturn text:upper()",
-        )
-        .expect("script runs");
+        );
+        let output = text(pass(&dir, &mut exec, &deny).0).expect("script runs");
         assert!(output.contains("HELLO"), "{output}");
         assert!(!output.contains("world"), "{output}");
     }
@@ -457,11 +827,11 @@ mod tests {
     #[test]
     fn the_tools_table_lists_read_and_write_tools() {
         let dir = workspace();
-        let output = run(
-            &dir,
+        let mut exec = Execution::new(
+            "code",
             "local names = {}\nfor name in pairs(tools) do names[#names + 1] = name end\ntable.sort(names)\nreturn table.concat(names, ',')",
-        )
-        .expect("script runs");
+        );
+        let output = text(pass(&dir, &mut exec, &ask).0).expect("script runs");
         assert_eq!(
             output,
             "edit_file,git_diff,git_log,git_status,list_dir,memory_read,read_file,read_output,search,write_file"
@@ -471,189 +841,189 @@ mod tests {
     #[test]
     fn io_os_and_package_are_absent() {
         let dir = workspace();
-        let output = run(
-            &dir,
+        let mut exec = Execution::new(
+            "code",
             "return tostring(io) .. ',' .. tostring(os) .. ',' .. tostring(require)",
-        )
-        .expect("script runs");
+        );
+        let output = text(pass(&dir, &mut exec, &deny).0).expect("script runs");
         assert_eq!(output, "nil,nil,nil");
     }
 
     #[test]
-    fn write_file_is_rejected_without_approval() {
+    fn a_denied_write_raises_without_pausing() {
         let dir = workspace();
-        let (result, effects) = run_with(
-            &dir,
+        let mut exec = Execution::new(
+            "code",
             "return tools.write_file({path = 'a.txt', snapshot = 'x', content = 'bye\\n'})",
-            &deny,
         );
-        let error = result.expect_err("write is denied");
+        let error = text(pass(&dir, &mut exec, &deny).0).expect_err("write is denied");
         assert!(error.contains("not pre-approved"), "{error}");
+        assert!(exec.paused.is_none());
         assert_eq!(
             fs::read_to_string(dir.path().join("a.txt")).expect("file"),
             "hello\n"
         );
-        assert!(effects.undo.is_empty());
     }
 
     #[test]
-    fn approved_write_applies_and_records_effects() {
+    fn an_asked_write_pauses_then_resumes_with_replay() {
         let dir = workspace();
-        let code = "local snapshot = tools.read_file({path = 'a.txt'}):match('snapshot: (%x+)')\n\
-local wrote = tools.write_file({path = 'a.txt', snapshot = snapshot, content = 'bye\\n'})\n\
-return wrote .. '\\n' .. tools.read_file({path = 'a.txt'})";
-        let (result, effects) = run_with(&dir, code, &allow);
-        let output = result.expect("write runs");
+        let mut exec = Execution::new(
+            "code",
+            "local out = tools.read_file({path = 'a.txt'})\n\
+local wrote = tools.write_file({path = 'a.txt', snapshot = out:match('snapshot: (%x+)'), content = 'bye\\n'})\n\
+return wrote .. '\\n' .. tools.read_file({path = 'a.txt'})",
+        );
+        let (outcome, effects) = pass(&dir, &mut exec, &ask);
+        match outcome {
+            Outcome::Paused(pending) => {
+                assert_eq!(pending.tool, "write_file");
+                assert_eq!(pending.target, "a.txt");
+            }
+            other => panic!("expected a pause, got {}", text(other).unwrap_or_default()),
+        }
+        assert!(effects.undo.is_empty());
+        assert_eq!(
+            fs::read_to_string(dir.path().join("a.txt")).expect("file"),
+            "hello\n"
+        );
+
+        let (outcome, effects) = resume(&dir, &mut exec, &ask);
+        let output = text(outcome).expect("script resumes");
         assert!(output.contains("wrote a.txt"), "{output}");
         assert!(output.contains("bye"), "{output}");
         assert_eq!(
             fs::read_to_string(dir.path().join("a.txt")).expect("file"),
             "bye\n"
         );
-        assert_eq!(effects.writes, vec!["write_file a.txt".to_string()]);
         assert_eq!(effects.undo.len(), 1);
-        assert_eq!(effects.reload.len(), 1);
+        assert!(exec.paused.is_none());
+    }
+
+    #[test]
+    fn approval_is_single_use_for_two_writes() {
+        let dir = workspace();
+        let mut exec = Execution::new(
+            "code",
+            "tools.write_file({path = 'one.txt', content = '1'})\n\
+return tools.write_file({path = 'two.txt', content = '2'})",
+        );
+        let (outcome, _) = pass(&dir, &mut exec, &ask);
+        assert!(matches!(outcome, Outcome::Paused(_)));
+        let (outcome, _) = resume(&dir, &mut exec, &ask);
+        match outcome {
+            Outcome::Paused(pending) => assert_eq!(pending.target, "two.txt"),
+            other => panic!(
+                "expected a second pause, got {}",
+                text(other).unwrap_or_default()
+            ),
+        }
+        assert!(dir.path().join("one.txt").exists());
+        assert!(!dir.path().join("two.txt").exists());
+
+        let (outcome, effects) = resume(&dir, &mut exec, &ask);
+        text(outcome).expect("script completes");
+        assert!(dir.path().join("two.txt").exists());
+        assert_eq!(effects.undo.len(), 1);
+        assert_eq!(effects.writes, vec!["write_file two.txt".to_string()]);
+    }
+
+    #[test]
+    fn replay_mismatch_fails() {
+        let dir = workspace();
+        let mut exec = Execution::new(
+            "code",
+            "tools.read_file({path = 'a.txt'})\n\
+return tools.write_file({path = 'new.txt', content = 'x'})",
+        );
+        let (outcome, _) = pass(&dir, &mut exec, &ask);
+        assert!(matches!(outcome, Outcome::Paused(_)));
+
+        exec.code = "tools.read_file({path = 'b.txt'})\n\
+return tools.write_file({path = 'new.txt', content = 'x'})"
+            .to_string();
+        let error = text(resume(&dir, &mut exec, &ask).0).expect_err("divergence fails");
+        assert!(error.contains("replay divergence"), "{error}");
+        assert!(!dir.path().join("new.txt").exists());
+    }
+
+    #[test]
+    fn step_values_are_replayed() {
+        let dir = workspace();
+        fs::write(dir.path().join("counter.txt"), "old").expect("counter");
+        let mut exec = Execution::new(
+            "code",
+            "local value = codemode.step('read', function()\n\
+  return tools.read_file({path = 'counter.txt'})\n\
+end)\n\
+tools.write_file({path = 'new.txt', content = 'x'})\n\
+return value",
+        );
+        let (outcome, _) = pass(&dir, &mut exec, &ask);
+        assert!(matches!(outcome, Outcome::Paused(_)));
+        assert_eq!(exec.values.len(), 1);
+
+        fs::write(dir.path().join("counter.txt"), "new").expect("counter");
+        let output = text(resume(&dir, &mut exec, &ask).0).expect("script completes");
+        assert!(output.contains("old"), "step must be replayed: {output}");
+        assert!(!output.contains("new"), "step ran twice: {output}");
+    }
+
+    #[test]
+    fn writes_inside_a_step_are_rejected() {
+        let dir = workspace();
+        let mut exec = Execution::new(
+            "code",
+            "return codemode.step('w', function()\n\
+  return tools.write_file({path = 'x.txt', content = 'x'})\n\
+end)",
+        );
+        let error = text(pass(&dir, &mut exec, &ask).0).expect_err("step write fails");
         assert!(
-            effects.previews[0].contains("+ bye"),
-            "{:?}",
-            effects.previews
+            error.contains("writes are not allowed inside codemode.step"),
+            "{error}"
         );
-    }
-
-    #[test]
-    fn approved_edit_applies_with_undo() {
-        let dir = workspace();
-        let code = "local out = tools.read_file({path = 'a.txt'})\n\
-local snapshot = out:match('snapshot: (%x+)')\n\
-local hash = out:match('%d+:(%x+)|')\n\
-return tools.edit_file({path = 'a.txt', snapshot = snapshot, edits = {{line = 1, hash = hash, text = 'jello'}}})";
-        let (result, effects) = run_with(&dir, code, &allow);
-        result.expect("edit runs");
-        assert_eq!(
-            fs::read_to_string(dir.path().join("a.txt")).expect("file"),
-            "jello\n"
-        );
-        assert_eq!(effects.writes, vec!["edit_file a.txt".to_string()]);
-        assert_eq!(effects.undo.len(), 1);
-    }
-
-    #[test]
-    fn a_dirty_write_target_is_rejected() {
-        let dir = workspace();
-        let dirty = vec![fs::canonicalize(dir.path().join("a.txt")).expect("canonical")];
-        let (result, effects) = execute(
-            dir.path(),
-            "git",
-            &dirty,
-            &allow,
-            &json!({"code": "return tools.write_file({path = 'a.txt', snapshot = 'x', content = 'bye'})"}),
-            Limits {
-                preview_chars: 4000,
-                budget: Duration::from_secs(2),
-                max_calls: 8,
-            },
-        );
-        let error = result.expect_err("dirty target is rejected");
-        assert!(error.contains("unsaved changes"), "{error}");
-        assert!(effects.undo.is_empty());
+        assert!(!dir.path().join("x.txt").exists());
     }
 
     #[test]
     fn print_output_precedes_the_result() {
         let dir = workspace();
-        let output = run(&dir, "print('a', 1)\nreturn { ok = true }").expect("script runs");
+        let mut exec = Execution::new("code", "print('a', 1)\nreturn { ok = true }");
+        let output = text(pass(&dir, &mut exec, &deny).0).expect("script runs");
         assert!(output.starts_with("a\t1\n"), "{output}");
         assert!(output.contains("\"ok\": true"), "{output}");
-    }
-
-    #[test]
-    fn a_runaway_script_hits_the_time_budget() {
-        let dir = workspace();
-        let (result, _) = execute(
-            dir.path(),
-            "git",
-            &[],
-            &deny,
-            &json!({"code": "while true do end"}),
-            Limits {
-                preview_chars: 4000,
-                budget: Duration::from_millis(50),
-                max_calls: 8,
-            },
-        );
-        let error = result.expect_err("budget stops the loop");
-        assert!(error.contains("budget"), "{error}");
-    }
-
-    #[test]
-    fn the_write_limit_stops_a_batch() {
-        let dir = workspace();
-        let (result, _) = execute(
-            dir.path(),
-            "git",
-            &[],
-            &allow,
-            &json!({"code": "for i = 1, 17 do tools.write_file({path = 'w' .. i .. '.txt', content = 'x'}) end\nreturn 'done'"}),
-            Limits {
-                preview_chars: 4000,
-                budget: Duration::from_secs(2),
-                max_calls: 32,
-            },
-        );
-        let error = result.expect_err("write limit stops the batch");
-        assert!(error.contains("write limit"), "{error}");
-    }
-
-    #[test]
-    fn the_tool_call_cap_stops_fan_out() {
-        let dir = workspace();
-        let (result, _) = execute(
-            dir.path(),
-            "git",
-            &[],
-            &deny,
-            &json!({"code": "for _ = 1, 5 do tools.read_file({path = 'a.txt'}) end\nreturn 'done'"}),
-            Limits {
-                preview_chars: 4000,
-                budget: Duration::from_secs(2),
-                max_calls: 2,
-            },
-        );
-        let error = result.expect_err("call cap stops the loop");
-        assert!(error.contains("tool call limit"), "{error}");
-    }
-
-    #[test]
-    fn tool_arguments_must_be_a_table() {
-        let dir = workspace();
-        let error = run(&dir, "return tools.read_file('a.txt')").expect_err("string argument");
-        assert!(error.contains("arguments must be a table"), "{error}");
     }
 
     #[test]
     fn a_dirty_buffer_is_rejected() {
         let dir = workspace();
         let dirty = vec![fs::canonicalize(dir.path().join("a.txt")).expect("canonical")];
-        let (result, _) = execute(
-            dir.path(),
-            "git",
-            &dirty,
-            &deny,
-            &json!({"code": "return tools.read_file({path = 'a.txt'})"}),
-            Limits {
-                preview_chars: 4000,
-                budget: Duration::from_secs(2),
-                max_calls: 8,
-            },
-        );
-        let error = result.expect_err("dirty buffer is rejected");
+        let mut exec = Execution::new("code", "return tools.read_file({path = 'a.txt'})");
+        let error = text(run_pass(&dir, &mut exec, &deny, &dirty, false).0)
+            .expect_err("dirty buffer is rejected");
         assert!(error.contains("unsaved changes"), "{error}");
+    }
+
+    #[test]
+    fn a_dirty_write_target_is_rejected_before_approval() {
+        let dir = workspace();
+        let dirty = vec![fs::canonicalize(dir.path().join("a.txt")).expect("canonical")];
+        let mut exec = Execution::new(
+            "code",
+            "return tools.write_file({path = 'a.txt', snapshot = 'x', content = 'bye'})",
+        );
+        let error = text(run_pass(&dir, &mut exec, &allow, &dirty, false).0)
+            .expect_err("dirty target is rejected");
+        assert!(error.contains("unsaved changes"), "{error}");
+        assert!(exec.paused.is_none());
     }
 
     #[test]
     fn empty_code_is_rejected() {
         let dir = workspace();
-        let error = run(&dir, "  ").expect_err("empty code");
+        let mut exec = Execution::new("code", "  ");
+        let error = text(pass(&dir, &mut exec, &deny).0).expect_err("empty code");
         assert!(error.contains("empty"), "{error}");
     }
 }

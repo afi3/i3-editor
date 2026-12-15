@@ -609,6 +609,36 @@ fn embeddings_come_back_in_input_order() {
     assert_eq!(vectors, vec![vec![1.0, 0.0], vec![0.0, 1.0]]);
 }
 
+fn code_call(id: &str, code: &str) -> AiToolCall {
+    AiToolCall {
+        id: id.to_string(),
+        server: crate::native::SERVER.to_string(),
+        tool: "code".to_string(),
+        capability: "read-only".to_string(),
+        arguments: serde_json::json!({"code": code}),
+    }
+}
+
+fn start_code(app: &mut crate::app::App, id: &str, code: &str) {
+    app.state.ai.pending.push_back(code_call(id, code));
+    app.allow_ai_tool();
+}
+
+fn last_tool_result(app: &crate::app::App) -> (String, bool) {
+    let message = app.state.ai.conversation.last().expect("tool result");
+    assert_eq!(message["role"], "tool", "{message}");
+    (
+        message["content"].as_str().unwrap_or_default().to_string(),
+        message["is_error"] == true,
+    )
+}
+
+fn run_code(app: &mut crate::app::App, code: &str) -> Result<String, String> {
+    start_code(app, "code", code);
+    let (text, error) = last_tool_result(app);
+    if error { Err(text) } else { Ok(text) }
+}
+
 #[test]
 fn the_code_tool_is_offered_and_composes_tools() {
     let (mut app, dir) = fixture("needle\n");
@@ -620,39 +650,118 @@ fn the_code_tool_is_offered_and_composes_tools() {
         "{tools:?}"
     );
     assert_eq!(crate::native::capability("code"), "read-only");
-    let root = app.state.explorer.root.clone();
-    let call = AiToolCall {
-        id: "code".to_string(),
-        server: crate::native::SERVER.to_string(),
-        tool: "code".to_string(),
-        capability: "read-only".to_string(),
-        arguments: serde_json::json!({
-            "code": "local hits = tools.search({query = 'needle'})\nreturn hits"
-        }),
-    };
-    let output = app.run_native_tool(&root, &call).expect("code runs");
+    let output = run_code(
+        &mut app,
+        "local hits = tools.search({query = 'needle'})\nreturn hits",
+    )
+    .expect("code runs");
     assert!(output.contains("needle"), "{output}");
     std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
-fn code_mode_denies_writes_without_a_grant() {
+fn code_mode_pauses_for_an_unapproved_write() {
     let (mut app, dir) = fixture("needle\n");
-    let root = app.state.explorer.root.clone();
-    let call = AiToolCall {
-        id: "code".to_string(),
-        server: crate::native::SERVER.to_string(),
-        tool: "code".to_string(),
-        capability: "read-only".to_string(),
-        arguments: serde_json::json!({
-            "code": "return tools.write_file({path = 'new.txt', content = 'data\\n'})"
-        }),
-    };
-    let error = app
-        .run_native_tool(&root, &call)
-        .expect_err("write is denied");
-    assert!(error.contains("not pre-approved"), "{error}");
+    start_code(
+        &mut app,
+        "code",
+        "return tools.write_file({path = 'new.txt', content = 'data\\n'})",
+    );
+    assert!(app.ai_turn_active(), "a pause must block new work");
+    let paused = app
+        .state
+        .ai
+        .code_run
+        .as_ref()
+        .and_then(|execution| execution.paused.as_ref())
+        .expect("write is pending");
+    assert_eq!(paused.tool, "write_file");
+    assert!(
+        app.state
+            .ai
+            .entries
+            .iter()
+            .any(|entry| entry.contains("Allow native/write_file")),
+        "{:?}",
+        app.state.ai.entries
+    );
     assert!(!dir.join("new.txt").exists());
+
+    app.approve_code_pause(None);
+    assert!(app.state.ai.code_run.is_none());
+    assert_eq!(
+        std::fs::read_to_string(dir.join("new.txt")).expect("written file"),
+        "data\n"
+    );
+    let (text, error) = last_tool_result(&app);
+    assert!(!error, "{text}");
+    assert!(text.contains("created new.txt"), "{text}");
+    assert_eq!(app.native_undo.len(), 1);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn code_mode_deny_finishes_with_an_error() {
+    let (mut app, dir) = fixture("needle\n");
+    start_code(
+        &mut app,
+        "code",
+        "return tools.write_file({path = 'new.txt', content = 'data\\n'})",
+    );
+    app.deny_code_pause();
+    assert!(app.state.ai.code_run.is_none());
+    assert!(!dir.join("new.txt").exists());
+    let (text, error) = last_tool_result(&app);
+    assert!(error, "{text}");
+    assert!(text.contains("denied by user"), "{text}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn code_mode_cancel_finishes_a_pause() {
+    let (mut app, dir) = fixture("needle\n");
+    start_code(
+        &mut app,
+        "code",
+        "return tools.write_file({path = 'new.txt', content = 'data\\n'})",
+    );
+    app.cancel_ai_turn();
+    assert!(app.state.ai.code_run.is_none());
+    assert!(!dir.join("new.txt").exists());
+    let (text, _) = last_tool_result(&app);
+    assert!(text.contains("cancelled"), "{text}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn code_mode_grant_applies_to_the_pause() {
+    let (mut app, dir) = fixture("needle\n");
+    start_code(
+        &mut app,
+        "code",
+        "return tools.write_file({path = 'new.txt', content = 'data\\n'})",
+    );
+    app.approve_code_pause(Some((false, false)));
+    assert!(app.state.ai.code_run.is_none());
+    assert_eq!(
+        std::fs::read_to_string(dir.join("new.txt")).expect("written file"),
+        "data\n"
+    );
+    let target = app
+        .ai_call_target(&serde_json::json!({"path": "new.txt"}))
+        .expect("target");
+    assert!(
+        app.state
+            .ai
+            .session_grants
+            .contains(&crate::ai::approval::grant_key(
+                crate::native::SERVER,
+                "write_file",
+                Some(target.as_str())
+            )),
+        "{:?}",
+        app.state.ai.session_grants
+    );
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -670,17 +779,11 @@ fn code_mode_writes_after_a_grant() {
             "write_file",
             Some(target.as_str()),
         ));
-    let root = app.state.explorer.root.clone();
-    let call = AiToolCall {
-        id: "code".to_string(),
-        server: crate::native::SERVER.to_string(),
-        tool: "code".to_string(),
-        capability: "read-only".to_string(),
-        arguments: serde_json::json!({
-            "code": "return tools.write_file({path = 'new.txt', content = 'data\\n'})"
-        }),
-    };
-    let output = app.run_native_tool(&root, &call).expect("write runs");
+    let output = run_code(
+        &mut app,
+        "return tools.write_file({path = 'new.txt', content = 'data\\n'})",
+    )
+    .expect("write runs");
     assert!(output.contains("created new.txt"), "{output}");
     assert_eq!(
         std::fs::read_to_string(dir.join("new.txt")).expect("written file"),
@@ -723,19 +826,11 @@ fn code_mode_blocks_writes_in_plan_mode() {
             Some(target.as_str()),
         ));
     app.state.ai.plan_mode = true;
-    let root = app.state.explorer.root.clone();
-    let call = AiToolCall {
-        id: "code".to_string(),
-        server: crate::native::SERVER.to_string(),
-        tool: "code".to_string(),
-        capability: "read-only".to_string(),
-        arguments: serde_json::json!({
-            "code": "return tools.write_file({path = 'new.txt', content = 'data\\n'})"
-        }),
-    };
-    let error = app
-        .run_native_tool(&root, &call)
-        .expect_err("plan mode blocks the write");
+    let error = run_code(
+        &mut app,
+        "return tools.write_file({path = 'new.txt', content = 'data\\n'})",
+    )
+    .expect_err("plan mode blocks the write");
     assert!(error.contains("plan mode"), "{error}");
     assert!(!dir.join("new.txt").exists());
     std::fs::remove_dir_all(&dir).ok();
@@ -747,18 +842,7 @@ fn code_mode_rejects_a_dirty_buffer() {
     for document in app.state.documents.values_mut() {
         document.dirty = true;
     }
-    let root = app.state.explorer.root.clone();
-    let call = AiToolCall {
-        id: "code".to_string(),
-        server: crate::native::SERVER.to_string(),
-        tool: "code".to_string(),
-        capability: "read-only".to_string(),
-        arguments: serde_json::json!({
-            "code": "return tools.read_file({path = 'note.txt'})"
-        }),
-    };
-    let error = app
-        .run_native_tool(&root, &call)
+    let error = run_code(&mut app, "return tools.read_file({path = 'note.txt'})")
         .expect_err("dirty buffer is rejected");
     assert!(error.contains("unsaved changes"), "{error}");
     std::fs::remove_dir_all(&dir).ok();
@@ -5509,5 +5593,46 @@ fn large_files_open_read_only_and_refuse_edits_and_saves() {
     assert!(error.to_string().contains("read-only"), "{error}");
     app.dispatch(Command::GoToSymbol).expect("symbols refused");
     assert!(!app.state.mode.is_prompt());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn code_mode_approval_uses_the_confirmation_keys() {
+    let (mut app, dir) = fixture("needle\n");
+    app.state.ai.visible = true;
+    app.state.ai.focused = true;
+    start_code(
+        &mut app,
+        "code",
+        "return tools.write_file({path = 'new.txt', content = 'data\\n'})",
+    );
+    assert!(app.state.ai.code_run.is_some());
+    let yes = crate::input::KeyCombo {
+        code: ratatui::crossterm::event::KeyCode::Char('y'),
+        mods: ratatui::crossterm::event::KeyModifiers::empty(),
+    };
+    assert!(app.handle_ai_key(yes));
+    assert!(app.state.ai.code_run.is_none());
+    assert!(dir.join("new.txt").exists());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn code_mode_escape_denies_the_pending_write() {
+    let (mut app, dir) = fixture("needle\n");
+    app.state.ai.visible = true;
+    app.state.ai.focused = true;
+    start_code(
+        &mut app,
+        "code",
+        "return tools.write_file({path = 'new.txt', content = 'data\\n'})",
+    );
+    let escape = crate::input::KeyCombo {
+        code: ratatui::crossterm::event::KeyCode::Esc,
+        mods: ratatui::crossterm::event::KeyModifiers::empty(),
+    };
+    assert!(app.handle_ai_key(escape));
+    assert!(app.state.ai.code_run.is_none());
+    assert!(!dir.join("new.txt").exists());
     std::fs::remove_dir_all(&dir).ok();
 }

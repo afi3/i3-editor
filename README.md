@@ -943,12 +943,17 @@ The harness also exposes built-in tools, independent of MCP:
   `return` yields a string verbatim or a table as JSON. Scripts are bounded by a
   5 second budget, 128 tool calls, and 64 MiB; failed calls raise Lua errors, so
   use `pcall` to continue. The tool is read-only tier and never approves a write
-  itself: `write_file`/`edit_file` apply only where the same tool already has a
-  session or persisted approval for that target, using the normal approval mode,
-  grant, and restricted-folder rules. Plan mode and background agents never
-  write from a script, and every applied write records undo state, reloads open
-  buffers, and shows its diff in the transcript. `read_file` and write targets
-  reject dirty buffers like the direct tools.
+  itself. A write whose target is not already approved pauses the script and
+  asks in the transcript: `y` resumes for that call, `a`/`A`/`d`/`D` remember a
+  session or permanent file/folder grant, and `n`/`Esc` ends the call with an
+  error. Resuming re-runs the script and replays every recorded tool result and
+  `codemode.step(name, fn)` value instead of repeating side effects; a changed
+  tool, target, or arguments fails as a replay divergence. `codemode.step`
+  captures nondeterministic work, cannot contain writes, and runs once. Plan
+  mode and background agents reject writes instead of asking. Every applied
+  write records undo state, reloads open buffers, and shows its diff in the
+  transcript, with at most 16 writes per execution. `read_file` and write
+  targets reject dirty buffers like the direct tools.
 - `native/git_status {}` returns porcelain `XY path` entries for the repository
   containing the workspace root, or `working tree clean`.
 - `native/git_diff {"path"?: "...", "staged"?: false}` returns a unified diff for

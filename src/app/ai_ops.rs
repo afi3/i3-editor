@@ -101,6 +101,7 @@ impl App {
             || self.state.ai.waiting.is_some()
             || self.state.ai.queued_question.is_some()
             || !self.state.ai.pending.is_empty()
+            || self.state.ai.code_run.is_some()
         {
             self.notify("cancel the active AI turn before clearing");
             return;
@@ -230,6 +231,10 @@ impl App {
             return false;
         }
         if self.handle_ai_global(combo) || self.handle_ai_interrupt(combo) {
+            return true;
+        }
+        if self.state.ai.code_run.is_some() {
+            self.handle_code_pause_key(combo);
             return true;
         }
         if self.state.ai.waiting.is_some() {
@@ -623,6 +628,29 @@ impl App {
         self.native_diagnostics = None;
         self.native_lsp = None;
         self.native_mcp = None;
+        if let Some(execution) = self.state.ai.code_run.take() {
+            let waiting = AiWaiting {
+                id: execution.id.clone(),
+                server: crate::native::SERVER.to_string(),
+                tool: "code".to_string(),
+                capability: "read-only".to_string(),
+            };
+            super::audit::result(&self.state, &waiting, "cancelled", None);
+            let content = "Tool call cancelled.";
+            self.state.ai.conversation.push(json!({
+                "role": "tool",
+                "tool_call_id": execution.id.clone(),
+                "content": content,
+                "is_error": true
+            }));
+            self.plugin_tool_result(
+                &execution.id,
+                crate::native::SERVER,
+                "code",
+                true,
+                content.chars().count(),
+            );
+        }
         if let Some(waiting) = self.state.ai.waiting.take() {
             if let Some(mcp) = self.mcp.as_mut() {
                 mcp.cancel_tool_call(&waiting.server);
@@ -972,6 +1000,7 @@ impl App {
         Self::repair_dangling_tool_calls(&mut self.state.ai.conversation);
         self.state.ai.pending.clear();
         self.state.ai.waiting = None;
+        self.state.ai.code_run = None;
         self.state.ai.checkpoint = None;
         self.ai_session_appended = 0;
         self.state.ai.rounds = 0;
@@ -1294,6 +1323,7 @@ impl App {
         self.state.ai.conversation = messages;
         self.state.ai.pending.clear();
         self.state.ai.waiting = None;
+        self.state.ai.code_run = None;
         self.state.ai.checkpoint = None;
         self.state.ai.last_prompt_tokens = 0;
         self.state.ai.rounds = 0;
@@ -1371,6 +1401,7 @@ impl App {
             || self.state.ai.busy
             || self.state.ai.waiting.is_some()
             || !self.state.ai.pending.is_empty()
+            || self.state.ai.code_run.is_some()
     }
 
     pub(crate) fn reset_ai_for_workspace(&mut self) {
@@ -1398,6 +1429,7 @@ impl App {
         self.state.ai.last_prompt_tokens = 0;
         self.state.ai.pending.clear();
         self.state.ai.waiting = None;
+        self.state.ai.code_run = None;
         self.state.ai.checkpoint = None;
         self.state.ai.rounds = 0;
         self.state.ai.queued_question = None;
@@ -1517,6 +1549,7 @@ impl App {
         self.state.ai.conversation = messages;
         self.state.ai.pending.clear();
         self.state.ai.waiting = None;
+        self.state.ai.code_run = None;
         self.state.ai.rounds = 0;
         self.ai_compacted = false;
         self.ai_compact_dropped = None;
@@ -3702,12 +3735,13 @@ impl App {
 
     /// A script writes only where the normal per-target decision already allows
     /// it; plan mode and background agents never write from a script.
-    fn ai_code_write_allowed(&self, tool: &str, target: &str) -> Result<(), String> {
+    fn ai_code_write_allowed(&self, tool: &str, target: &str) -> crate::ai::codemode::Permission {
+        use crate::ai::codemode::Permission;
         if self.state.ai.plan_mode {
-            return Err("plan mode is read-only".to_string());
+            return Permission::Deny("plan mode is read-only".to_string());
         }
         if self.background_agent {
-            return Err("background agents cannot write from a script".to_string());
+            return Permission::Deny("background agents cannot write from a script".to_string());
         }
         let call = AiToolCall {
             id: "code".to_string(),
@@ -3717,11 +3751,246 @@ impl App {
             arguments: json!({"path": target}),
         };
         if self.ai_approval_decision(&call) == crate::ai::approval::Decision::Auto {
-            return Ok(());
+            return Permission::Allow;
         }
-        Err(format!(
-            "{tool} {target} is not pre-approved; call native__{tool} for that target once, then re-run the script"
-        ))
+        Permission::Ask
+    }
+
+    /// Start a fresh `native/code` call. A write that needs approval pauses the
+    /// execution and keeps it in state instead of finishing the tool call.
+    fn start_code_tool(&mut self, call: &AiToolCall) {
+        let code = call
+            .arguments
+            .get("code")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        self.state.ai.code_run = Some(crate::ai::codemode::Execution::new(&call.id, code));
+        self.run_code_pass(false);
+    }
+
+    fn run_code_pass(&mut self, approved: bool) {
+        let Some(mut execution) = self.state.ai.code_run.take() else {
+            return;
+        };
+        let root = self.state.explorer.root.clone();
+        let git = self.state.config.git.binary.clone();
+        let preview_chars = self.state.config.ai.max_tool_output_chars;
+        let dirty: Vec<std::path::PathBuf> = self
+            .state
+            .documents
+            .values()
+            .filter(|document| document.dirty)
+            .filter_map(|document| document.path.clone())
+            .collect();
+        let (outcome, effects) = {
+            let policy = |tool: &str, target: &str| self.ai_code_write_allowed(tool, target);
+            crate::ai::codemode::run(
+                &mut execution,
+                &root,
+                &git,
+                &dirty,
+                preview_chars,
+                &policy,
+                approved,
+            )
+        };
+        let failure = self.apply_code_effects(effects);
+        match outcome {
+            crate::ai::codemode::Outcome::Done(text) => {
+                let result = match failure {
+                    Some(error) => Err(error),
+                    None => Ok(text),
+                };
+                self.finish_code(execution.id, result);
+            }
+            crate::ai::codemode::Outcome::Failed(error) => {
+                self.finish_code(execution.id, Err(failure.unwrap_or(error)));
+            }
+            crate::ai::codemode::Outcome::Paused(pending) => {
+                if let Some(error) = failure {
+                    self.state.ai.entries.push(format!("[error] {error}"));
+                }
+                self.state.ai.code_run = Some(execution);
+                self.prompt_code_pause(&pending);
+            }
+        }
+    }
+
+    /// Resume the paused script. `grant` is `(persistent, folder)`; `None`
+    /// approves this call only.
+    pub(crate) fn approve_code_pause(&mut self, grant: Option<(bool, bool)>) {
+        let Some(pending) = self
+            .state
+            .ai
+            .code_run
+            .as_ref()
+            .and_then(|execution| execution.paused.clone())
+        else {
+            return;
+        };
+        if let Some((persistent, folder)) = grant {
+            let call = Self::code_pause_call(&pending);
+            if folder {
+                self.remember_folder_grant(&call, persistent);
+            } else {
+                self.remember_grant(&call, persistent);
+            }
+        }
+        super::audit::decision(&self.state, &Self::code_pause_call(&pending), "allowed");
+        self.state.ai.entries.push(format!(
+            "[approved] {}/{}",
+            crate::native::SERVER,
+            pending.tool
+        ));
+        self.run_code_pass(true);
+    }
+
+    pub(crate) fn deny_code_pause(&mut self) {
+        let Some(execution) = self.state.ai.code_run.take() else {
+            return;
+        };
+        let Some(pending) = execution.paused else {
+            self.finish_code(execution.id, Err("code: no pending action".to_string()));
+            return;
+        };
+        super::audit::decision(&self.state, &Self::code_pause_call(&pending), "denied");
+        let content = format!("{}/{} denied by user.", crate::native::SERVER, pending.tool);
+        self.state.ai.entries.push(format!(
+            "[denied] {}/{}",
+            crate::native::SERVER,
+            pending.tool
+        ));
+        self.state.ai.conversation.push(json!({
+            "role": "tool",
+            "tool_call_id": execution.id.clone(),
+            "content": content,
+            "is_error": true
+        }));
+        self.plugin_tool_result(
+            &execution.id,
+            crate::native::SERVER,
+            "code",
+            true,
+            content.chars().count(),
+        );
+        self.state.ai.busy = false;
+        self.save_ai_history();
+        self.dirty = true;
+    }
+
+    fn finish_code(&mut self, id: String, result: Result<String, String>) {
+        self.state.ai.waiting = Some(AiWaiting {
+            id: id.clone(),
+            server: crate::native::SERVER.to_string(),
+            tool: "code".to_string(),
+            capability: "read-only".to_string(),
+        });
+        match result {
+            Ok(text) => self.finish_ai_tool(
+                &id,
+                crate::native::SERVER,
+                "code",
+                &[ToolContent::Text(text)],
+                false,
+            ),
+            Err(error) => self.finish_ai_tool(
+                &id,
+                crate::native::SERVER,
+                "code",
+                &[ToolContent::Text(error)],
+                true,
+            ),
+        }
+    }
+
+    fn prompt_code_pause(&mut self, pending: &crate::ai::codemode::Pending) {
+        let tier = crate::ai::approval::Tier::from_capability(pending.capability());
+        let mut line = format!(
+            "Allow {}/{} [{}]? [y] yes  [n] no  [a] session  [A] always  [d] folder  [D] always folder",
+            crate::native::SERVER,
+            pending.tool,
+            tier.label()
+        );
+        if let Some(folder) = self.ai_restricted_target(&pending.arguments) {
+            line.push_str(&format!("  [restricted: {folder}]"));
+        }
+        self.state.ai.follow = true;
+        self.state.ai.entries.push(line);
+        self.state.ai.busy = false;
+        self.dirty = true;
+    }
+
+    fn apply_code_effects(&mut self, effects: crate::ai::codemode::Effects) -> Option<String> {
+        for undo in effects.undo {
+            self.native_undo.push(undo);
+        }
+        for preview in effects.previews {
+            self.state
+                .ai
+                .entries
+                .extend(preview.lines().map(str::to_string));
+        }
+        for write in effects.writes {
+            crate::logging::event("code_write", json!({"write": &write}));
+            self.state.ai.entries.push(format!("[write] {write}"));
+        }
+        let reload: Vec<_> = self
+            .state
+            .documents
+            .values()
+            .filter_map(|document| {
+                let path = document.path.as_deref()?;
+                effects
+                    .reload
+                    .iter()
+                    .any(|target| super::same_path(path, target))
+                    .then_some(document.id)
+            })
+            .collect();
+        let mut failure = None;
+        for id in reload {
+            if let Err(error) = self.reload_document(id) {
+                failure.get_or_insert(format!("reload after write: {error}"));
+            }
+        }
+        failure
+    }
+
+    fn code_pause_call(pending: &crate::ai::codemode::Pending) -> AiToolCall {
+        AiToolCall {
+            id: "code".to_string(),
+            server: crate::native::SERVER.to_string(),
+            tool: pending.tool.clone(),
+            capability: pending.capability().to_string(),
+            arguments: pending.arguments.clone(),
+        }
+    }
+
+    fn handle_code_pause_key(&mut self, combo: KeyCombo) {
+        self.state.ai.follow = true;
+        match combo.code {
+            KeyCode::Char('y') | KeyCode::Enter => self.approve_code_pause(None),
+            KeyCode::Char('A') => self.approve_code_pause(Some((true, false))),
+            KeyCode::Char('a')
+                if combo
+                    .mods
+                    .contains(ratatui::crossterm::event::KeyModifiers::SHIFT) =>
+            {
+                self.approve_code_pause(Some((true, false)))
+            }
+            KeyCode::Char('a') => self.approve_code_pause(Some((false, false))),
+            KeyCode::Char('D') => self.approve_code_pause(Some((true, true))),
+            KeyCode::Char('d')
+                if combo
+                    .mods
+                    .contains(ratatui::crossterm::event::KeyModifiers::SHIFT) =>
+            {
+                self.approve_code_pause(Some((true, true)))
+            }
+            KeyCode::Char('d') => self.approve_code_pause(Some((false, true))),
+            KeyCode::Char('n') | KeyCode::Esc => self.deny_code_pause(),
+            _ => {}
+        }
     }
 
     pub(crate) fn ai_call_target(&self, arguments: &Value) -> Option<String> {
@@ -3760,20 +4029,7 @@ impl App {
         let Some(call) = self.state.ai.pending.front().cloned() else {
             return;
         };
-        if self.ai_restricted_target(&call.arguments).is_some() {
-            self.notify("restricted folder: approval applies to this call only");
-            self.allow_ai_tool();
-            return;
-        }
-        let target = self.ai_call_target(&call.arguments);
-        self.state
-            .ai
-            .session_grants
-            .insert(crate::ai::approval::grant_key(
-                &call.server,
-                &call.tool,
-                target.as_deref(),
-            ));
+        self.remember_grant(&call, false);
         self.allow_ai_tool();
     }
 
@@ -3781,21 +4037,32 @@ impl App {
         let Some(call) = self.state.ai.pending.front().cloned() else {
             return;
         };
+        self.remember_grant(&call, true);
+        self.allow_ai_tool();
+    }
+
+    fn remember_grant(&mut self, call: &AiToolCall, persistent: bool) {
         if self.ai_restricted_target(&call.arguments).is_some() {
-            self.notify("restricted folder: approval is not remembered");
-            self.allow_ai_tool();
+            self.notify(if persistent {
+                "restricted folder: approval is not remembered"
+            } else {
+                "restricted folder: approval applies to this call only"
+            });
             return;
         }
         let target = self.ai_call_target(&call.arguments);
         let key = crate::ai::approval::grant_key(&call.server, &call.tool, target.as_deref());
-        let added = self.approval_grants.insert(key.clone());
-        if let Err(error) = crate::ai::approval_cache::save(&self.approval_grants) {
-            if added {
-                self.approval_grants.remove(&key);
+        if persistent {
+            let added = self.approval_grants.insert(key.clone());
+            if let Err(error) = crate::ai::approval_cache::save(&self.approval_grants) {
+                if added {
+                    self.approval_grants.remove(&key);
+                }
+                self.notify(format!("approval not remembered: {error}"));
             }
-            self.notify(format!("approval not remembered: {error}"));
+        } else {
+            self.state.ai.session_grants.insert(key);
         }
-        self.allow_ai_tool();
     }
 
     pub(crate) fn export_ai_session(&mut self) {
@@ -3831,25 +4098,28 @@ impl App {
     }
 
     fn allow_ai_folder_session(&mut self) {
-        self.allow_ai_folder(false);
-    }
-
-    fn allow_ai_folder_persistent(&mut self) {
-        self.allow_ai_folder(true);
-    }
-
-    fn allow_ai_folder(&mut self, persistent: bool) {
         let Some(call) = self.state.ai.pending.front().cloned() else {
             return;
         };
+        self.remember_folder_grant(&call, false);
+        self.allow_ai_tool();
+    }
+
+    fn allow_ai_folder_persistent(&mut self) {
+        let Some(call) = self.state.ai.pending.front().cloned() else {
+            return;
+        };
+        self.remember_folder_grant(&call, true);
+        self.allow_ai_tool();
+    }
+
+    fn remember_folder_grant(&mut self, call: &AiToolCall, persistent: bool) {
         if self.ai_restricted_target(&call.arguments).is_some() {
             self.notify("restricted folder: approval applies to this call only");
-            self.allow_ai_tool();
             return;
         }
         let Some(target) = self.ai_call_target(&call.arguments) else {
             self.notify("this tool call has no path target; approving once");
-            self.allow_ai_tool();
             return;
         };
         let path = std::path::PathBuf::from(target);
@@ -3876,7 +4146,6 @@ impl App {
         } else {
             self.state.ai.session_grants.insert(key);
         }
-        self.allow_ai_tool();
     }
 
     fn maybe_idle_compact(&mut self) {
@@ -4380,6 +4649,10 @@ impl App {
 
     fn allow_native_tool(&mut self, call: AiToolCall) {
         super::audit::decision(&self.state, &call, "allowed");
+        if call.tool == "code" {
+            self.start_code_tool(&call);
+            return;
+        }
         if call.tool == "todo" {
             self.state.ai.waiting = Some(AiWaiting {
                 id: call.id.clone(),
@@ -5380,62 +5653,6 @@ impl App {
             return crate::native::read_output(&call.arguments);
         }
         let git = self.state.config.git.binary.clone();
-        if call.tool == "code" {
-            let dirty: Vec<std::path::PathBuf> = self
-                .state
-                .documents
-                .values()
-                .filter(|document| document.dirty)
-                .filter_map(|document| document.path.clone())
-                .collect();
-            let (result, effects) = {
-                let policy = |tool: &str, target: &str| self.ai_code_write_allowed(tool, target);
-                crate::ai::codemode::run(
-                    root,
-                    &git,
-                    &dirty,
-                    self.state.config.ai.max_tool_output_chars,
-                    &policy,
-                    &call.arguments,
-                )
-            };
-            for undo in effects.undo {
-                self.native_undo.push(undo);
-            }
-            for preview in effects.previews {
-                self.state
-                    .ai
-                    .entries
-                    .extend(preview.lines().map(str::to_string));
-            }
-            for write in effects.writes {
-                crate::logging::event("code_write", json!({"write": &write}));
-                self.state.ai.entries.push(format!("[write] {write}"));
-            }
-            let reload: Vec<_> = self
-                .state
-                .documents
-                .values()
-                .filter_map(|document| {
-                    let path = document.path.as_deref()?;
-                    effects
-                        .reload
-                        .iter()
-                        .any(|target| super::same_path(path, target))
-                        .then_some(document.id)
-                })
-                .collect();
-            let mut failure = None;
-            for id in reload {
-                if let Err(error) = self.reload_document(id) {
-                    failure.get_or_insert(format!("reload after write: {error}"));
-                }
-            }
-            if let Some(error) = failure {
-                return Err(error);
-            }
-            return result;
-        }
         if call.tool == "git_status" {
             return crate::native::git_status(&git, root);
         }
