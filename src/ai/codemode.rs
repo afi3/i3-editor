@@ -92,15 +92,39 @@ pub enum Permission {
 /// A write waiting for the user's approval.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Pending {
+    /// `native` or an MCP server name.
+    #[serde(default = "native_server")]
+    pub server: String,
+    /// The tool name inside `server`; the sandbox key is `server__tool` for MCP.
     pub tool: String,
     pub target: String,
     pub arguments: Json,
+    /// Capability reported by an MCP server; empty for native tools.
+    #[serde(default)]
+    capability: String,
     call: String,
 }
 
+fn native_server() -> String {
+    crate::native::SERVER.to_string()
+}
+
 impl Pending {
-    pub fn capability(&self) -> &'static str {
-        native::capability(&self.tool)
+    pub fn capability(&self) -> &str {
+        if self.capability.is_empty() {
+            native::capability(&self.tool)
+        } else {
+            &self.capability
+        }
+    }
+
+    /// Sandbox key this pending action was recorded under.
+    fn api(&self) -> String {
+        if self.server == crate::native::SERVER {
+            self.tool.clone()
+        } else {
+            format!("{}__{}", self.server, self.tool)
+        }
     }
 }
 
@@ -194,17 +218,31 @@ struct PassLog {
 /// Answers a host-answered tool call; the worker waits for the result.
 pub type HostCall<'a> = dyn Fn(&str, &Json) -> Result<String, String> + 'a;
 
-/// Calls one read-only MCP tool; the worker waits for the result.
+/// Calls one MCP tool; the worker waits for the result.
 pub type McpCall<'a> = dyn Fn(&str, &str, &Json) -> Result<String, String> + 'a;
 
-/// One read-only MCP tool offered to a pass, named `server__tool`.
+/// One MCP tool offered to a pass, named `server__tool`.
 #[derive(Clone, Debug)]
 pub struct McpTool {
     pub server: String,
     pub tool: String,
     pub description: String,
     pub schema: Json,
+    /// `read-only`, `write`, or `destructive`, as the server annotated it.
+    pub capability: String,
 }
+
+/// One write call asking the host thread for a decision.
+pub struct WriteRequest<'a> {
+    pub server: &'a str,
+    pub tool: &'a str,
+    pub capability: &'a str,
+    pub target: &'a str,
+    pub arguments: &'a Json,
+}
+
+/// Host decision for one write call.
+pub type Policy<'a> = dyn Fn(&WriteRequest) -> Permission + 'a;
 
 impl McpTool {
     pub fn api(&self) -> String {
@@ -225,12 +263,48 @@ enum ReadSource {
     Mcp { server: String, tool: String },
 }
 
+/// One write tool registered in the sandbox.
+struct WriteCall {
+    api: String,
+    server: String,
+    tool: String,
+    capability: &'static str,
+    kind: WriteKind,
+}
+
+impl WriteCall {
+    fn native(name: &str, kind: WriteKind) -> Self {
+        Self {
+            api: name.to_string(),
+            server: crate::native::SERVER.to_string(),
+            tool: name.to_string(),
+            capability: native::capability(name),
+            kind,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WriteKind {
+    File,
+    Host,
+    Mcp,
+}
+
+/// MCP capabilities that reach the write path; anything unexpected asks.
+fn mcp_capability(value: &str) -> &'static str {
+    match value {
+        "destructive" => "destructive",
+        _ => "write",
+    }
+}
+
 /// Host callbacks for one pass.
 pub struct Frontend<'a> {
-    pub policy: &'a dyn Fn(&str, &str) -> Permission,
+    pub policy: &'a Policy<'a>,
     /// Answers host-answered tools (`HOST_READS`/`HOST_WRITES`); `None` denies.
     pub host: Option<&'a HostCall<'a>>,
-    /// Read-only MCP tools this pass may call.
+    /// MCP tools this pass may call; read-only ones run without a decision.
     pub mcp: &'a [McpTool],
     pub mcp_call: Option<&'a McpCall<'a>>,
     /// When set, print lines are streamed to the host and left out of the result.
@@ -243,7 +317,7 @@ struct Pass<'a> {
     git: &'a str,
     dirty: &'a [PathBuf],
     preview_chars: usize,
-    policy: &'a dyn Fn(&str, &str) -> Permission,
+    policy: &'a Policy<'a>,
     host: Option<&'a HostCall<'a>>,
     mcp: &'a [McpTool],
     mcp_call: Option<&'a McpCall<'a>>,
@@ -263,7 +337,7 @@ pub fn run(
     git: &str,
     dirty: &[PathBuf],
     preview_chars: usize,
-    policy: &dyn Fn(&str, &str) -> Permission,
+    policy: &dyn Fn(&WriteRequest) -> Permission,
     approve_pending: bool,
 ) -> (Outcome, Effects) {
     let frontend = Frontend {
@@ -431,7 +505,11 @@ fn execute_pass(code: &str, pass: &Pass) -> Result<String, String> {
                 source: ReadSource::Host,
             }))
             .collect();
-        for entry in pass.mcp {
+        for entry in pass
+            .mcp
+            .iter()
+            .filter(|entry| entry.capability == "read-only")
+        {
             read_tools.push(ReadTool {
                 api: entry.api(),
                 source: ReadSource::Mcp {
@@ -495,136 +573,70 @@ fn execute_pass(code: &str, pass: &Pass) -> Result<String, String> {
             })?;
             tools.set(key, call)?;
         }
-        for &name in WRITE_TOOLS.iter().chain(HOST_WRITES) {
-            let tool_root = pass.root;
-            let tool_dirty = Rc::clone(&dirty);
+        let mut write_tools: Vec<WriteCall> = WRITE_TOOLS
+            .iter()
+            .map(|name| WriteCall::native(name, WriteKind::File))
+            .chain(
+                HOST_WRITES
+                    .iter()
+                    .map(|name| WriteCall::native(name, WriteKind::Host)),
+            )
+            .collect();
+        for entry in pass
+            .mcp
+            .iter()
+            .filter(|entry| entry.capability != "read-only")
+        {
+            write_tools.push(WriteCall {
+                api: entry.api(),
+                server: entry.server.clone(),
+                tool: entry.tool.clone(),
+                capability: mcp_capability(&entry.capability),
+                kind: WriteKind::Mcp,
+            });
+        }
+        for entry in write_tools {
             let tool_calls = Rc::clone(&calls);
-            let tool_log = Rc::clone(pass.log);
-            let tool_effects = Rc::clone(pass.effects);
-            let tool_policy = pass.policy;
-            let tool_host = pass.host;
-            let preview_chars = pass.preview_chars;
+            let WriteCall {
+                api,
+                server,
+                tool,
+                capability,
+                kind,
+            } = entry;
+            let key = api.clone();
             let call = scope.create_function(move |_, arguments: Value| {
                 charge(&tool_calls)?;
-                if tool_log.borrow().paused {
+                if pass.log.borrow().paused {
                     return Err(mlua::Error::runtime(PAUSE));
                 }
-                let arguments = tool_arguments(name, arguments).map_err(mlua::Error::runtime)?;
-                if tool_log.borrow().in_step {
+                let arguments = tool_arguments(&api, arguments).map_err(mlua::Error::runtime)?;
+                if pass.log.borrow().in_step {
                     return Err(mlua::Error::runtime(
                         "writes are not allowed inside codemode.step",
                     ));
                 }
-                let target = if name == "memory_write" {
+                let target = if matches!(kind, WriteKind::Host) && tool == "memory_write" {
                     crate::ai::rules::MEMORY_FILE.to_string()
                 } else {
                     path_argument(&arguments)
                 };
                 let call = canonical(&arguments);
-                if let Some(result) = {
-                    let mut log = tool_log.borrow_mut();
-                    replay(&mut log, name, &target, &call)
-                } {
-                    return result.map_err(mlua::Error::runtime);
-                }
-                reject_write_target(name, tool_root, &arguments, &tool_dirty)
-                    .map_err(mlua::Error::runtime)?;
-                let approved = {
-                    let mut log = tool_log.borrow_mut();
-                    if log.writes >= MAX_WRITES {
-                        return Err(mlua::Error::runtime(format!(
-                            "write limit reached ({MAX_WRITES})"
-                        )));
-                    }
-                    if log
-                        .expected
-                        .as_ref()
-                        .is_some_and(|pending| pending.matches(name, &target, &call))
-                    {
-                        log.expected = None;
-                        true
-                    } else {
-                        false
-                    }
+                let step = WriteStep {
+                    api: &api,
+                    server: &server,
+                    tool: &tool,
+                    target: &target,
+                    call: &call,
                 };
-                match if approved {
-                    Permission::Allow
-                } else {
-                    tool_policy(name, &target)
-                } {
-                    Permission::Allow => {}
-                    Permission::Ask => {
-                        let mut log = tool_log.borrow_mut();
-                        log.pending = Some(Pending {
-                            tool: name.to_string(),
-                            target,
-                            arguments,
-                            call,
-                        });
-                        log.paused = true;
-                        return Err(mlua::Error::runtime(PAUSE));
-                    }
-                    Permission::Deny(reason) => {
-                        let mut log = tool_log.borrow_mut();
-                        log.fresh_steps.push(Step {
-                            tool: name.to_string(),
-                            target,
-                            call,
-                            result: Recorded::Err(reason.clone()),
-                        });
-                        return Err(mlua::Error::runtime(reason));
-                    }
-                }
-                if HOST_WRITES.contains(&name) {
-                    return host_write(
-                        name,
-                        &target,
-                        &call,
-                        &arguments,
-                        tool_host,
-                        &tool_log,
-                        &tool_effects,
-                    )
-                    .map_err(mlua::Error::runtime);
-                }
-                match apply_write(name, tool_root, &tool_dirty, &arguments) {
-                    Ok(write) => {
-                        let mut log = tool_log.borrow_mut();
-                        log.writes += 1;
-                        log.fresh_steps.push(Step {
-                            tool: name.to_string(),
-                            target: target.clone(),
-                            call,
-                            result: Recorded::Ok(write.text.clone()),
-                        });
-                        drop(log);
-                        let mut effects = tool_effects.borrow_mut();
-                        effects
-                            .previews
-                            .push(super::truncate_text(&write.preview, preview_chars));
-                        effects.writes.push(format!("{name} {target}"));
-                        effects
-                            .applied
-                            .push((write.undo.raw.clone(), native::snapshot(&write.undo.after)));
-                        effects.undo.push(write.undo);
-                        if let Some(path) = write.path {
-                            effects.reload.push(path);
-                        }
-                        Ok(write.text)
-                    }
-                    Err(error) => {
-                        let mut log = tool_log.borrow_mut();
-                        log.fresh_steps.push(Step {
-                            tool: name.to_string(),
-                            target,
-                            call,
-                            result: Recorded::Err(error.clone()),
-                        });
-                        Err(mlua::Error::runtime(error))
-                    }
-                }
+                let result = match gate_write(pass, &step, capability, kind, &arguments) {
+                    Ok(Some(replayed)) => Ok(replayed),
+                    Ok(None) => execute_write(pass, &step, kind, &arguments),
+                    Err(error) => Err(error),
+                };
+                result.map_err(mlua::Error::runtime)
             })?;
-            tools.set(name, call)?;
+            tools.set(key, call)?;
         }
         globals.set("tools", tools)?;
 
@@ -765,7 +777,7 @@ fn execute_pass(code: &str, pass: &Pass) -> Result<String, String> {
 
 impl Pending {
     fn matches(&self, tool: &str, target: &str, call: &str) -> bool {
-        self.tool == tool && self.target == target && self.call == call
+        self.api() == tool && self.target == target && self.call == call
     }
 }
 
@@ -872,6 +884,186 @@ struct WriteOutcome {
     undo: native::UndoState,
     preview: String,
     path: Option<PathBuf>,
+}
+
+/// Identity of one write call, as the replay log records it.
+struct WriteStep<'a> {
+    api: &'a str,
+    server: &'a str,
+    tool: &'a str,
+    target: &'a str,
+    call: &'a str,
+}
+
+/// Replay a recorded result or ask the host before a write runs. `Ok(None)`
+/// means the call may execute; `Ok(Some(text))` is a replayed result.
+fn gate_write(
+    pass: &Pass,
+    step: &WriteStep,
+    capability: &str,
+    kind: WriteKind,
+    arguments: &Json,
+) -> Result<Option<String>, String> {
+    if let Some(result) = {
+        let mut log = pass.log.borrow_mut();
+        replay(&mut log, step.api, step.target, step.call)
+    } {
+        return result.map(Some);
+    }
+    if matches!(kind, WriteKind::File) {
+        reject_write_target(step.tool, pass.root, arguments, pass.dirty)?;
+    }
+    let approved = {
+        let mut log = pass.log.borrow_mut();
+        if log.writes >= MAX_WRITES {
+            return Err(format!("write limit reached ({MAX_WRITES})"));
+        }
+        if log
+            .expected
+            .as_ref()
+            .is_some_and(|pending| pending.matches(step.api, step.target, step.call))
+        {
+            log.expected = None;
+            true
+        } else {
+            false
+        }
+    };
+    let decision = if approved {
+        Permission::Allow
+    } else {
+        (pass.policy)(&WriteRequest {
+            server: step.server,
+            tool: step.tool,
+            capability,
+            target: step.target,
+            arguments,
+        })
+    };
+    match decision {
+        Permission::Allow => Ok(None),
+        Permission::Ask => {
+            let mut log = pass.log.borrow_mut();
+            log.pending = Some(Pending {
+                server: step.server.to_string(),
+                tool: step.tool.to_string(),
+                target: step.target.to_string(),
+                arguments: arguments.clone(),
+                capability: capability.to_string(),
+                call: step.call.to_string(),
+            });
+            log.paused = true;
+            Err(PAUSE.to_string())
+        }
+        Permission::Deny(reason) => {
+            let mut log = pass.log.borrow_mut();
+            log.fresh_steps.push(Step {
+                tool: step.api.to_string(),
+                target: step.target.to_string(),
+                call: step.call.to_string(),
+                result: Recorded::Err(reason.clone()),
+            });
+            Err(reason)
+        }
+    }
+}
+
+fn execute_write(
+    pass: &Pass,
+    step: &WriteStep,
+    kind: WriteKind,
+    arguments: &Json,
+) -> Result<String, String> {
+    match kind {
+        WriteKind::Mcp => mcp_write(step, arguments, pass.mcp_call, pass.log, pass.effects),
+        WriteKind::Host => host_write(
+            step.api,
+            step.target,
+            step.call,
+            arguments,
+            pass.host,
+            pass.log,
+            pass.effects,
+        ),
+        WriteKind::File => file_write(pass, step, arguments),
+    }
+}
+
+fn file_write(pass: &Pass, step: &WriteStep, arguments: &Json) -> Result<String, String> {
+    match apply_write(step.tool, pass.root, pass.dirty, arguments) {
+        Ok(write) => {
+            let mut log = pass.log.borrow_mut();
+            log.writes += 1;
+            log.fresh_steps.push(Step {
+                tool: step.api.to_string(),
+                target: step.target.to_string(),
+                call: step.call.to_string(),
+                result: Recorded::Ok(write.text.clone()),
+            });
+            drop(log);
+            let mut effects = pass.effects.borrow_mut();
+            effects
+                .previews
+                .push(super::truncate_text(&write.preview, pass.preview_chars));
+            effects.writes.push(format!("{} {}", step.api, step.target));
+            effects
+                .applied
+                .push((write.undo.raw.clone(), native::snapshot(&write.undo.after)));
+            effects.undo.push(write.undo);
+            if let Some(path) = write.path {
+                effects.reload.push(path);
+            }
+            Ok(write.text)
+        }
+        Err(error) => {
+            let mut log = pass.log.borrow_mut();
+            log.fresh_steps.push(Step {
+                tool: step.api.to_string(),
+                target: step.target.to_string(),
+                call: step.call.to_string(),
+                result: Recorded::Err(error.clone()),
+            });
+            Err(error)
+        }
+    }
+}
+
+/// Run an approved MCP write and record it like any other step. MCP servers
+/// own their effects, so no file undo is produced.
+fn mcp_write(
+    step: &WriteStep,
+    arguments: &Json,
+    mcp: Option<&McpCall>,
+    log: &Rc<RefCell<PassLog>>,
+    effects: &Rc<RefCell<Effects>>,
+) -> Result<String, String> {
+    let result = match mcp {
+        Some(mcp) => mcp(step.server, step.tool, arguments),
+        None => Err(format!("{} is not available in this pass", step.api)),
+    };
+    let mut log = log.borrow_mut();
+    log.fresh_steps.push(Step {
+        tool: step.api.to_string(),
+        target: step.target.to_string(),
+        call: step.call.to_string(),
+        result: match &result {
+            Ok(text) => Recorded::Ok(text.clone()),
+            Err(error) => Recorded::Err(error.clone()),
+        },
+    });
+    if result.is_ok() {
+        log.writes += 1;
+    }
+    drop(log);
+    if result.is_ok() {
+        let line = if step.target.is_empty() {
+            format!("{}/{}", step.server, step.tool)
+        } else {
+            format!("{}/{} {}", step.server, step.tool, step.target)
+        };
+        effects.borrow_mut().writes.push(line);
+    }
+    result
 }
 
 /// Run an approved host-answered write and record it like any other step.
@@ -1211,7 +1403,8 @@ fn search_value(query: &str, snippets: &Snippets, mcp: &[McpTool]) -> Json {
                 serde_json::json!({
                     "kind": "tool",
                     "name": api,
-                    "description": tool.description
+                    "description": tool.description,
+                    "capability": tool.capability
                 }),
             ));
         }
@@ -1253,6 +1446,7 @@ fn describe_value(name: &str, snippets: &Snippets, mcp: &[McpTool]) -> Result<Js
             "kind": "tool",
             "name": name,
             "description": tool.description,
+            "capability": tool.capability,
             "parameters": tool.schema
         }));
     }
@@ -1391,9 +1585,9 @@ mod tests {
 
     use serde_json::json;
 
-    use super::{Effects, Execution, Outcome, Pending, Permission, run};
+    use super::{Effects, Execution, Outcome, Pending, Permission, WriteRequest, run};
 
-    type Policy = dyn Fn(&str, &str) -> Permission;
+    type Policy = dyn Fn(&WriteRequest) -> Permission;
 
     fn workspace() -> tempfile::TempDir {
         let dir = tempfile::tempdir().expect("temp dir");
@@ -1408,15 +1602,15 @@ mod tests {
         }
     }
 
-    fn allow(_: &str, _: &str) -> Permission {
+    fn allow(_: &WriteRequest) -> Permission {
         Permission::Allow
     }
 
-    fn ask(_: &str, _: &str) -> Permission {
+    fn ask(_: &WriteRequest) -> Permission {
         Permission::Ask
     }
 
-    fn deny(_: &str, _: &str) -> Permission {
+    fn deny(_: &WriteRequest) -> Permission {
         Permission::Deny("not pre-approved".to_string())
     }
 
@@ -1830,7 +2024,7 @@ end)",
         let sink = std::rc::Rc::clone(&lines);
         let log = move |line: &str| sink.borrow_mut().push(line.to_string());
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let policy = |_: &str, _: &str| Permission::Deny("reads only".to_string());
+        let policy = |_: &WriteRequest| Permission::Deny("reads only".to_string());
         let frontend = super::Frontend {
             policy: &policy,
             host: None,
@@ -1854,6 +2048,7 @@ end)",
             tool: "peek".to_string(),
             description: "Peek at a path".to_string(),
             schema: json!({"type": "object", "properties": {"path": {"type": "string"}}}),
+            capability: "read-only".to_string(),
         }];
         let seen = std::cell::RefCell::new(Vec::new());
         let mcp_call = |server: &str, tool: &str, arguments: &serde_json::Value| {
@@ -1863,7 +2058,7 @@ end)",
                 arguments["path"].as_str().unwrap_or("")
             ))
         };
-        let policy = |_: &str, _: &str| Permission::Deny("reads only".to_string());
+        let policy = |_: &WriteRequest| Permission::Deny("reads only".to_string());
         let frontend = super::Frontend {
             policy: &policy,
             host: None,
@@ -1888,6 +2083,76 @@ return text .. '|' .. found[1].name .. '|' .. schema.parameters.properties.path.
     }
 
     #[test]
+    fn pending_stores_from_before_servers_still_read() {
+        let pending: Pending = serde_json::from_str(
+            r#"{"tool":"write_file","target":"a.txt","arguments":{"path":"a.txt"},"call":"{}"}"#,
+        )
+        .expect("old pending loads");
+        assert_eq!(pending.server, crate::native::SERVER);
+        assert_eq!(pending.capability(), "destructive");
+        assert_eq!(pending.api(), "write_file");
+    }
+
+    #[test]
+    fn mcp_writes_pause_for_approval_and_replay() {
+        let dir = workspace();
+        let catalog = vec![super::McpTool {
+            server: "mock".to_string(),
+            tool: "echo".to_string(),
+            description: "Echo text".to_string(),
+            schema: json!({"type": "object", "properties": {"text": {"type": "string"}}}),
+            capability: "write".to_string(),
+        }];
+        let seen = std::cell::RefCell::new(Vec::new());
+        let mcp_call = |server: &str, tool: &str, arguments: &serde_json::Value| {
+            seen.borrow_mut().push(format!("{server}/{tool}"));
+            Ok(arguments["text"].as_str().unwrap_or_default().to_string())
+        };
+        let policy = |_: &WriteRequest| Permission::Ask;
+        let frontend = super::Frontend {
+            policy: &policy,
+            host: None,
+            mcp: &catalog,
+            mcp_call: Some(&mcp_call),
+            log: None,
+            cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        };
+        let mut exec = Execution::new("code", "return tools.mock__echo({text = 'hi'})");
+        let (outcome, effects) =
+            super::run_with(&mut exec, dir.path(), "git", &[], 4000, &frontend, false);
+        let pending = match outcome {
+            Outcome::Paused(pending) => pending,
+            other => panic!("expected a pause, got {other:?}"),
+        };
+        assert_eq!(pending.server, "mock");
+        assert_eq!(pending.tool, "echo");
+        assert_eq!(pending.capability(), "write");
+        assert!(seen.borrow().is_empty(), "a pause does not call the server");
+        assert!(effects.writes.is_empty());
+
+        let (outcome, effects) =
+            super::run_with(&mut exec, dir.path(), "git", &[], 4000, &frontend, true);
+        assert_eq!(text(outcome).expect("approved call runs"), "hi");
+        assert_eq!(&*seen.borrow(), &["mock/echo".to_string()]);
+        assert_eq!(effects.writes, vec!["mock/echo".to_string()]);
+        assert!(effects.undo.is_empty(), "MCP writes carry no file undo");
+
+        let (outcome, effects) =
+            super::run_with(&mut exec, dir.path(), "git", &[], 4000, &frontend, true);
+        assert_eq!(text(outcome).expect("replay runs"), "hi");
+        assert_eq!(
+            &*seen.borrow(),
+            &["mock/echo".to_string()],
+            "a replay never repeats the MCP call"
+        );
+        assert!(
+            effects.writes.is_empty(),
+            "a replayed call is not a new write"
+        );
+        cleanup_workspace(&dir);
+    }
+
+    #[test]
     fn host_tools_run_on_the_host_and_gate_writes() {
         let dir = workspace();
         let seen = std::cell::RefCell::new(Vec::new());
@@ -1895,7 +2160,7 @@ return text .. '|' .. found[1].name .. '|' .. schema.parameters.properties.path.
             seen.borrow_mut().push(tool.to_string());
             Ok(format!("{tool} done"))
         };
-        let policy = |_: &str, _: &str| Permission::Ask;
+        let policy = |_: &WriteRequest| Permission::Ask;
         let frontend = || super::Frontend {
             policy: &policy,
             host: Some(&host),
@@ -1945,7 +2210,7 @@ return text .. '|' .. found[1].name .. '|' .. schema.parameters.properties.path.
         let dir = workspace();
         let mut exec = Execution::new("code", "while true do end");
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
-        let policy = |_: &str, _: &str| Permission::Deny("reads only".to_string());
+        let policy = |_: &WriteRequest| Permission::Deny("reads only".to_string());
         let log: Option<&dyn Fn(&str)> = None;
         let frontend = super::Frontend {
             policy: &policy,
@@ -1996,9 +2261,11 @@ return text .. '|' .. found[1].name .. '|' .. schema.parameters.properties.path.
         let store = super::stored_path(dir.path()).expect("store path");
         let mut exec = Execution::new("code", "x".repeat(super::MAX_STORED_BYTES + 1));
         exec.paused = Some(Pending {
+            server: crate::native::SERVER.to_string(),
             tool: "write_file".to_string(),
             target: "a.txt".to_string(),
             arguments: json!({"path": "a.txt"}),
+            capability: crate::native::capability("write_file").to_string(),
             call: "{}".to_string(),
         });
         assert!(super::store(dir.path(), &exec).is_err());

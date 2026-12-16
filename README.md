@@ -954,16 +954,18 @@ The harness also exposes built-in tools, independent of MCP:
   so they see live diagnostics and the pinned checklist. Read-only MCP tools
   are callable as `tools.<server>__<tool>({...})` and appear in
   `codemode.search`/`codemode.describe`; the call travels through the MCP
-  server and the script waits for the reply. MCP tools annotated write or
-  destructive stay direct-only, and the request tools (`verify`, `git_commit`,
-  `task`/`tasks`, and LSP navigation) are not available inside a script. There
-  is no `io`, `os`, `package`, shell, or network access. `print(...)` collects
-  log lines and
+  server and the script waits for the reply. A write or destructive MCP tool
+  follows the same pause-and-approve path as a file write, and its approval
+  prompt names the server; such calls produce no file undo. The request tools
+  (`verify`, `git_commit`, `task`/`tasks`, and LSP navigation) are not available
+  inside a script. There is no `io`, `os`, `package`, shell, or network access.
+  `print(...)` collects log lines and
   `return` yields a string verbatim or a table as JSON. Scripts are bounded by a
   5 second budget, 128 tool calls, and 64 MiB; failed calls raise Lua errors, so
   use `pcall` to continue. `codemode.search(query)` lists tools and snippets with
-  one-line descriptions, and `codemode.describe(name)` returns a tool's parameter
-  schema or a snippet's input schema. The tool is read-only tier and never approves a write
+  one-line descriptions plus an MCP tool's capability, and
+  `codemode.describe(name)` returns a tool's parameter schema or a snippet's
+  input schema. The tool is read-only tier and never approves a write
   itself. A write whose target is not already approved pauses the script and
   asks in the transcript: `y` resumes for that call, `a`/`A`/`d`/`D` remember a
   session or permanent file/folder grant, and `n`/`Esc` ends the call with an

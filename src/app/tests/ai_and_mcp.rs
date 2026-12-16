@@ -6259,7 +6259,7 @@ fn ai_code_only_toggles_and_persists() {
 }
 
 #[test]
-fn code_scripts_call_read_only_mcp_tools() {
+fn code_scripts_call_mcp_tools_with_approval() {
     use std::collections::BTreeMap;
     use std::time::{Duration, Instant};
 
@@ -6330,12 +6330,30 @@ fn code_scripts_call_read_only_mcp_tools() {
     assert!(!error, "{text}");
     assert_eq!(text, "a.txt");
 
-    let output =
-        run_code(&mut app, "return tostring(tools.mock__echo == nil)").expect("script runs");
-    assert_eq!(
-        output, "true",
-        "write-capability MCP tools stay direct-only"
+    start_code(
+        &mut app,
+        "mcp-write",
+        "return tools.mock__echo({text = 'hi'})",
     );
+    let paused = app
+        .state
+        .ai
+        .code_run
+        .as_ref()
+        .and_then(|execution| execution.paused.as_ref())
+        .expect("write MCP call pauses");
+    assert_eq!(paused.server, "mock");
+    assert_eq!(paused.tool, "echo");
+    app.approve_code_pause(None);
+    settle_code_mcp(&mut app);
+    let (text, error) = last_tool_result(&app);
+    assert!(!error, "{text}");
+    assert_eq!(text, "hi");
+
+    app.state.ai.plan_mode = true;
+    let error = run_code(&mut app, "return tools.mock__echo({text = 'no'})")
+        .expect_err("plan mode blocks MCP writes");
+    assert!(error.contains("plan mode"), "{error}");
     std::fs::remove_dir_all(&dir).ok();
 }
 

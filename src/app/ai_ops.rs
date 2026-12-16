@@ -17,8 +17,11 @@ use super::App;
 pub(crate) enum CodeEvent {
     Log(String),
     Policy {
+        server: String,
         tool: String,
+        capability: String,
         target: String,
+        arguments: Value,
         reply: std::sync::mpsc::SyncSender<crate::ai::codemode::Permission>,
     },
     /// A host-answered tool call; the worker blocks until the reply lands.
@@ -27,7 +30,7 @@ pub(crate) enum CodeEvent {
         arguments: Value,
         reply: std::sync::mpsc::SyncSender<std::result::Result<String, String>>,
     },
-    /// A read-only MCP tool call; answered when the server replies.
+    /// An MCP tool call; answered when the server replies.
     Mcp {
         call_id: String,
         server: String,
@@ -3905,7 +3908,14 @@ impl App {
 
     /// A script writes only where the normal per-target decision already allows
     /// it; plan mode and background agents never write from a script.
-    fn ai_code_write_allowed(&self, tool: &str, target: &str) -> crate::ai::codemode::Permission {
+    fn ai_code_write_allowed(
+        &self,
+        server: &str,
+        tool: &str,
+        capability: &str,
+        target: &str,
+        arguments: &Value,
+    ) -> crate::ai::codemode::Permission {
         use crate::ai::codemode::Permission;
         if self.state.ai.plan_mode {
             return Permission::Deny("plan mode is read-only".to_string());
@@ -3913,12 +3923,18 @@ impl App {
         if self.background_agent {
             return Permission::Deny("background agents cannot write from a script".to_string());
         }
+        let mut arguments = arguments.clone();
+        if let (Some(object), false) = (arguments.as_object_mut(), target.is_empty()) {
+            object
+                .entry("path")
+                .or_insert_with(|| Value::String(target.to_string()));
+        }
         let call = AiToolCall {
             id: "code".to_string(),
-            server: crate::native::SERVER.to_string(),
+            server: server.to_string(),
             tool: tool.to_string(),
-            capability: crate::native::capability(tool).to_string(),
-            arguments: json!({"path": target}),
+            capability: capability.to_string(),
+            arguments,
         };
         if self.ai_approval_decision(&call) == crate::ai::approval::Decision::Auto {
             return Permission::Allow;
@@ -3964,11 +3980,14 @@ impl App {
         let origin = execution.origin;
         let id = execution.id.clone();
         std::thread::spawn(move || {
-            let policy = |tool: &str, target: &str| {
+            let policy = |request: &crate::ai::codemode::WriteRequest| {
                 let (reply, wait) = std::sync::mpsc::sync_channel(1);
                 let event = CodeEvent::Policy {
-                    tool: tool.to_string(),
-                    target: target.to_string(),
+                    server: request.server.to_string(),
+                    tool: request.tool.to_string(),
+                    capability: request.capability.to_string(),
+                    target: request.target.to_string(),
+                    arguments: request.arguments.clone(),
                     reply,
                 };
                 if policy_events.send(event).is_err() {
@@ -4091,11 +4110,20 @@ impl App {
                     self.dirty = true;
                 }
                 Poll::Event(CodeEvent::Policy {
+                    server,
                     tool,
+                    capability,
                     target,
+                    arguments,
                     reply,
                 }) => {
-                    let decision = self.ai_code_write_allowed(&tool, &target);
+                    let decision = self.ai_code_write_allowed(
+                        &server,
+                        &tool,
+                        &capability,
+                        &target,
+                        &arguments,
+                    );
                     let _ = reply.send(decision);
                 }
                 Poll::Event(CodeEvent::Host {
@@ -4200,11 +4228,10 @@ impl App {
             }
         }
         super::audit::decision(&self.state, &Self::code_pause_call(&pending), "allowed");
-        self.state.ai.entries.push(format!(
-            "[approved] {}/{}",
-            crate::native::SERVER,
-            pending.tool
-        ));
+        self.state
+            .ai
+            .entries
+            .push(format!("[approved] {}/{}", pending.server, pending.tool));
         let Some(execution) = self.state.ai.code_run.take() else {
             return;
         };
@@ -4224,12 +4251,11 @@ impl App {
             return;
         };
         super::audit::decision(&self.state, &Self::code_pause_call(&pending), "denied");
-        let content = format!("{}/{} denied by user.", crate::native::SERVER, pending.tool);
-        self.state.ai.entries.push(format!(
-            "[denied] {}/{}",
-            crate::native::SERVER,
-            pending.tool
-        ));
+        let content = format!("{}/{} denied by user.", pending.server, pending.tool);
+        self.state
+            .ai
+            .entries
+            .push(format!("[denied] {}/{}", pending.server, pending.tool));
         if execution.origin == crate::ai::codemode::Origin::Model {
             self.state.ai.conversation.push(json!({
                 "role": "tool",
@@ -4477,7 +4503,7 @@ impl App {
         let tier = crate::ai::approval::Tier::from_capability(pending.capability());
         let mut line = format!(
             "Allow {}/{} [{}]? [y] yes  [n] no  [a] session  [A] always  [d] folder  [D] always folder",
-            crate::native::SERVER,
+            pending.server,
             pending.tool,
             tier.label()
         );
@@ -4543,7 +4569,7 @@ impl App {
     fn code_pause_call(pending: &crate::ai::codemode::Pending) -> AiToolCall {
         AiToolCall {
             id: "code".to_string(),
-            server: crate::native::SERVER.to_string(),
+            server: pending.server.clone(),
             tool: pending.tool.clone(),
             capability: pending.capability().to_string(),
             arguments: pending.arguments.clone(),
@@ -6306,8 +6332,8 @@ impl App {
         }
     }
 
-    /// Read-only MCP tools a script may call, named `server__tool`. Loaded once
-    /// per pass so the catalog cannot change under a running script.
+    /// MCP tools a script may call, named `server__tool`. Loaded once per pass
+    /// so the catalog cannot change under a running script.
     fn code_mcp_catalog(&self) -> Vec<crate::ai::codemode::McpTool> {
         let Some(mcp) = self.mcp.as_ref() else {
             return Vec::new();
@@ -6325,15 +6351,13 @@ impl App {
             .collect();
         pairs
             .into_iter()
-            .filter(|(server, tool)| {
-                tool.capability() == "read-only"
-                    && tool_allowed(&self.state.config.ai, server, &tool.name)
-            })
+            .filter(|(server, tool)| tool_allowed(&self.state.config.ai, server, &tool.name))
             .map(|(server, tool)| crate::ai::codemode::McpTool {
                 server: server.to_string(),
                 tool: tool.name.clone(),
                 description: tool.description.clone(),
                 schema: tool.input_schema.clone(),
+                capability: tool.capability().to_string(),
             })
             .collect()
     }
