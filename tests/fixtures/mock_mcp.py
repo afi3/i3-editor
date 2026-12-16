@@ -121,6 +121,7 @@ for raw in sys.stdin:
                         {
                             "name": "read_text_file",
                             "description": "Read a text file",
+                            "annotations": {"readOnlyHint": True},
                             "inputSchema": {
                                 "type": "object",
                                 "properties": {"path": {"type": "string"}},

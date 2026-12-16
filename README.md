@@ -951,10 +951,14 @@ The harness also exposes built-in tools, independent of MCP:
   `git_log`, `memory_read`, `write_file`, and `edit_file`, plus the
   host-answered `todo`, `lsp_diagnostics`, `git_stage`, `git_unstage`, and
   `memory_write`; those five run on the editor thread while the worker waits,
-  so they see live diagnostics and the pinned checklist. The request tools
-  (`verify`, `git_commit`, `task`/`tasks`, LSP navigation, and MCP) are not
-  available inside a script. There is no `io`, `os`, `package`, shell, or
-  network access. `print(...)` collects log lines and
+  so they see live diagnostics and the pinned checklist. Read-only MCP tools
+  are callable as `tools.<server>__<tool>({...})` and appear in
+  `codemode.search`/`codemode.describe`; the call travels through the MCP
+  server and the script waits for the reply. MCP tools annotated write or
+  destructive stay direct-only, and the request tools (`verify`, `git_commit`,
+  `task`/`tasks`, and LSP navigation) are not available inside a script. There
+  is no `io`, `os`, `package`, shell, or network access. `print(...)` collects
+  log lines and
   `return` yields a string verbatim or a table as JSON. Scripts are bounded by a
   5 second budget, 128 tool calls, and 64 MiB; failed calls raise Lua errors, so
   use `pcall` to continue. `codemode.search(query)` lists tools and snippets with

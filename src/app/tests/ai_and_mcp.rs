@@ -630,6 +630,19 @@ fn settle_code(app: &mut crate::app::App) {
     panic!("code task did not finish");
 }
 
+/// A sandbox MCP call only finishes when the MCP pump runs too.
+fn settle_code_mcp(app: &mut crate::app::App) {
+    for _ in 0..20_000 {
+        app.pump_code();
+        app.pump_mcp();
+        if app.code_task.is_none() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    panic!("code task did not finish");
+}
+
 fn start_code(app: &mut crate::app::App, id: &str, code: &str) {
     app.state.ai.pending.push_back(code_call(id, code));
     app.allow_ai_tool();
@@ -6242,6 +6255,87 @@ fn ai_code_only_toggles_and_persists() {
     assert!(!app.state.config.ai.code_only);
     let text = std::fs::read_to_string(&path).expect("read config");
     assert!(text.contains("code_only = false"), "{text}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn code_scripts_call_read_only_mcp_tools() {
+    use std::collections::BTreeMap;
+    use std::time::{Duration, Instant};
+
+    if std::process::Command::new("python3")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        eprintln!("skipping sandbox MCP: python3 unavailable");
+        return;
+    }
+    let (mut app, dir) = fixture("x\n");
+    let script = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("mock_mcp.py");
+    let mcp = crate::mcp::McpServerConfig {
+        command: "python3".to_string(),
+        args: vec![script.to_string_lossy().into_owned()],
+        cwd: None,
+        env: BTreeMap::from([("MOCK_MCP_MODE".to_string(), "normal".to_string())]),
+        url: None,
+        allow_sampling: false,
+        auth_token_env: None,
+        headers: BTreeMap::new(),
+    };
+    app.state
+        .config
+        .mcp
+        .servers
+        .insert("mock".to_string(), mcp.clone());
+    app.mcp = Some(crate::mcp::McpManager::new(
+        BTreeMap::from([("mock".to_string(), mcp)]),
+        dir.clone(),
+    ));
+    app.mcp_trusted.insert(
+        app.mcp
+            .as_ref()
+            .and_then(|mcp| mcp.config_hash("mock"))
+            .expect("hash"),
+    );
+    app.mcp
+        .as_mut()
+        .expect("mcp")
+        .list_tools("mock")
+        .expect("load tools");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < deadline {
+        app.pump_mcp();
+        if app
+            .mcp
+            .as_ref()
+            .and_then(|mcp| mcp.tools("mock"))
+            .is_some_and(|tools| !tools.is_empty())
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    app.state.ai.pending.push_back(code_call(
+        "mcp-read",
+        "return tools.mock__read_text_file({path = 'a.txt'})",
+    ));
+    app.allow_ai_tool();
+    settle_code_mcp(&mut app);
+    let (text, error) = last_tool_result(&app);
+    assert!(!error, "{text}");
+    assert_eq!(text, "a.txt");
+
+    let output =
+        run_code(&mut app, "return tostring(tools.mock__echo == nil)").expect("script runs");
+    assert_eq!(
+        output, "true",
+        "write-capability MCP tools stay direct-only"
+    );
     std::fs::remove_dir_all(&dir).ok();
 }
 

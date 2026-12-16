@@ -418,6 +418,7 @@ impl App {
         match event {
             crate::mcp::Event::Warning(message) => self.handle_mcp_notice(message),
             crate::mcp::Event::Failure { server, message } => {
+                self.fail_code_mcp(&server, &message);
                 self.handle_mcp_failure(&server, message)
             }
             crate::mcp::Event::Tools { .. } => return true,
@@ -723,6 +724,11 @@ impl App {
         content: &[ToolContent],
         is_error: bool,
     ) {
+        if let Some(call_id) = call_id
+            && self.answer_code_mcp(call_id, content, is_error)
+        {
+            return;
+        }
         let matches_waiting = call_id.is_some_and(|call_id| {
             self.state
                 .ai

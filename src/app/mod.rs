@@ -97,6 +97,7 @@ impl App {
             native_tasks: None,
             objective_batch: None,
             code_task: None,
+            code_mcp: std::collections::HashMap::new(),
             native_undo: Vec::new(),
             mcp_trusted: std::collections::HashSet::new(),
             mcp_recent: std::collections::BTreeMap::new(),
@@ -319,6 +320,15 @@ pub struct App {
     /// Parallel read-only subagents started by native/tasks.
     pub(crate) native_tasks: Option<NativeTaskBatch>,
     pub(crate) code_task: Option<crate::app::ai_ops::CodeTask>,
+    /// Sandbox MCP calls waiting on a server reply: tagged call id to the
+    /// server name and the worker's reply channel.
+    pub(crate) code_mcp: std::collections::HashMap<
+        String,
+        (
+            String,
+            std::sync::mpsc::SyncSender<std::result::Result<String, String>>,
+        ),
+    >,
     /// Parallel read-only subagents executing independent objectives.
     pub(crate) objective_batch: Option<ObjectiveBatch>,
     pub(crate) native_undo: Vec<crate::native::UndoState>,
@@ -521,6 +531,7 @@ impl App {
             native_tasks: None,
             objective_batch: None,
             code_task: None,
+            code_mcp: std::collections::HashMap::new(),
             native_undo: Vec::new(),
             mcp_trusted,
             mcp_recent,

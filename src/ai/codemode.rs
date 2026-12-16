@@ -194,11 +194,45 @@ struct PassLog {
 /// Answers a host-answered tool call; the worker waits for the result.
 pub type HostCall<'a> = dyn Fn(&str, &Json) -> Result<String, String> + 'a;
 
+/// Calls one read-only MCP tool; the worker waits for the result.
+pub type McpCall<'a> = dyn Fn(&str, &str, &Json) -> Result<String, String> + 'a;
+
+/// One read-only MCP tool offered to a pass, named `server__tool`.
+#[derive(Clone, Debug)]
+pub struct McpTool {
+    pub server: String,
+    pub tool: String,
+    pub description: String,
+    pub schema: Json,
+}
+
+impl McpTool {
+    pub fn api(&self) -> String {
+        format!("{}__{}", self.server, self.tool)
+    }
+}
+
+/// One read tool registered in the sandbox.
+struct ReadTool {
+    api: String,
+    source: ReadSource,
+}
+
+#[derive(Clone)]
+enum ReadSource {
+    Native,
+    Host,
+    Mcp { server: String, tool: String },
+}
+
 /// Host callbacks for one pass.
 pub struct Frontend<'a> {
     pub policy: &'a dyn Fn(&str, &str) -> Permission,
     /// Answers host-answered tools (`HOST_READS`/`HOST_WRITES`); `None` denies.
     pub host: Option<&'a HostCall<'a>>,
+    /// Read-only MCP tools this pass may call.
+    pub mcp: &'a [McpTool],
+    pub mcp_call: Option<&'a McpCall<'a>>,
     /// When set, print lines are streamed to the host and left out of the result.
     pub log: Option<&'a dyn Fn(&str)>,
     pub cancel: Arc<AtomicBool>,
@@ -211,6 +245,8 @@ struct Pass<'a> {
     preview_chars: usize,
     policy: &'a dyn Fn(&str, &str) -> Permission,
     host: Option<&'a HostCall<'a>>,
+    mcp: &'a [McpTool],
+    mcp_call: Option<&'a McpCall<'a>>,
     stream: Option<&'a dyn Fn(&str)>,
     cancel: Arc<AtomicBool>,
     log: &'a Rc<RefCell<PassLog>>,
@@ -233,6 +269,8 @@ pub fn run(
     let frontend = Frontend {
         policy,
         host: None,
+        mcp: &[],
+        mcp_call: None,
         log: None,
         cancel: Arc::new(AtomicBool::new(false)),
     };
@@ -283,6 +321,8 @@ pub fn run_with(
         preview_chars,
         policy: frontend.policy,
         host: frontend.host,
+        mcp: frontend.mcp,
+        mcp_call: frontend.mcp_call,
         stream: frontend.log,
         cancel: Arc::clone(&frontend.cancel),
         log: &log,
@@ -380,14 +420,39 @@ fn execute_pass(code: &str, pass: &Pass) -> Result<String, String> {
         })?;
         globals.set("print", print)?;
         let tools = lua.create_table()?;
-        for &name in TOOLS.iter().chain(HOST_READS) {
+        let mut read_tools: Vec<ReadTool> = TOOLS
+            .iter()
+            .map(|name| ReadTool {
+                api: (*name).to_string(),
+                source: ReadSource::Native,
+            })
+            .chain(HOST_READS.iter().map(|name| ReadTool {
+                api: (*name).to_string(),
+                source: ReadSource::Host,
+            }))
+            .collect();
+        for entry in pass.mcp {
+            read_tools.push(ReadTool {
+                api: entry.api(),
+                source: ReadSource::Mcp {
+                    server: entry.server.clone(),
+                    tool: entry.tool.clone(),
+                },
+            });
+        }
+        for entry in read_tools {
             let tool_root = pass.root;
             let tool_git = pass.git;
             let tool_dirty = Rc::clone(&dirty);
             let tool_calls = Rc::clone(&calls);
             let tool_log = Rc::clone(pass.log);
             let tool_host = pass.host;
+            let tool_mcp = pass.mcp_call;
+            let key = entry.api.clone();
+            let tool_api = entry.api;
+            let source = entry.source;
             let call = scope.create_function(move |_, arguments: Value| {
+                let name = tool_api.as_str();
                 charge(&tool_calls)?;
                 if tool_log.borrow().paused {
                     return Err(mlua::Error::runtime(PAUSE));
@@ -403,13 +468,18 @@ fn execute_pass(code: &str, pass: &Pass) -> Result<String, String> {
                 {
                     return result.map_err(mlua::Error::runtime);
                 }
-                let result = if HOST_READS.contains(&name) {
-                    match tool_host {
+                let result = match &source {
+                    ReadSource::Native => {
+                        call_tool(name, tool_root, tool_git, &tool_dirty, &arguments)
+                    }
+                    ReadSource::Host => match tool_host {
                         Some(host) => host(name, &arguments),
                         None => Err(format!("{name} is not available in this pass")),
-                    }
-                } else {
-                    call_tool(name, tool_root, tool_git, &tool_dirty, &arguments)
+                    },
+                    ReadSource::Mcp { server, tool } => match tool_mcp {
+                        Some(mcp) => mcp(server, tool, &arguments),
+                        None => Err(format!("{name} is not available in this pass")),
+                    },
                 };
                 if tool_log.borrow().in_step {
                     return result.map_err(mlua::Error::runtime);
@@ -423,7 +493,7 @@ fn execute_pass(code: &str, pass: &Pass) -> Result<String, String> {
                 });
                 result.map_err(mlua::Error::runtime)
             })?;
-            tools.set(name, call)?;
+            tools.set(key, call)?;
         }
         for &name in WRITE_TOOLS.iter().chain(HOST_WRITES) {
             let tool_root = pass.root;
@@ -642,13 +712,15 @@ fn execute_pass(code: &str, pass: &Pass) -> Result<String, String> {
             })?;
         codemode.set("run", run_snippet)?;
         let search_snippets = pass.snippets;
+        let search_mcp = pass.mcp;
         let search = scope.create_function(move |lua, query: String| {
-            json_to_value(lua, &search_value(&query, search_snippets))
+            json_to_value(lua, &search_value(&query, search_snippets, search_mcp))
         })?;
         codemode.set("search", search)?;
         let describe_snippets = pass.snippets;
+        let describe_mcp = pass.mcp;
         let describe = scope.create_function(move |lua, name: String| {
-            match describe_value(&name, describe_snippets) {
+            match describe_value(&name, describe_snippets, describe_mcp) {
                 Ok(value) => json_to_value(lua, &value),
                 Err(error) => Err(mlua::Error::runtime(error)),
             }
@@ -1106,7 +1178,7 @@ fn search_score(query: &str, name: &str, description: &str) -> u8 {
     }
 }
 
-fn search_value(query: &str, snippets: &Snippets) -> Json {
+fn search_value(query: &str, snippets: &Snippets, mcp: &[McpTool]) -> Json {
     let query = query.trim().to_lowercase();
     let mut hits: Vec<(u8, String, Json)> = Vec::new();
     for &name in TOOLS
@@ -1125,6 +1197,21 @@ fn search_value(query: &str, snippets: &Snippets) -> Json {
                     "kind": "tool",
                     "name": name,
                     "description": description
+                }),
+            ));
+        }
+    }
+    for tool in mcp {
+        let api = tool.api();
+        let score = search_score(&query, &api, &tool.description);
+        if score > 0 {
+            hits.push((
+                score,
+                api.clone(),
+                serde_json::json!({
+                    "kind": "tool",
+                    "name": api,
+                    "description": tool.description
                 }),
             ));
         }
@@ -1148,7 +1235,7 @@ fn search_value(query: &str, snippets: &Snippets) -> Json {
     Json::Array(hits.into_iter().take(20).map(|(_, _, hit)| hit).collect())
 }
 
-fn describe_value(name: &str, snippets: &Snippets) -> Result<Json, String> {
+fn describe_value(name: &str, snippets: &Snippets, mcp: &[McpTool]) -> Result<Json, String> {
     if TOOLS.contains(&name)
         || WRITE_TOOLS.contains(&name)
         || HOST_READS.contains(&name)
@@ -1159,6 +1246,14 @@ fn describe_value(name: &str, snippets: &Snippets) -> Result<Json, String> {
             "name": name,
             "description": native::description(name),
             "parameters": tool_schema(name).unwrap_or(Json::Null)
+        }));
+    }
+    if let Some(tool) = mcp.iter().find(|tool| tool.api() == name) {
+        return Ok(serde_json::json!({
+            "kind": "tool",
+            "name": name,
+            "description": tool.description,
+            "parameters": tool.schema
         }));
     }
     if let Some(snippet) = snippets.entries.iter().find(|snippet| snippet.name == name) {
@@ -1739,6 +1834,8 @@ end)",
         let frontend = super::Frontend {
             policy: &policy,
             host: None,
+            mcp: &[],
+            mcp_call: None,
             log: Some(&log),
             cancel,
         };
@@ -1747,6 +1844,47 @@ end)",
         let output = text(outcome).expect("script runs");
         assert_eq!(output, "done");
         assert_eq!(&*lines.borrow(), &["one".to_string(), "two".to_string()]);
+    }
+
+    #[test]
+    fn mcp_tools_are_callable_and_discoverable() {
+        let dir = workspace();
+        let catalog = vec![super::McpTool {
+            server: "mock".to_string(),
+            tool: "peek".to_string(),
+            description: "Peek at a path".to_string(),
+            schema: json!({"type": "object", "properties": {"path": {"type": "string"}}}),
+        }];
+        let seen = std::cell::RefCell::new(Vec::new());
+        let mcp_call = |server: &str, tool: &str, arguments: &serde_json::Value| {
+            seen.borrow_mut().push(format!("{server}/{tool}"));
+            Ok(format!(
+                "{tool} {}",
+                arguments["path"].as_str().unwrap_or("")
+            ))
+        };
+        let policy = |_: &str, _: &str| Permission::Deny("reads only".to_string());
+        let frontend = super::Frontend {
+            policy: &policy,
+            host: None,
+            mcp: &catalog,
+            mcp_call: Some(&mcp_call),
+            log: None,
+            cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        };
+        let mut exec = Execution::new(
+            "code",
+            "local text = tools.mock__peek({path = 'a.txt'})\n\
+local found = codemode.search('peek')\n\
+local schema = codemode.describe('mock__peek')\n\
+return text .. '|' .. found[1].name .. '|' .. schema.parameters.properties.path.type",
+        );
+        let (outcome, _) =
+            super::run_with(&mut exec, dir.path(), "git", &[], 4000, &frontend, false);
+        let output = text(outcome).expect("script runs");
+        assert_eq!(output, "peek a.txt|mock__peek|string");
+        assert_eq!(&*seen.borrow(), &["mock/peek".to_string()]);
+        cleanup_workspace(&dir);
     }
 
     #[test]
@@ -1761,6 +1899,8 @@ end)",
         let frontend = || super::Frontend {
             policy: &policy,
             host: Some(&host),
+            mcp: &[],
+            mcp_call: None,
             log: None,
             cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         };
@@ -1810,6 +1950,8 @@ end)",
         let frontend = super::Frontend {
             policy: &policy,
             host: None,
+            mcp: &[],
+            mcp_call: None,
             log,
             cancel,
         };

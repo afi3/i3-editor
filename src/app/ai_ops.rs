@@ -27,6 +27,14 @@ pub(crate) enum CodeEvent {
         arguments: Value,
         reply: std::sync::mpsc::SyncSender<std::result::Result<String, String>>,
     },
+    /// A read-only MCP tool call; answered when the server replies.
+    Mcp {
+        call_id: String,
+        server: String,
+        tool: String,
+        arguments: Value,
+        reply: std::sync::mpsc::SyncSender<std::result::Result<String, String>>,
+    },
     Finished(Box<FinishedCode>),
 }
 
@@ -149,6 +157,85 @@ impl App {
             self.open_ai();
         }
         self.dirty = true;
+    }
+
+    /// Stop every model, verification, subagent, and objective task.
+    fn cancel_running_tasks(&mut self) {
+        if let Some(task) = self.ai_task.take() {
+            task.cancel();
+        }
+        if let Some(task) = self.ai_stream.take() {
+            task.cancel();
+        }
+        self.ai_streamed = false;
+        if let Some(task) = self.native_check.take() {
+            task.cancel();
+        }
+        if let Some(task) = self.native_verify.take() {
+            task.cancel();
+        }
+        if let Some(task) = self.native_git_commit.take() {
+            task.cancel();
+        }
+        if let Some(task) = self.native_subagent.take() {
+            task.cancel();
+        }
+        if let Some(batch) = self.native_tasks.take() {
+            for task in batch.tasks {
+                task.cancel();
+            }
+        }
+        if let Some(batch) = self.objective_batch.take() {
+            for (_, task) in batch.tasks {
+                task.cancel();
+            }
+            self.objectives.reset_running();
+            self.save_objectives();
+        }
+    }
+
+    /// Stop a running or paused script and close its tool call.
+    fn cancel_code_run(&mut self) {
+        let task_origin = self.code_task.as_ref().map(|task| task.origin);
+        if let Some(task) = self.code_task.as_mut() {
+            task.cancelled = true;
+            task.cancel
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.code_mcp.clear();
+        if task_origin == Some(crate::ai::codemode::Origin::User) {
+            self.state.ai.entries.push("[code] cancelled".to_string());
+        }
+        if let Some(execution) = self.state.ai.code_run.take() {
+            self.clear_stored_code();
+            self.record_code_rollback(&execution);
+            self.record_code_history(&execution, "cancelled");
+            let waiting = AiWaiting {
+                id: execution.id.clone(),
+                server: crate::native::SERVER.to_string(),
+                tool: "code".to_string(),
+                capability: "read-only".to_string(),
+            };
+            super::audit::result(&self.state, &waiting, "cancelled", None);
+            let content = "Tool call cancelled.";
+            if execution.origin == crate::ai::codemode::Origin::Model {
+                self.state.ai.conversation.push(json!({
+                    "role": "tool",
+                    "tool_call_id": execution.id.clone(),
+                    "content": content,
+                    "is_error": true
+                }));
+                self.plugin_tool_result(
+                    &execution.id,
+                    crate::native::SERVER,
+                    "code",
+                    true,
+                    content.chars().count(),
+                );
+            } else {
+                self.state.ai.entries.push("[code] cancelled".to_string());
+            }
+        }
     }
 
     pub(crate) fn clear_ai(&mut self) {
@@ -655,80 +742,12 @@ impl App {
         self.ai_compact_manual = false;
         self.ai_compacted = false;
         self.remove_compacting_entry();
-        if let Some(task) = self.ai_task.take() {
-            task.cancel();
-        }
-        if let Some(task) = self.ai_stream.take() {
-            task.cancel();
-        }
-        self.ai_streamed = false;
-        if let Some(task) = self.native_check.take() {
-            task.cancel();
-        }
-        if let Some(task) = self.native_verify.take() {
-            task.cancel();
-        }
-        if let Some(task) = self.native_git_commit.take() {
-            task.cancel();
-        }
-        if let Some(task) = self.native_subagent.take() {
-            task.cancel();
-        }
-        if let Some(batch) = self.native_tasks.take() {
-            for task in batch.tasks {
-                task.cancel();
-            }
-        }
-        if let Some(batch) = self.objective_batch.take() {
-            for (_, task) in batch.tasks {
-                task.cancel();
-            }
-            self.objectives.reset_running();
-            self.save_objectives();
-        }
+        self.cancel_running_tasks();
         self.native_check_output = None;
         self.native_diagnostics = None;
         self.native_lsp = None;
         self.native_mcp = None;
-        let task_origin = self.code_task.as_ref().map(|task| task.origin);
-        if let Some(task) = self.code_task.as_mut() {
-            task.cancelled = true;
-            task.cancel
-                .store(true, std::sync::atomic::Ordering::Relaxed);
-        }
-        if task_origin == Some(crate::ai::codemode::Origin::User) {
-            self.state.ai.entries.push("[code] cancelled".to_string());
-        }
-        if let Some(execution) = self.state.ai.code_run.take() {
-            self.clear_stored_code();
-            self.record_code_rollback(&execution);
-            self.record_code_history(&execution, "cancelled");
-            let waiting = AiWaiting {
-                id: execution.id.clone(),
-                server: crate::native::SERVER.to_string(),
-                tool: "code".to_string(),
-                capability: "read-only".to_string(),
-            };
-            super::audit::result(&self.state, &waiting, "cancelled", None);
-            let content = "Tool call cancelled.";
-            if execution.origin == crate::ai::codemode::Origin::Model {
-                self.state.ai.conversation.push(json!({
-                    "role": "tool",
-                    "tool_call_id": execution.id.clone(),
-                    "content": content,
-                    "is_error": true
-                }));
-                self.plugin_tool_result(
-                    &execution.id,
-                    crate::native::SERVER,
-                    "code",
-                    true,
-                    content.chars().count(),
-                );
-            } else {
-                self.state.ai.entries.push("[code] cancelled".to_string());
-            }
-        }
+        self.cancel_code_run();
         if let Some(waiting) = self.state.ai.waiting.take() {
             if let Some(mcp) = self.mcp.as_mut() {
                 mcp.cancel_tool_call(&waiting.server);
@@ -1570,6 +1589,7 @@ impl App {
             task.cancel
                 .store(true, std::sync::atomic::Ordering::Relaxed);
         }
+        self.code_mcp.clear();
         self.state.ai.code_history.clear();
         self.state.ai.last_code = None;
         self.state.ai.checkpoint = None;
@@ -3940,6 +3960,7 @@ impl App {
         let events = sender.clone();
         let policy_events = sender.clone();
         let log_events = sender.clone();
+        let mcp_catalog = self.code_mcp_catalog();
         let origin = execution.origin;
         let id = execution.id.clone();
         std::thread::spawn(move || {
@@ -3975,12 +3996,35 @@ impl App {
                 wait.recv()
                     .unwrap_or_else(|_| Err("the editor stopped this script".to_string()))
             };
+            let mcp_events = sender.clone();
+            let mcp_seq = std::sync::atomic::AtomicU64::new(0);
+            let mcp_call = |server: &str, tool: &str, arguments: &Value| {
+                let call_id = format!(
+                    "code-mcp-{}",
+                    mcp_seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                );
+                let (reply, wait) = std::sync::mpsc::sync_channel(1);
+                let event = CodeEvent::Mcp {
+                    call_id,
+                    server: server.to_string(),
+                    tool: tool.to_string(),
+                    arguments: arguments.clone(),
+                    reply,
+                };
+                if mcp_events.send(event).is_err() {
+                    return Err("the editor stopped this script".to_string());
+                }
+                wait.recv()
+                    .unwrap_or_else(|_| Err("the editor stopped this script".to_string()))
+            };
             let stream = |line: &str| {
                 let _ = log_events.send(CodeEvent::Log(line.to_string()));
             };
             let frontend = crate::ai::codemode::Frontend {
                 policy: &policy,
                 host: Some(&host),
+                mcp: &mcp_catalog,
+                mcp_call: Some(&mcp_call),
                 log: Some(&stream),
                 cancel: worker_cancel,
             };
@@ -4036,6 +4080,7 @@ impl App {
                 Poll::Empty => return,
                 Poll::Closed => {
                     self.code_task = None;
+                    self.code_mcp.clear();
                     self.state.ai.busy = false;
                     self.dirty = true;
                     return;
@@ -4060,6 +4105,16 @@ impl App {
                 }) => {
                     let result = self.run_code_host_tool(&tool, &arguments);
                     let _ = reply.send(result);
+                    self.dirty = true;
+                }
+                Poll::Event(CodeEvent::Mcp {
+                    call_id,
+                    server,
+                    tool,
+                    arguments,
+                    reply,
+                }) => {
+                    self.start_code_mcp_call(&call_id, &server, &tool, &arguments, reply);
                     self.dirty = true;
                 }
                 Poll::Event(CodeEvent::Finished(finished)) => {
@@ -4087,6 +4142,7 @@ impl App {
         effects: crate::ai::codemode::Effects,
         cancelled: bool,
     ) {
+        self.code_mcp.clear();
         let (failure, applied) = self.apply_code_effects(effects);
         execution.applied.extend(applied);
         if cancelled {
@@ -6248,6 +6304,96 @@ impl App {
             }
             Err(error) => Err(error),
         }
+    }
+
+    /// Read-only MCP tools a script may call, named `server__tool`. Loaded once
+    /// per pass so the catalog cannot change under a running script.
+    fn code_mcp_catalog(&self) -> Vec<crate::ai::codemode::McpTool> {
+        let Some(mcp) = self.mcp.as_ref() else {
+            return Vec::new();
+        };
+        let pairs: Vec<(&str, &crate::mcp::Tool)> = mcp
+            .names()
+            .into_iter()
+            .filter(|server| self.mcp_trusted(server) && !mcp.failed(server))
+            .flat_map(|server| {
+                mcp.tools(server)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(move |tool| (server, tool))
+            })
+            .collect();
+        pairs
+            .into_iter()
+            .filter(|(server, tool)| {
+                tool.capability() == "read-only"
+                    && tool_allowed(&self.state.config.ai, server, &tool.name)
+            })
+            .map(|(server, tool)| crate::ai::codemode::McpTool {
+                server: server.to_string(),
+                tool: tool.name.clone(),
+                description: tool.description.clone(),
+                schema: tool.input_schema.clone(),
+            })
+            .collect()
+    }
+
+    /// Start one MCP call a sandbox pass is waiting on. The reply lands from
+    /// the MCP pump when the server answers.
+    fn start_code_mcp_call(
+        &mut self,
+        call_id: &str,
+        server: &str,
+        tool: &str,
+        arguments: &Value,
+        reply: std::sync::mpsc::SyncSender<std::result::Result<String, String>>,
+    ) {
+        let started = self
+            .mcp
+            .as_mut()
+            .ok_or_else(|| "MCP is not running".to_string())
+            .and_then(|mcp| mcp.call_tool_tagged(server, tool, arguments.clone(), call_id));
+        match started {
+            Ok(()) => {
+                self.code_mcp
+                    .insert(call_id.to_string(), (server.to_string(), reply));
+            }
+            Err(error) => {
+                let _ = reply.send(Err(format!("{server}/{tool}: {error}")));
+            }
+        }
+    }
+
+    /// Fail every sandbox call waiting on `server`; a timeout or crash would
+    /// otherwise leave the worker blocked until the pass is cancelled.
+    pub(crate) fn fail_code_mcp(&mut self, server: &str, message: &str) {
+        let ids: Vec<String> = self
+            .code_mcp
+            .iter()
+            .filter(|(_, (pending, _))| pending == server)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in ids {
+            if let Some((_, reply)) = self.code_mcp.remove(&id) {
+                let _ = reply.send(Err(message.to_string()));
+            }
+        }
+    }
+
+    /// Answer a sandbox MCP call. Returns false when the id belongs to another
+    /// caller, so the normal tool-result path still runs.
+    pub(crate) fn answer_code_mcp(
+        &mut self,
+        call_id: &str,
+        content: &[ToolContent],
+        is_error: bool,
+    ) -> bool {
+        let Some((_, reply)) = self.code_mcp.remove(call_id) else {
+            return false;
+        };
+        let text = self.limit_tool_text(tool_content_text(content));
+        let _ = reply.send(if is_error { Err(text) } else { Ok(text) });
+        true
     }
 
     /// Answer one host tool call from a sandbox pass. These tools run on the UI
