@@ -774,21 +774,46 @@ fn code_mode_grant_applies_to_the_pause() {
         std::fs::read_to_string(dir.join("new.txt")).expect("written file"),
         "data\n"
     );
-    let target = app
-        .ai_call_target(&serde_json::json!({"path": "new.txt"}))
-        .expect("target");
+    let root = std::fs::canonicalize(&dir).expect("root");
     assert!(
         app.state
             .ai
             .session_grants
-            .contains(&crate::ai::approval::grant_key(
+            .contains(&crate::ai::approval::folder_grant_key(
                 crate::native::SERVER,
                 "write_file",
-                Some(target.as_str())
+                &root.display().to_string()
             )),
         "{:?}",
         app.state.ai.session_grants
     );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn approving_inside_the_project_covers_other_project_paths() {
+    use crate::ai::approval::Decision;
+    let (mut app, dir) = fixture("needle\n");
+    start_code(
+        &mut app,
+        "code",
+        "return tools.write_file({path = 'new.txt', content = 'data\\n'})",
+    );
+    app.approve_code_pause(Some((false, false)));
+    settle_code(&mut app);
+    let write = AiToolCall {
+        id: "code".to_string(),
+        server: crate::native::SERVER.to_string(),
+        tool: "write_file".to_string(),
+        capability: "destructive".to_string(),
+        arguments: serde_json::json!({"path": "nested/other.txt", "content": "x"}),
+    };
+    assert_eq!(app.ai_approval_decision(&write), Decision::Auto);
+    let outside = AiToolCall {
+        arguments: serde_json::json!({"path": "../outside.txt", "content": "x"}),
+        ..write
+    };
+    assert_eq!(app.ai_approval_decision(&outside), Decision::Prompt);
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -5050,19 +5075,27 @@ fn denying_an_ai_tool_call_does_not_invoke_mcp() {
 }
 
 #[test]
-fn ai_turn_stops_at_the_round_cap() {
+fn ai_turn_has_no_round_cap() {
     let (mut app, dir) = fixture("x\n");
     app.dispatch(Command::AiChat).expect("ai panel");
     app.state.ai.rounds = 8;
     app.start_ai_request();
-    assert!(app.ai_task.is_none());
+    assert!(app.ai_task.is_some() || app.ai_stream.is_some());
     assert!(
-        app.state
+        !app.state
             .ai
             .entries
             .iter()
-            .any(|line| line.contains("stopped after 8 model rounds"))
+            .any(|line| line.contains("stopped after"))
     );
+    if let Some(task) = app.ai_task.as_ref() {
+        task.cancel();
+    }
+    if let Some(stream) = app.ai_stream.as_ref() {
+        stream.cancel();
+    }
+    app.ai_task = None;
+    app.ai_stream = None;
     std::fs::remove_dir_all(&dir).ok();
 }
 

@@ -54,7 +54,6 @@ pub(crate) struct CodeTask {
     pub(crate) cancelled: bool,
 }
 
-const MAX_ROUNDS: usize = 8;
 const CODE_PAUSE_TTL_SECS: u64 = 7 * 24 * 60 * 60;
 const MAX_MENTIONS: usize = 8;
 const MAX_MENTION_SUGGESTIONS: usize = 8;
@@ -3005,14 +3004,7 @@ impl App {
             self.stop_for_budget(&reason);
             return;
         }
-        if self.state.ai.rounds >= MAX_ROUNDS {
-            self.state
-                .ai
-                .entries
-                .push(format!("[limit] stopped after {MAX_ROUNDS} model rounds"));
-            self.state.ai.busy = false;
-            return;
-        }
+
         let base_config = self.state.config.ai.clone();
         let tools = self.ai_tool_definitions();
         let messages = self.ai_request_messages();
@@ -4773,7 +4765,19 @@ impl App {
             return;
         }
         let target = self.ai_call_target(&call.arguments);
-        let key = crate::ai::approval::grant_key(&call.server, &call.tool, target.as_deref());
+        let root = canonicalish(&self.state.explorer.root);
+        let key = match target.as_deref() {
+            Some(target) if std::path::Path::new(target).starts_with(&root) => {
+                // A grant for a path inside the workspace covers the whole
+                // project for that tool, not just that one file.
+                crate::ai::approval::folder_grant_key(
+                    &call.server,
+                    &call.tool,
+                    &root.display().to_string(),
+                )
+            }
+            target => crate::ai::approval::grant_key(&call.server, &call.tool, target),
+        };
         if persistent {
             let added = self.approval_grants.insert(key.clone());
             if let Err(error) = crate::ai::approval_cache::save(&self.approval_grants) {

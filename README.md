@@ -678,9 +678,8 @@ is unavailable; MCP servers are not sandboxed by this option.
   conversation, and `ai_copy` copies the transcript to the internal and system
   clipboards; `Ctrl+C` in the focused panel copies the newest assistant reply
   (`ai_copy_response` does the same from the palette). History is session-only
-  unless `persist_history = true`. One user turn stops after eight model rounds
-  (`[limit] stopped after 8 model rounds`) so a tool loop cannot run away; send
-  another message to continue.
+  unless `persist_history = true`. A user turn has no model-round cap;
+  `max_session_tokens` and `max_session_cost_usd` stop runaway tool loops when set.
 - The transcript scrolls with `Up`/`Down`, `PageUp`/`PageDown`, `Home`/`End`,
   and the mouse wheel over the panel; `Ctrl+Left`/`Ctrl+Right` (or a horizontal
   wheel) scroll it sideways. New output follows the newest line until you scroll
@@ -779,12 +778,13 @@ is unavailable; MCP servers are not sandboxed by this option.
   backoff; `Esc` also interrupts the backoff.
 - Configured MCP tools are sent with the request. When the model asks for one,
   the panel shows the server, tool, and JSON arguments and asks for
-  confirmation: `y`/`Enter` runs it, `a` grants that `server/tool` and exact
-  `path`/`cwd` target for the session, `A` remembers the same grant across
-  sessions, `d` grants the target's parent folder for the session, `D`
-  remembers that folder, and `n`/`Esc` denies it. A call with no path/cwd
-  grants or remembers the tool itself. Remembered grants live in
-  `<config>/i3-editor/approval_grants.json` with `0600` permissions;
+  confirmation: `y`/`Enter` runs it, `a` grants that `server/tool` for the
+  session, `A` remembers the same grant across sessions, `d` grants the
+  target's parent folder for the session, `D` remembers that folder, and
+  `n`/`Esc` denies it. When the target is inside the workspace root, `a`/`A`
+  grants the whole project for that tool; targets outside it stay per path. A
+  call with no path/cwd grants or remembers the tool itself. Remembered grants
+  live in `<config>/i3-editor/approval_grants.json` with `0600` permissions;
   `ai_approvals` lists them in the panel, `ai_forget_approval` removes one, and
   `ai_forget_approvals` removes all. Restricted folders still prompt even for a
   folder grant. Trust must already be granted in the `mcp` menu; the harness
