@@ -4334,9 +4334,9 @@ impl App {
     fn record_code_history(&mut self, execution: &crate::ai::codemode::Execution, status: &str) {
         self.state.ai.code_history.insert(
             0,
-            crate::state::CodeHistoryEntry {
+            crate::ai::codemode::CodeHistoryEntry {
                 status: status.to_string(),
-                writes: execution.applied.len(),
+                writes: execution.writes(),
                 at: std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|age| age.as_secs())
@@ -4346,6 +4346,35 @@ impl App {
             },
         );
         self.state.ai.code_history.truncate(20);
+        self.save_code_history();
+    }
+
+    /// Persist code-mode history so `ai_code_history` and `ai_code_rerun`
+    /// still work after a restart.
+    fn save_code_history(&mut self) {
+        if !self.state.config.ai.persist_history {
+            return;
+        }
+        let root = self.state.explorer.root.clone();
+        if let Err(error) = crate::ai::codemode::save_history(&root, &self.state.ai.code_history) {
+            self.notify(format!("code history not saved: {error}"));
+        }
+    }
+
+    /// Restore code-mode history saved before quitting.
+    pub(crate) fn restore_code_history(&mut self) {
+        if !self.state.config.ai.persist_history {
+            return;
+        }
+        match crate::ai::codemode::load_history(&self.state.explorer.root) {
+            Ok(entries) if !entries.is_empty() => self.state.ai.code_history = entries,
+            Ok(_) => {}
+            Err(error) => self
+                .state
+                .ai
+                .entries
+                .push(format!("[code] history not loaded: {error}")),
+        }
     }
 
     /// Run a script from a user command instead of a model tool call.
@@ -6788,6 +6817,7 @@ impl App {
                 }
             }
         }
+        self.restore_code_history();
         let keep = self.restore_code_run();
         Self::repair_dangling_tool_calls_except(&mut self.state.ai.conversation, keep.as_deref());
     }
@@ -6905,6 +6935,8 @@ impl App {
         let root = self.state.explorer.root.clone();
         crate::ai_history::remove(&root);
         crate::ai::session::remove(&root);
+        crate::ai::codemode::clear_history(&root);
+        self.state.ai.code_history.clear();
         self.ai_session = None;
         self.ai_session_appended = 0;
     }

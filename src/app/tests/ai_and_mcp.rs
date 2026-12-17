@@ -5801,6 +5801,54 @@ fn cleanup_ai_workspace(app: &crate::app::App, dir: &std::path::Path) {
 }
 
 #[test]
+fn code_history_survives_a_restart() {
+    let (mut app, dir) = fixture("needle\n");
+    app.state.config.ai.persist_history = true;
+    start_code(
+        &mut app,
+        "host",
+        "return tools.memory_write({text = 'note'})",
+    );
+    app.approve_code_pause(None);
+    settle_code(&mut app);
+    assert_eq!(app.state.ai.code_history.len(), 1);
+    assert_eq!(
+        app.state.ai.code_history[0].writes, 1,
+        "host writes are counted"
+    );
+    let store = crate::ai::codemode::history_path(&app.state.explorer.root).expect("path");
+    assert!(store.is_file(), "history is stored");
+
+    app.state.ai.code_history.clear();
+    app.restore_code_history();
+    assert_eq!(app.state.ai.code_history.len(), 1);
+    assert_eq!(
+        app.state.ai.code_history[0].code,
+        "return tools.memory_write({text = 'note'})"
+    );
+
+    app.reset_ai_for_workspace();
+    assert_eq!(
+        app.state.ai.code_history.len(),
+        1,
+        "a workspace reset reloads the stored history"
+    );
+    cleanup_ai_workspace(&app, &dir);
+}
+
+#[test]
+fn history_off_sessions_do_not_store_code_history() {
+    let (mut app, dir) = fixture("needle\n");
+    start_code(&mut app, "code", "return 1");
+    let store = crate::ai::codemode::history_path(&app.state.explorer.root).expect("path");
+    assert!(
+        !store.exists(),
+        "history-off sessions must not store history"
+    );
+    cleanup_ai_workspace(&app, &dir);
+}
+
+#[test]
 fn code_mode_pause_survives_a_reload() {
     let (mut app, dir) = fixture("needle\n");
     app.state.config.ai.persist_history = true;

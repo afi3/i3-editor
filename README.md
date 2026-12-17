@@ -984,7 +984,9 @@ The harness also exposes built-in tools, independent of MCP:
   targets reject dirty buffers like the direct tools, and `ai_code_rollback`
   reverts the writes of the last script that wrote. With `persist_history`
   enabled, a paused script is saved to the workspace AI directory and restored
-  on the next start with its approval prompt; the recorded replay log is reused,
+  on the next start with its approval prompt, and the recent-run history is
+  restored too, so `ai_code_history` and `ai_code_rerun` keep working after a
+  restart; the recorded replay log is reused,
   so the script keeps reading the same results instead of repeating side
   effects. The pending call stays open during repair, and its earlier writes
   have no undo entries after a restart, so only the remaining writes can be
@@ -1076,7 +1078,9 @@ The harness also exposes built-in tools, independent of MCP:
   `return function(input) ... end`. Names use `A-Za-z0-9_-` up to 40
   characters; the next request lists it and `codemode.run(name)` can call it.
 - `ai_code_history` lists the last 20 code-mode executions with status, write
-  count, age, and origin (model or user). `ai_code_rerun` runs the newest one
+  count, age, and origin (model or user); file, host, and MCP writes all count.
+  The list is stored with `persist_history`, so it and `ai_code_rerun` survive a
+  restart. `ai_code_rerun` runs the newest one
   again as a user command: it finishes in the transcript instead of answering a
   model tool call, and its writes still pause for approval. Paused scripts
   expire after seven days.
@@ -1167,16 +1171,20 @@ workspace files, the model can create one with `native__write_file`.
 - With `persist_history = true`, the transcript and conversation are scoped to
   the canonical workspace root under
   `<config>/i3-editor/ai/<name>-<hash>/` (`history.json`, the append-only
-  `session.jsonl`, and `ai_codemode.json` for a paused `native/code` script).
+  `session.jsonl`, `ai_codemode.json` for a paused `native/code` script, and
+  `ai_codemode_history.json` for the recent-run list).
   The paused-run file is mode `0600` and capped at 1 MiB; it is removed when the
-  script finishes, is denied, or the conversation is cleared. The old global `ai_history.json`/`ai_session.jsonl` files
+  script finishes, is denied, or the conversation is cleared. The history file is
+  also `0600`, capped at 1 MiB, keeps the newest 20 runs, and drops the oldest
+  to fit. The old global `ai_history.json`/`ai_session.jsonl` files
   are migrated into the first workspace that opens them. Switching workspaces
   cancels an active turn, clears the draft and session grants, and reloads that
   workspace's history. Session entries carry an id and parent
   id; the active path is rebuilt from the last entry, a compaction entry clears
   the messages before it and replays its summary as user context, and a
   truncated tail is ignored. The old JSON conversation remains the fallback
-  when no session log exists. `ai_clear` removes both files. Tool output and
+  when no session log exists. `ai_clear` removes both files plus the code-mode
+  history. Tool output and
   arguments can contain sensitive data; enable this only for trusted projects.
 - `ai_branches` lists persisted message entries as `<id> <role>: <preview>`.
   Selecting one moves the active leaf to that entry and restores the

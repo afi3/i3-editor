@@ -173,6 +173,22 @@ impl Execution {
             applied: Vec::new(),
         }
     }
+
+    /// Writes the last pass applied, including host and MCP writes.
+    pub fn writes(&self) -> usize {
+        self.writes
+    }
+}
+
+/// One finished code-mode execution kept for the history and re-run commands.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CodeHistoryEntry {
+    pub status: String,
+    pub writes: usize,
+    /// Epoch seconds.
+    pub at: u64,
+    pub code: String,
+    pub origin: Origin,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1578,6 +1594,90 @@ pub fn clear(root: &Path) {
     }
 }
 
+const HISTORY_FILE: &str = "ai_codemode_history.json";
+const MAX_HISTORY: usize = 20;
+const MAX_HISTORY_BYTES: usize = 1 << 20;
+
+#[derive(Serialize, Deserialize)]
+struct StoredHistory {
+    version: u32,
+    entries: Vec<CodeHistoryEntry>,
+}
+
+/// Path of the code-mode history file for this workspace.
+pub fn history_path(root: &Path) -> Option<PathBuf> {
+    let base = crate::config::config_dir()?;
+    let path = crate::config::ai_workspace_dir_for(&base, root).join(HISTORY_FILE);
+    path.starts_with(&base).then_some(path)
+}
+
+/// Persist the newest history rows, dropping the oldest until the file fits.
+pub fn save_history(root: &Path, entries: &[CodeHistoryEntry]) -> Result<(), String> {
+    let path =
+        history_path(root).ok_or_else(|| "AI storage directory is unavailable".to_string())?;
+    let mut kept: Vec<CodeHistoryEntry> = entries.iter().take(MAX_HISTORY).cloned().collect();
+    loop {
+        let stored = StoredHistory {
+            version: 1,
+            entries: kept.clone(),
+        };
+        let bytes = serde_json::to_vec(&stored).map_err(|error| error.to_string())?;
+        if bytes.len() <= MAX_HISTORY_BYTES {
+            if kept.is_empty() {
+                let _ = std::fs::remove_file(&path);
+                return Ok(());
+            }
+            let Some(parent) = path.parent() else {
+                return Err("history path has no parent".to_string());
+            };
+            std::fs::create_dir_all(parent).map_err(|error| format!("history dir: {error}"))?;
+            let temporary = path.with_extension("json.tmp");
+            write_private(&temporary, &bytes)?;
+            return std::fs::rename(&temporary, &path)
+                .map_err(|error| format!("history rename: {error}"));
+        }
+        if kept.pop().is_none() {
+            let _ = std::fs::remove_file(&path);
+            return Ok(());
+        }
+    }
+}
+
+/// Read stored history. Corrupt or oversized rows are dropped; a corrupt file
+/// is removed so it cannot fail every start.
+pub fn load_history(root: &Path) -> Result<Vec<CodeHistoryEntry>, String> {
+    let Some(path) = history_path(root) else {
+        return Ok(Vec::new());
+    };
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(format!("history read: {error}")),
+    };
+    match serde_json::from_slice::<StoredHistory>(&bytes) {
+        Ok(stored) if stored.version == 1 => Ok(stored
+            .entries
+            .into_iter()
+            .filter(|entry| entry.code.len() <= MAX_CODE_BYTES)
+            .take(MAX_HISTORY)
+            .collect()),
+        Ok(_) => {
+            let _ = std::fs::remove_file(&path);
+            Err("history version is not supported".to_string())
+        }
+        Err(error) => {
+            let _ = std::fs::remove_file(&path);
+            Err(format!("history is unreadable: {error}"))
+        }
+    }
+}
+
+pub fn clear_history(root: &Path) {
+    if let Some(path) = history_path(root) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -2079,6 +2179,40 @@ return text .. '|' .. found[1].name .. '|' .. schema.parameters.properties.path.
         let output = text(outcome).expect("script runs");
         assert_eq!(output, "peek a.txt|mock__peek|string");
         assert_eq!(&*seen.borrow(), &["mock/peek".to_string()]);
+        cleanup_workspace(&dir);
+    }
+
+    #[test]
+    fn history_round_trips_and_drops_the_oldest_over_the_cap() {
+        let dir = workspace();
+        let entry = |at: u64, code: String| super::CodeHistoryEntry {
+            status: "completed".to_string(),
+            writes: 1,
+            at,
+            code,
+            origin: super::Origin::Model,
+        };
+        let entries: Vec<_> = (0..18)
+            .map(|index| entry(100 - index, "x".repeat(60 * 1024)))
+            .collect();
+        super::save_history(dir.path(), &entries).expect("save");
+        let loaded = super::load_history(dir.path()).expect("load");
+        assert!(loaded.len() < 18, "the oldest rows are dropped to fit");
+        assert_eq!(loaded[0].at, 100);
+        assert!(loaded.windows(2).all(|pair| pair[0].at > pair[1].at));
+        super::clear_history(dir.path());
+        assert!(super::load_history(dir.path()).expect("empty").is_empty());
+        cleanup_workspace(&dir);
+    }
+
+    #[test]
+    fn corrupt_history_is_discarded() {
+        let dir = workspace();
+        let path = super::history_path(dir.path()).expect("path");
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+        fs::write(&path, "{not json").expect("write");
+        assert!(super::load_history(dir.path()).is_err());
+        assert!(!path.exists(), "a corrupt file cannot fail every start");
         cleanup_workspace(&dir);
     }
 
