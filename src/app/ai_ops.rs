@@ -4038,6 +4038,34 @@ impl App {
                 wait.recv()
                     .unwrap_or_else(|_| Err("the editor stopped this script".to_string()))
             };
+            let batch_events = sender.clone();
+            let mcp_batch = |calls: &[(String, String, Value)]| {
+                let mut replies = Vec::with_capacity(calls.len());
+                for (server, tool, arguments) in calls {
+                    let call_id = format!(
+                        "code-mcp-{}",
+                        mcp_seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                    );
+                    let (reply, wait) = std::sync::mpsc::sync_channel(1);
+                    let event = CodeEvent::Mcp {
+                        call_id,
+                        server: server.clone(),
+                        tool: tool.clone(),
+                        arguments: arguments.clone(),
+                        reply,
+                    };
+                    replies.push(batch_events.send(event).ok().map(|()| wait));
+                }
+                replies
+                    .into_iter()
+                    .map(|wait| match wait {
+                        Some(wait) => wait
+                            .recv()
+                            .unwrap_or_else(|_| Err("the editor stopped this script".to_string())),
+                        None => Err("the editor stopped this script".to_string()),
+                    })
+                    .collect()
+            };
             let stream = |line: &str| {
                 let _ = log_events.send(CodeEvent::Log(line.to_string()));
             };
@@ -4058,6 +4086,7 @@ impl App {
                 host: Some(&host),
                 mcp: &mcp_catalog,
                 mcp_call: Some(&mcp_call),
+                mcp_batch: Some(&mcp_batch),
                 log: Some(&stream),
                 audit: Some(&audit),
                 cancel: worker_cancel,

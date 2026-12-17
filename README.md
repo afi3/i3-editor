@@ -957,7 +957,14 @@ The harness also exposes built-in tools, independent of MCP:
   so they see live diagnostics and the pinned checklist. Read-only MCP tools
   are callable as `tools.<server>__<tool>({...})` and appear in
   `codemode.search`/`codemode.describe`; the call travels through the MCP
-  server and the script waits for the reply. A write or destructive MCP tool
+  server and the script waits for the reply. Read-only MCP tools can also be
+  sent together with
+  `codemode.join({{tool = "<server>__<tool>", arguments = {...}}, ...})`: every
+  call goes out before the script waits, and the result is an array in request
+  order with `{ok = true, value = "..."}` or `{ok = false, error = "..."}` per
+  item. A join accepts only read-only MCP tools, counts against the tool-call
+  budget, is audited and counted like a direct call, and replays on resume
+  without sending the requests again. A write or destructive MCP tool
   follows the same pause-and-approve path as a file write, and its approval
   prompt names the server; such calls produce no file undo. The request tools
   (`verify`, `git_commit`, `task`/`tasks`, and LSP navigation) are not available

@@ -6488,6 +6488,83 @@ fn code_scripts_call_mcp_tools_with_approval() {
 }
 
 #[test]
+fn code_script_joins_mcp_reads() {
+    use std::collections::BTreeMap;
+    use std::time::{Duration, Instant};
+
+    if std::process::Command::new("python3")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        eprintln!("skipping sandbox MCP join: python3 unavailable");
+        return;
+    }
+    let (mut app, dir) = fixture("x\n");
+    let script = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("mock_mcp.py");
+    let mcp = crate::mcp::McpServerConfig {
+        command: "python3".to_string(),
+        args: vec![script.to_string_lossy().into_owned()],
+        cwd: None,
+        env: BTreeMap::from([("MOCK_MCP_MODE".to_string(), "normal".to_string())]),
+        url: None,
+        allow_sampling: false,
+        auth_token_env: None,
+        headers: BTreeMap::new(),
+    };
+    app.state
+        .config
+        .mcp
+        .servers
+        .insert("mock".to_string(), mcp.clone());
+    app.mcp = Some(crate::mcp::McpManager::new(
+        BTreeMap::from([("mock".to_string(), mcp)]),
+        dir.clone(),
+    ));
+    app.mcp_trusted.insert(
+        app.mcp
+            .as_ref()
+            .and_then(|mcp| mcp.config_hash("mock"))
+            .expect("hash"),
+    );
+    app.mcp
+        .as_mut()
+        .expect("mcp")
+        .list_tools("mock")
+        .expect("load tools");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < deadline {
+        app.pump_mcp();
+        if app
+            .mcp
+            .as_ref()
+            .and_then(|mcp| mcp.tools("mock"))
+            .is_some_and(|tools| !tools.is_empty())
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    app.state.ai.pending.push_back(code_call(
+        "mcp-join",
+        "local r = codemode.join({\
+            {tool = 'mock__read_text_file', arguments = {path = 'a.txt'}}, \
+            {tool = 'mock__read_text_file', arguments = {path = 'b.txt'}}}\
+        )\nreturn r[1].value .. '|' .. r[2].value",
+    ));
+    app.allow_ai_tool();
+    settle_code_mcp(&mut app);
+    let (text, error) = last_tool_result(&app);
+    assert!(!error, "{text}");
+    assert_eq!(text, "a.txt|b.txt", "both reads answer in order");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn code_scripts_read_diagnostics_and_update_the_todo() {
     let (mut app, dir) = fixture("x\n");
     let output = run_code(&mut app, "return tools.lsp_diagnostics({})").expect("diagnostics");

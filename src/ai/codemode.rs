@@ -275,6 +275,9 @@ pub type HostCall<'a> = dyn Fn(&str, &Json) -> Result<String, String> + 'a;
 /// Calls one MCP tool; the worker waits for the result.
 pub type McpCall<'a> = dyn Fn(&str, &str, &Json) -> Result<String, String> + 'a;
 
+/// Runs several MCP calls at once and returns their results in order.
+pub type McpBatch<'a> = dyn Fn(&[(String, String, Json)]) -> Vec<Result<String, String>> + 'a;
+
 /// One sandbox call that ran in this pass, for the audit log.
 pub struct CallRecord<'a> {
     /// API name, for example `read_file` or `mock__peek`.
@@ -375,6 +378,8 @@ pub struct Frontend<'a> {
     /// MCP tools this pass may call; read-only ones run without a decision.
     pub mcp: &'a [McpTool],
     pub mcp_call: Option<&'a McpCall<'a>>,
+    /// Runs the calls of `codemode.join` at once; `None` reports them unavailable.
+    pub mcp_batch: Option<&'a McpBatch<'a>>,
     /// When set, print lines are streamed to the host and left out of the result.
     pub log: Option<&'a dyn Fn(&str)>,
     /// When set, every executed call is reported here.
@@ -391,6 +396,7 @@ struct Pass<'a> {
     host: Option<&'a HostCall<'a>>,
     mcp: &'a [McpTool],
     mcp_call: Option<&'a McpCall<'a>>,
+    mcp_batch: Option<&'a McpBatch<'a>>,
     stream: Option<&'a dyn Fn(&str)>,
     audit: Option<&'a Audit<'a>>,
     cancel: Arc<AtomicBool>,
@@ -416,6 +422,7 @@ pub fn run(
         host: None,
         mcp: &[],
         mcp_call: None,
+        mcp_batch: None,
         log: None,
         audit: None,
         cancel: Arc::new(AtomicBool::new(false)),
@@ -471,6 +478,7 @@ pub fn run_with(
         host: frontend.host,
         mcp: frontend.mcp,
         mcp_call: frontend.mcp_call,
+        mcp_batch: frontend.mcp_batch,
         stream: frontend.log,
         audit: frontend.audit,
         cancel: Arc::clone(&frontend.cancel),
@@ -851,6 +859,37 @@ fn execute_pass(code: &str, pass: &Pass) -> Result<String, String> {
             }
         })?;
         codemode.set("describe", describe)?;
+        let join_tools: std::collections::HashMap<String, (String, String)> = pass
+            .mcp
+            .iter()
+            .filter(|tool| tool.capability == "read-only")
+            .map(|tool| (tool.api(), (tool.server.clone(), tool.tool.clone())))
+            .collect();
+        let join_batch = pass.mcp_batch;
+        let join_log = Rc::clone(pass.log);
+        let join_calls = Rc::clone(&calls);
+        let join_audit = pass.audit;
+        let join = scope.create_function(move |lua, requests: mlua::Table| {
+            let items = join_items(&join_tools, &requests, &join_calls, &join_log)?;
+            let results = join_execute(&items, join_batch, &join_log, join_audit);
+            let output = lua.create_table()?;
+            for (index, result) in results.into_iter().enumerate() {
+                let item = lua.create_table()?;
+                match result {
+                    Ok(value) => {
+                        item.set("ok", true)?;
+                        item.set("value", value)?;
+                    }
+                    Err(error) => {
+                        item.set("ok", false)?;
+                        item.set("error", error)?;
+                    }
+                }
+                output.set(index + 1, item)?;
+            }
+            Ok(output)
+        })?;
+        codemode.set("join", join)?;
         globals.set("codemode", codemode)?;
 
         lua.load(code).set_name("codemode").eval::<Value>()
@@ -951,6 +990,126 @@ fn charge(calls: &Cell<usize>) -> mlua::Result<()> {
     }
     calls.set(calls.get() + 1);
     Ok(())
+}
+
+struct JoinItem {
+    api: String,
+    server: String,
+    tool: String,
+    arguments: Json,
+    target: String,
+    call: String,
+}
+
+/// Parse the request list of `codemode.join`. Only read-only MCP tools pass.
+fn join_items(
+    tools: &std::collections::HashMap<String, (String, String)>,
+    requests: &mlua::Table,
+    calls: &Cell<usize>,
+    log: &Rc<RefCell<PassLog>>,
+) -> mlua::Result<Vec<JoinItem>> {
+    let mut items = Vec::new();
+    for entry in requests.sequence_values::<mlua::Table>() {
+        let entry = entry?;
+        let api: String = entry.get("tool")?;
+        let arguments =
+            tool_arguments(&api, entry.get::<Value>("arguments")?).map_err(mlua::Error::runtime)?;
+        let Some((server, tool)) = tools.get(&api) else {
+            return Err(mlua::Error::runtime(format!(
+                "codemode.join supports read-only MCP tools; '{api}' is not one"
+            )));
+        };
+        charge(calls)?;
+        if log.borrow().paused {
+            return Err(mlua::Error::runtime(PAUSE));
+        }
+        let target = path_argument(&arguments);
+        let call = canonical(&arguments);
+        items.push(JoinItem {
+            api,
+            server: server.clone(),
+            tool: tool.clone(),
+            arguments,
+            target,
+            call,
+        });
+    }
+    Ok(items)
+}
+
+/// Replay recorded join results, then run the rest as one batch and record
+/// each outcome in request order.
+fn join_execute(
+    items: &[JoinItem],
+    batch: Option<&McpBatch>,
+    log: &Rc<RefCell<PassLog>>,
+    audit: Option<&Audit>,
+) -> Vec<Result<String, String>> {
+    let mut results = Vec::with_capacity(items.len());
+    let mut pending = Vec::new();
+    let mut calls = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        let replayed = {
+            let mut step_log = log.borrow_mut();
+            if step_log.in_step {
+                None
+            } else {
+                replay(&mut step_log, &item.api, &item.target, &item.call)
+            }
+        };
+        match replayed {
+            Some(result) => results.push(result),
+            None => {
+                results.push(Err(String::new()));
+                pending.push(index);
+                calls.push((
+                    item.server.clone(),
+                    item.tool.clone(),
+                    item.arguments.clone(),
+                ));
+            }
+        }
+    }
+    if pending.is_empty() {
+        return results;
+    }
+    let outcomes = match batch {
+        Some(run) => run(&calls),
+        None => pending
+            .iter()
+            .map(|_| Err("MCP is not available in this pass".to_string()))
+            .collect(),
+    };
+    for (slot, index) in pending.into_iter().enumerate() {
+        let item = &items[index];
+        let result = outcomes
+            .get(slot)
+            .cloned()
+            .unwrap_or_else(|| Err("MCP call returned no result".to_string()));
+        {
+            let mut step_log = log.borrow_mut();
+            step_log.calls += 1;
+            step_log.mcp_calls += 1;
+            if !step_log.in_step {
+                step_log.fresh_steps.push(Step {
+                    tool: item.api.clone(),
+                    target: item.target.clone(),
+                    call: item.call.clone(),
+                    result: record(&result),
+                });
+            }
+        }
+        if let Some(audit) = audit {
+            audit(&CallRecord {
+                tool: &item.api,
+                target: &item.target,
+                ok: result.is_ok(),
+                detail: result.as_ref().err().map(String::as_str),
+            });
+        }
+        results[index] = result;
+    }
+    results
 }
 
 fn lua_error(error: mlua::Error) -> String {
@@ -2227,6 +2386,7 @@ end)",
             host: None,
             mcp: &[],
             mcp_call: None,
+            mcp_batch: None,
             log: Some(&log),
             audit: None,
             cancel,
@@ -2262,6 +2422,7 @@ end)",
             host: None,
             mcp: &catalog,
             mcp_call: Some(&mcp_call),
+            mcp_batch: None,
             log: None,
             audit: None,
             cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -2300,6 +2461,7 @@ return text .. '|' .. found[1].name .. '|' .. schema.parameters.properties.path.
             host: None,
             mcp: &catalog,
             mcp_call: Some(&mcp_call),
+            mcp_batch: None,
             log: None,
             audit: None,
             cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -2324,6 +2486,151 @@ return tools.write_file({path = 'out.txt', content = 'x'})",
             "the replayed MCP read is not counted again"
         );
         assert_eq!(exec.mcp_calls(), 1);
+        cleanup_workspace(&dir);
+    }
+
+    #[test]
+    fn join_runs_read_only_mcp_calls_as_one_batch() {
+        let dir = workspace();
+        let catalog = vec![
+            super::McpTool {
+                server: "mock".to_string(),
+                tool: "peek".to_string(),
+                description: "Peek".to_string(),
+                schema: json!({"type": "object", "properties": {"path": {"type": "string"}}}),
+                capability: "read-only".to_string(),
+            },
+            super::McpTool {
+                server: "mock".to_string(),
+                tool: "echo".to_string(),
+                description: "Echo".to_string(),
+                schema: json!({"type": "object", "properties": {"text": {"type": "string"}}}),
+                capability: "write".to_string(),
+            },
+        ];
+        let batches = std::cell::RefCell::new(0usize);
+        let mcp_batch = |calls: &[(String, String, serde_json::Value)]| {
+            *batches.borrow_mut() += 1;
+            calls
+                .iter()
+                .map(|(_, _, arguments)| {
+                    let path = arguments["path"].as_str().unwrap_or_default();
+                    if path == "b" {
+                        Err("boom".to_string())
+                    } else {
+                        Ok(path.to_string())
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
+        let audited = std::cell::RefCell::new(Vec::new());
+        let audit = |record: &super::CallRecord| {
+            audited
+                .borrow_mut()
+                .push(format!("{}:{}", record.tool, record.target));
+        };
+        let policy = |_: &WriteRequest| Permission::Deny("reads only".to_string());
+        let frontend = super::Frontend {
+            policy: &policy,
+            host: None,
+            mcp: &catalog,
+            mcp_call: None,
+            mcp_batch: Some(&mcp_batch),
+            log: None,
+            audit: Some(&audit),
+            cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        };
+        let mut exec = Execution::new(
+            "code",
+            "local r = codemode.join({\n\
+    {tool = 'mock__peek', arguments = {path = 'a'}},\n\
+    {tool = 'mock__peek', arguments = {path = 'b'}},\n\
+})\n\
+return r[1].value .. '|' .. tostring(r[2].ok) .. '|' .. r[2].error",
+        );
+        let (outcome, _) =
+            super::run_with(&mut exec, dir.path(), "git", &[], 4000, &frontend, false);
+        assert_eq!(text(outcome).expect("output"), "a|false|boom");
+        assert_eq!(*batches.borrow(), 1);
+        assert_eq!(exec.calls(), 2);
+        assert_eq!(exec.mcp_calls(), 2);
+        assert_eq!(
+            &*audited.borrow(),
+            &["mock__peek:a".to_string(), "mock__peek:b".to_string()]
+        );
+
+        let mut rejected = Execution::new("code", "return codemode.join({{tool = 'mock__echo'}})");
+        let (outcome, _) = super::run_with(
+            &mut rejected,
+            dir.path(),
+            "git",
+            &[],
+            4000,
+            &frontend,
+            false,
+        );
+        let error = text(outcome).expect_err("write tool rejected");
+        assert!(error.contains("read-only MCP tools"), "{error}");
+        assert_eq!(*batches.borrow(), 1, "a rejected join runs no batch");
+        cleanup_workspace(&dir);
+    }
+
+    #[test]
+    fn join_replays_without_calling_the_batch_again() {
+        let dir = workspace();
+        let catalog = vec![super::McpTool {
+            server: "mock".to_string(),
+            tool: "peek".to_string(),
+            description: "Peek".to_string(),
+            schema: json!({"type": "object", "properties": {"path": {"type": "string"}}}),
+            capability: "read-only".to_string(),
+        }];
+        let batches = std::cell::RefCell::new(0usize);
+        let mcp_batch = |calls: &[(String, String, serde_json::Value)]| {
+            *batches.borrow_mut() += 1;
+            calls
+                .iter()
+                .map(|(_, _, arguments)| {
+                    Ok(arguments["path"].as_str().unwrap_or_default().to_string())
+                })
+                .collect::<Vec<_>>()
+        };
+        let policy = |_: &WriteRequest| Permission::Ask;
+        let frontend = super::Frontend {
+            policy: &policy,
+            host: None,
+            mcp: &catalog,
+            mcp_call: None,
+            mcp_batch: Some(&mcp_batch),
+            log: None,
+            audit: None,
+            cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        };
+        let mut exec = Execution::new(
+            "code",
+            "local r = codemode.join({\n\
+    {tool = 'mock__peek', arguments = {path = 'a'}},\n\
+    {tool = 'mock__peek', arguments = {path = 'b'}},\n\
+})\n\
+local w = tools.write_file({path = 'out.txt', content = 'x'})\n\
+return r[1].value .. '|' .. r[2].value",
+        );
+        let (outcome, _) =
+            super::run_with(&mut exec, dir.path(), "git", &[], 4000, &frontend, false);
+        assert!(matches!(outcome, Outcome::Paused(_)), "{outcome:?}");
+        assert_eq!(*batches.borrow(), 1);
+        assert_eq!(exec.calls(), 2);
+
+        let (outcome, _) =
+            super::run_with(&mut exec, dir.path(), "git", &[], 4000, &frontend, true);
+        assert_eq!(text(outcome).expect("output"), "a|b");
+        assert_eq!(
+            *batches.borrow(),
+            1,
+            "the replayed join does not call the batch again"
+        );
+        assert_eq!(exec.calls(), 3, "the read join replays, the write runs");
+        assert_eq!(exec.mcp_calls(), 2);
         cleanup_workspace(&dir);
     }
 
@@ -2396,6 +2703,7 @@ return tools.write_file({path = 'out.txt', content = 'x'})",
             host: None,
             mcp: &catalog,
             mcp_call: Some(&mcp_call),
+            mcp_batch: None,
             log: None,
             audit: None,
             cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -2449,6 +2757,7 @@ return tools.write_file({path = 'out.txt', content = 'x'})",
             host: Some(&host),
             mcp: &[],
             mcp_call: None,
+            mcp_batch: None,
             log: None,
             audit: None,
             cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -2501,6 +2810,7 @@ return tools.write_file({path = 'out.txt', content = 'x'})",
             host: None,
             mcp: &[],
             mcp_call: None,
+            mcp_batch: None,
             log,
             audit: None,
             cancel,
