@@ -147,6 +147,15 @@ pub struct Execution {
     steps: Vec<Step>,
     values: Vec<StepValue>,
     writes: usize,
+    /// Calls that ran, excluding replayed ones.
+    #[serde(default)]
+    calls: usize,
+    /// Of those calls, the ones that went to an MCP server.
+    #[serde(default)]
+    mcp_calls: usize,
+    /// Time spent running Lua across passes.
+    #[serde(default)]
+    elapsed_ms: u64,
     /// Applied writes so the host can offer a rollback.
     #[serde(skip)]
     pub applied: Vec<(String, String)>,
@@ -170,6 +179,9 @@ impl Execution {
             steps: Vec::new(),
             values: Vec::new(),
             writes: 0,
+            calls: 0,
+            mcp_calls: 0,
+            elapsed_ms: 0,
             applied: Vec::new(),
         }
     }
@@ -178,6 +190,21 @@ impl Execution {
     pub fn writes(&self) -> usize {
         self.writes
     }
+
+    /// Calls that ran across passes, excluding replayed ones.
+    pub fn calls(&self) -> usize {
+        self.calls
+    }
+
+    /// Of those calls, the ones that went to an MCP server.
+    pub fn mcp_calls(&self) -> usize {
+        self.mcp_calls
+    }
+
+    /// Lua run time across passes, without time spent paused.
+    pub fn millis(&self) -> u64 {
+        self.elapsed_ms
+    }
 }
 
 /// One finished code-mode execution kept for the history and re-run commands.
@@ -185,6 +212,15 @@ impl Execution {
 pub struct CodeHistoryEntry {
     pub status: String,
     pub writes: usize,
+    /// Calls that ran, excluding replayed ones.
+    #[serde(default)]
+    pub calls: usize,
+    /// Of those calls, the ones that went to an MCP server.
+    #[serde(default)]
+    pub mcp_calls: usize,
+    /// Lua run time in milliseconds, without time spent paused.
+    #[serde(default)]
+    pub millis: u64,
     /// Epoch seconds.
     pub at: u64,
     pub code: String,
@@ -226,6 +262,8 @@ struct PassLog {
     failed: Option<String>,
     expected: Option<Pending>,
     writes: usize,
+    calls: usize,
+    mcp_calls: usize,
     /// Tool calls inside `codemode.step` run once with the step and are not
     /// logged separately; a replayed step skips them.
     in_step: bool,
@@ -419,6 +457,8 @@ pub fn run_with(
             None
         },
         writes: exec.writes,
+        calls: exec.calls,
+        mcp_calls: exec.mcp_calls,
         in_step: false,
     }));
     let snippets = load_snippets(root);
@@ -438,7 +478,9 @@ pub fn run_with(
         effects: &effects,
         snippets: &snippets,
     };
+    let started = Instant::now();
     let result = execute_pass(&exec.code, &pass);
+    let elapsed = started.elapsed().as_millis() as u64;
 
     let log = match Rc::try_unwrap(log) {
         Ok(log) => log.into_inner(),
@@ -447,6 +489,9 @@ pub fn run_with(
     exec.steps.extend(log.fresh_steps);
     exec.values.extend(log.fresh_values);
     exec.writes = log.writes;
+    exec.calls = log.calls;
+    exec.mcp_calls = log.mcp_calls;
+    exec.elapsed_ms = exec.elapsed_ms.saturating_add(elapsed);
     exec.paused = log.pending;
     let outcome = if let Some(error) = log.failed {
         Outcome::Failed(error)
@@ -603,6 +648,13 @@ fn execute_pass(code: &str, pass: &Pass) -> Result<String, String> {
                         detail: result.as_ref().err().map(String::as_str),
                     });
                 }
+                {
+                    let mut log = tool_log.borrow_mut();
+                    log.calls += 1;
+                    if matches!(&source, ReadSource::Mcp { .. }) {
+                        log.mcp_calls += 1;
+                    }
+                }
                 if tool_log.borrow().in_step {
                     return result.map_err(mlua::Error::runtime);
                 }
@@ -679,13 +731,21 @@ fn execute_pass(code: &str, pass: &Pass) -> Result<String, String> {
                     Ok(None) => (execute_write(pass, &step, kind, &arguments), false),
                     Err(error) => (Err(error), false),
                 };
-                if !replayed && let Some(audit) = pass.audit {
-                    audit(&CallRecord {
-                        tool: &api,
-                        target: &target,
-                        ok: result.is_ok(),
-                        detail: result.as_ref().err().map(String::as_str),
-                    });
+                let paused = result.as_ref().is_err_and(|error| error == PAUSE);
+                if !replayed && !paused {
+                    if let Some(audit) = pass.audit {
+                        audit(&CallRecord {
+                            tool: &api,
+                            target: &target,
+                            ok: result.is_ok(),
+                            detail: result.as_ref().err().map(String::as_str),
+                        });
+                    }
+                    let mut log = pass.log.borrow_mut();
+                    log.calls += 1;
+                    if matches!(kind, WriteKind::Mcp) {
+                        log.mcp_calls += 1;
+                    }
                 }
                 result.map_err(mlua::Error::runtime)
             })?;
@@ -2222,11 +2282,60 @@ return text .. '|' .. found[1].name .. '|' .. schema.parameters.properties.path.
     }
 
     #[test]
+    fn calls_and_time_are_counted_but_replays_are_not() {
+        let dir = workspace();
+        let catalog = vec![super::McpTool {
+            server: "mock".to_string(),
+            tool: "peek".to_string(),
+            description: "Peek".to_string(),
+            schema: json!({"type": "object", "properties": {"text": {"type": "string"}}}),
+            capability: "read-only".to_string(),
+        }];
+        let mcp_call = |_: &str, _: &str, arguments: &serde_json::Value| {
+            Ok(arguments["text"].as_str().unwrap_or_default().to_string())
+        };
+        let policy = |_: &WriteRequest| Permission::Ask;
+        let frontend = super::Frontend {
+            policy: &policy,
+            host: None,
+            mcp: &catalog,
+            mcp_call: Some(&mcp_call),
+            log: None,
+            audit: None,
+            cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        };
+        let mut exec = Execution::new(
+            "code",
+            "tools.mock__peek({text = 'a'})\n\
+return tools.write_file({path = 'out.txt', content = 'x'})",
+        );
+        let (outcome, _) =
+            super::run_with(&mut exec, dir.path(), "git", &[], 4000, &frontend, false);
+        assert!(matches!(outcome, Outcome::Paused(_)), "{outcome:?}");
+        assert_eq!(exec.calls(), 1);
+        assert_eq!(exec.mcp_calls(), 1);
+
+        let (outcome, _) =
+            super::run_with(&mut exec, dir.path(), "git", &[], 4000, &frontend, true);
+        assert!(matches!(outcome, Outcome::Done(_)), "{outcome:?}");
+        assert_eq!(
+            exec.calls(),
+            2,
+            "the replayed MCP read is not counted again"
+        );
+        assert_eq!(exec.mcp_calls(), 1);
+        cleanup_workspace(&dir);
+    }
+
+    #[test]
     fn history_round_trips_and_drops_the_oldest_over_the_cap() {
         let dir = workspace();
         let entry = |at: u64, code: String| super::CodeHistoryEntry {
             status: "completed".to_string(),
             writes: 1,
+            calls: 2,
+            mcp_calls: 1,
+            millis: 5,
             at,
             code,
             origin: super::Origin::Model,

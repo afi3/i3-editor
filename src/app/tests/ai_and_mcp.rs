@@ -5866,6 +5866,44 @@ fn code_mode_calls_are_audited() {
 }
 
 #[test]
+fn code_history_records_calls_and_time() {
+    let (mut app, dir) = fixture("needle\n");
+    run_code(
+        &mut app,
+        "local a = tools.read_file({path = 'note.txt'})\n\
+         local b = tools.read_file({path = 'note.txt'})\n\
+         return a .. b",
+    )
+    .expect("run");
+    let entry = &app.state.ai.code_history[0];
+    assert_eq!(entry.calls, 2);
+    assert_eq!(entry.mcp_calls, 0);
+
+    app.dispatch(Command::AiCodeRerun).expect("rerun");
+    settle_code(&mut app);
+    app.dispatch(Command::AiCodeHistory).expect("history");
+    assert!(
+        app.state
+            .ai
+            .entries
+            .iter()
+            .any(|line| line.contains("2 call(s) (0 MCP),") && line.contains("ms,")),
+        "{:?}",
+        app.state.ai.entries
+    );
+    assert!(
+        app.state
+            .ai
+            .entries
+            .iter()
+            .any(|line| line.contains("[code] 2 call(s) (0 MCP),")),
+        "{:?}",
+        app.state.ai.entries
+    );
+    cleanup_ai_workspace(&app, &dir);
+}
+
+#[test]
 fn replayed_code_calls_are_audited_once() {
     let (mut app, dir) = fixture("needle\n");
     let config = dir.join("config.toml");

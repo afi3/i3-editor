@@ -4316,6 +4316,12 @@ impl App {
                 .ai
                 .entries
                 .extend(line.lines().map(str::to_string));
+            self.state.ai.entries.push(format!(
+                "[code] {} call(s) ({} MCP), {} ms",
+                execution.calls(),
+                execution.mcp_calls(),
+                execution.millis()
+            ));
             self.state.ai.busy = false;
             self.save_ai_history();
             self.dirty = true;
@@ -4352,6 +4358,9 @@ impl App {
             crate::ai::codemode::CodeHistoryEntry {
                 status: status.to_string(),
                 writes: execution.writes(),
+                calls: execution.calls(),
+                mcp_calls: execution.mcp_calls(),
+                millis: execution.millis(),
                 at: std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|age| age.as_secs())
@@ -4438,10 +4447,13 @@ impl App {
                 crate::ai::codemode::Origin::User => "user",
             };
             self.state.ai.entries.push(format!(
-                "[code] #{} {} {} write(s), {} ago ({origin}): {}",
+                "[code] #{} {} {} write(s), {} call(s) ({} MCP), {} ms, {} ago ({origin}): {}",
                 index + 1,
                 entry.status,
                 entry.writes,
+                entry.calls,
+                entry.mcp_calls,
+                entry.millis,
                 human_age(now.saturating_sub(entry.at)),
                 preview
             ));

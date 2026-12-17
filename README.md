@@ -1081,8 +1081,11 @@ The harness also exposes built-in tools, independent of MCP:
   `return function(input) ... end`. Names use `A-Za-z0-9_-` up to 40
   characters; the next request lists it and `codemode.run(name)` can call it.
 - `ai_code_history` lists the last 20 code-mode executions with status, write
-  count, age, and origin (model or user); file, host, and MCP writes all count.
-  The list is stored with `persist_history`, so it and `ai_code_rerun` survive a
+  count, call count (and how many of them went to MCP), run time, age, and
+  origin (model or user); file, host, and MCP writes all count. A call that
+  paused before approval is counted once, when it runs, not again on replay. A
+  user rerun also prints `[code] N call(s) (M MCP), T ms` after its result. The
+  list is stored with `persist_history`, so it and `ai_code_rerun` survive a
   restart. `ai_code_rerun` runs the newest one
   again as a user command: it finishes in the transcript instead of answering a
   model tool call, and its writes still pause for approval. Paused scripts
