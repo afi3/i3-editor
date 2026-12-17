@@ -378,7 +378,7 @@ pub struct Frontend<'a> {
     /// MCP tools this pass may call; read-only ones run without a decision.
     pub mcp: &'a [McpTool],
     pub mcp_call: Option<&'a McpCall<'a>>,
-    /// Runs the calls of `codemode.join` at once; `None` reports them unavailable.
+    /// Runs the MCP calls of `codemode.join` at once; `None` reports them unavailable.
     pub mcp_batch: Option<&'a McpBatch<'a>>,
     /// When set, print lines are streamed to the host and left out of the result.
     pub log: Option<&'a dyn Fn(&str)>,
@@ -870,20 +870,42 @@ fn execute_pass(code: &str, pass: &Pass) -> Result<String, String> {
             }
         })?;
         codemode.set("describe", describe)?;
-        let join_tools: std::collections::HashMap<String, (String, String)> = pass
+        let mut join_targets: std::collections::HashMap<String, JoinTarget> =
+            std::collections::HashMap::new();
+        for &name in TOOLS {
+            join_targets.insert(name.to_string(), JoinTarget::Native);
+        }
+        for &name in HOST_READS {
+            join_targets.insert(name.to_string(), JoinTarget::Host);
+        }
+        for tool in pass
             .mcp
             .iter()
             .filter(|tool| tool.capability == "read-only")
-            .map(|tool| (tool.api(), (tool.server.clone(), tool.tool.clone())))
-            .collect();
-        let join_batch = pass.mcp_batch;
+        {
+            join_targets.insert(
+                tool.api(),
+                JoinTarget::Mcp {
+                    server: tool.server.clone(),
+                    tool: tool.tool.clone(),
+                },
+            );
+        }
+        let join_context = JoinContext {
+            root: pass.root,
+            git: pass.git,
+            dirty: pass.dirty,
+            host: pass.host,
+            batch: pass.mcp_batch,
+        };
         let join_log = Rc::clone(pass.log);
         let join_calls = Rc::clone(&calls);
         let join_audit = pass.audit;
         let join_deadline = Rc::clone(&pass.deadline);
         let join = scope.create_function(move |lua, requests: mlua::Table| {
-            let items = join_items(&join_tools, &requests, &join_calls, &join_log)?;
-            let results = join_execute(&items, join_batch, &join_log, join_audit, &join_deadline);
+            let items = join_items(&join_targets, &requests, &join_calls, &join_log)?;
+            let results =
+                join_execute(&items, &join_context, &join_log, join_audit, &join_deadline);
             let output = lua.create_table()?;
             for (index, result) in results.into_iter().enumerate() {
                 let item = lua.create_table()?;
@@ -1004,33 +1026,51 @@ fn charge(calls: &Cell<usize>) -> mlua::Result<()> {
     Ok(())
 }
 
+struct JoinContext<'a> {
+    root: &'a Path,
+    git: &'a str,
+    dirty: &'a [PathBuf],
+    host: Option<&'a HostCall<'a>>,
+    batch: Option<&'a McpBatch<'a>>,
+}
+
+#[derive(Clone)]
+enum JoinTarget {
+    Native,
+    Host,
+    Mcp { server: String, tool: String },
+}
+
 struct JoinItem {
     api: String,
-    server: String,
-    tool: String,
+    kind: JoinTarget,
     arguments: Json,
     target: String,
     call: String,
 }
 
-/// Parse the request list of `codemode.join`. Only read-only MCP tools pass.
+/// Parse the request list of `codemode.join`. Only read-only tools pass.
 fn join_items(
-    tools: &std::collections::HashMap<String, (String, String)>,
+    targets: &std::collections::HashMap<String, JoinTarget>,
     requests: &mlua::Table,
     calls: &Cell<usize>,
     log: &Rc<RefCell<PassLog>>,
 ) -> mlua::Result<Vec<JoinItem>> {
-    let mut items = Vec::new();
+    let mut parsed = Vec::new();
     for entry in requests.sequence_values::<mlua::Table>() {
         let entry = entry?;
         let api: String = entry.get("tool")?;
         let arguments =
             tool_arguments(&api, entry.get::<Value>("arguments")?).map_err(mlua::Error::runtime)?;
-        let Some((server, tool)) = tools.get(&api) else {
+        let Some(kind) = targets.get(&api) else {
             return Err(mlua::Error::runtime(format!(
-                "codemode.join supports read-only MCP tools; '{api}' is not one"
+                "codemode.join supports read-only tools; '{api}' is not one"
             )));
         };
+        parsed.push((api, kind.clone(), arguments));
+    }
+    let mut items = Vec::with_capacity(parsed.len());
+    for (api, kind, arguments) in parsed {
         charge(calls)?;
         if log.borrow().paused {
             return Err(mlua::Error::runtime(PAUSE));
@@ -1039,8 +1079,7 @@ fn join_items(
         let call = canonical(&arguments);
         items.push(JoinItem {
             api,
-            server: server.clone(),
-            tool: tool.clone(),
+            kind,
             arguments,
             target,
             call,
@@ -1049,18 +1088,13 @@ fn join_items(
     Ok(items)
 }
 
-/// Replay recorded join results, then run the rest as one batch and record
-/// each outcome in request order.
-fn join_execute(
+/// Replay the recorded part of a join and return the indexes that still run.
+fn join_replay(
     items: &[JoinItem],
-    batch: Option<&McpBatch>,
     log: &Rc<RefCell<PassLog>>,
-    audit: Option<&Audit>,
-    deadline: &Rc<Cell<Instant>>,
-) -> Vec<Result<String, String>> {
+) -> (Vec<Result<String, String>>, Vec<usize>) {
     let mut results = Vec::with_capacity(items.len());
     let mut pending = Vec::new();
-    let mut calls = Vec::new();
     for (index, item) in items.iter().enumerate() {
         let replayed = {
             let mut step_log = log.borrow_mut();
@@ -1075,55 +1109,112 @@ fn join_execute(
             None => {
                 results.push(Err(String::new()));
                 pending.push(index);
-                calls.push((
-                    item.server.clone(),
-                    item.tool.clone(),
-                    item.arguments.clone(),
-                ));
             }
         }
     }
+    (results, pending)
+}
+
+/// Send every pending MCP call from a join as one batch.
+fn join_mcp_outcomes(
+    items: &[JoinItem],
+    pending: &[usize],
+    context: &JoinContext,
+) -> std::vec::IntoIter<Result<String, String>> {
+    let mut calls = Vec::new();
+    for &index in pending {
+        let item = &items[index];
+        if let JoinTarget::Mcp { server, tool } = &item.kind {
+            calls.push((server.clone(), tool.clone(), item.arguments.clone()));
+        }
+    }
+    if calls.is_empty() {
+        return Vec::new().into_iter();
+    }
+    match context.batch {
+        Some(run) => run(&calls),
+        None => vec![Err("MCP is not available in this pass".to_string()); calls.len()],
+    }
+    .into_iter()
+}
+
+fn run_join_item(
+    item: &JoinItem,
+    context: &JoinContext,
+    mcp_outcomes: &mut std::vec::IntoIter<Result<String, String>>,
+) -> Result<String, String> {
+    match &item.kind {
+        JoinTarget::Mcp { .. } => mcp_outcomes
+            .next()
+            .unwrap_or_else(|| Err("MCP call returned no result".to_string())),
+        JoinTarget::Native => call_tool(
+            &item.api,
+            context.root,
+            context.git,
+            context.dirty,
+            &item.arguments,
+        ),
+        JoinTarget::Host => match context.host {
+            Some(host) => host(&item.api, &item.arguments),
+            None => Err(format!("{} is not available in this pass", item.api)),
+        },
+    }
+}
+
+fn record_join_result(
+    item: &JoinItem,
+    result: &Result<String, String>,
+    log: &Rc<RefCell<PassLog>>,
+    audit: Option<&Audit>,
+) {
+    let is_mcp = matches!(item.kind, JoinTarget::Mcp { .. });
+    {
+        let mut step_log = log.borrow_mut();
+        step_log.calls += 1;
+        if is_mcp {
+            step_log.mcp_calls += 1;
+        }
+        if !step_log.in_step {
+            step_log.fresh_steps.push(Step {
+                tool: item.api.clone(),
+                target: item.target.clone(),
+                call: item.call.clone(),
+                result: record(result),
+            });
+        }
+    }
+    if let Some(audit) = audit {
+        audit(&CallRecord {
+            tool: &item.api,
+            target: &item.target,
+            ok: result.is_ok(),
+            detail: result.as_ref().err().map(String::as_str),
+        });
+    }
+}
+
+/// Replay recorded join results, then run the rest and record each outcome
+/// in request order. MCP calls still go out as one batch.
+fn join_execute(
+    items: &[JoinItem],
+    context: &JoinContext,
+    log: &Rc<RefCell<PassLog>>,
+    audit: Option<&Audit>,
+    deadline: &Rc<Cell<Instant>>,
+) -> Vec<Result<String, String>> {
+    let (mut results, pending) = join_replay(items, log);
     if pending.is_empty() {
         return results;
     }
     let started = Instant::now();
-    let outcomes = match batch {
-        Some(run) => run(&calls),
-        None => pending
-            .iter()
-            .map(|_| Err("MCP is not available in this pass".to_string()))
-            .collect(),
-    };
-    deadline.set(deadline.get() + started.elapsed());
-    for (slot, index) in pending.into_iter().enumerate() {
+    let mut mcp_outcomes = join_mcp_outcomes(items, &pending, context);
+    for &index in &pending {
         let item = &items[index];
-        let result = outcomes
-            .get(slot)
-            .cloned()
-            .unwrap_or_else(|| Err("MCP call returned no result".to_string()));
-        {
-            let mut step_log = log.borrow_mut();
-            step_log.calls += 1;
-            step_log.mcp_calls += 1;
-            if !step_log.in_step {
-                step_log.fresh_steps.push(Step {
-                    tool: item.api.clone(),
-                    target: item.target.clone(),
-                    call: item.call.clone(),
-                    result: record(&result),
-                });
-            }
-        }
-        if let Some(audit) = audit {
-            audit(&CallRecord {
-                tool: &item.api,
-                target: &item.target,
-                ok: result.is_ok(),
-                detail: result.as_ref().err().map(String::as_str),
-            });
-        }
+        let result = run_join_item(item, context, &mut mcp_outcomes);
+        record_join_result(item, &result, log, audit);
         results[index] = result;
     }
+    deadline.set(deadline.get() + started.elapsed());
     results
 }
 
@@ -2585,8 +2676,95 @@ return r[1].value .. '|' .. tostring(r[2].ok) .. '|' .. r[2].error",
             false,
         );
         let error = text(outcome).expect_err("write tool rejected");
-        assert!(error.contains("read-only MCP tools"), "{error}");
+        assert!(error.contains("read-only tools"), "{error}");
         assert_eq!(*batches.borrow(), 1, "a rejected join runs no batch");
+        cleanup_workspace(&dir);
+    }
+
+    #[test]
+    fn join_runs_native_and_host_reads_with_mcp_calls() {
+        let dir = workspace();
+        let catalog = vec![super::McpTool {
+            server: "mock".to_string(),
+            tool: "peek".to_string(),
+            description: "Peek".to_string(),
+            schema: json!({"type": "object"}),
+            capability: "read-only".to_string(),
+        }];
+        let mcp_seen = std::cell::RefCell::new(Vec::new());
+        let mcp_batch = |calls: &[(String, String, serde_json::Value)]| {
+            mcp_seen
+                .borrow_mut()
+                .extend(calls.iter().map(|(_, _, arguments)| arguments.clone()));
+            calls
+                .iter()
+                .map(|(_, _, arguments)| {
+                    Ok(arguments["text"].as_str().unwrap_or_default().to_string())
+                })
+                .collect::<Vec<_>>()
+        };
+        let host = |tool: &str, _: &serde_json::Value| Ok(format!("host:{tool}"));
+        let policy = |_: &WriteRequest| Permission::Deny("reads only".to_string());
+        let audited = std::cell::RefCell::new(Vec::new());
+        let audit = |record: &super::CallRecord| {
+            audited
+                .borrow_mut()
+                .push(format!("{}:{}", record.tool, record.target));
+        };
+        let frontend = super::Frontend {
+            policy: &policy,
+            host: Some(&host),
+            mcp: &catalog,
+            mcp_call: None,
+            mcp_batch: Some(&mcp_batch),
+            log: None,
+            audit: Some(&audit),
+            cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        };
+        let mut exec = Execution::new(
+            "code",
+            "local r = codemode.join({\n\
+    {tool = 'read_file', arguments = {path = 'a.txt'}},\n\
+    {tool = 'todo'},\n\
+    {tool = 'mock__peek', arguments = {text = 'mcp'}},\n\
+})\n\
+return tostring(r[1].ok) .. '|' .. tostring(r[1].value:find('hello', 1, true) ~= nil) .. '|' .. r[2].value .. '|' .. r[3].value",
+        );
+        let (outcome, _) =
+            super::run_with(&mut exec, dir.path(), "git", &[], 4000, &frontend, false);
+        assert_eq!(text(outcome).expect("output"), "true|true|host:todo|mcp");
+        assert_eq!(*mcp_seen.borrow(), vec![json!({"text": "mcp"})]);
+        assert_eq!(exec.calls(), 3);
+        assert_eq!(exec.mcp_calls(), 1);
+        assert_eq!(
+            &*audited.borrow(),
+            &[
+                "read_file:a.txt".to_string(),
+                "todo:".to_string(),
+                "mock__peek:".to_string()
+            ]
+        );
+
+        let mut rejected = Execution::new(
+            "code",
+            "return codemode.join({\n\
+    {tool = 'read_file', arguments = {path = 'a.txt'}},\n\
+    {tool = 'write_file', arguments = {path = 'x.txt', content = 'x'}},\n\
+})",
+        );
+        let (outcome, _) = super::run_with(
+            &mut rejected,
+            dir.path(),
+            "git",
+            &[],
+            4000,
+            &frontend,
+            false,
+        );
+        let error = text(outcome).expect_err("write tool rejected");
+        assert!(error.contains("read-only tools"), "{error}");
+        assert_eq!(rejected.calls(), 0, "a rejected join charges nothing");
+        assert_eq!(audited.borrow().len(), 3, "a rejected join runs nothing");
         cleanup_workspace(&dir);
     }
 

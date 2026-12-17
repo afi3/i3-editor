@@ -6626,6 +6626,23 @@ fn code_script_joins_mcp_reads() {
 }
 
 #[test]
+fn code_scripts_join_native_and_host_reads() {
+    let (mut app, dir) = fixture("hello\n");
+    let output = run_code(
+        &mut app,
+        "local r = codemode.join({\n\
+    {tool = 'read_file', arguments = {path = 'note.txt'}},\n\
+    {tool = 'todo', arguments = {items = {{text = 'joined'}}}},\n\
+})\n\
+return tostring(r[1].ok) .. '|' .. tostring(r[1].value:find('hello', 1, true) ~= nil) .. '|' .. r[2].value",
+    )
+    .expect("join");
+    assert_eq!(output, "true|true|todo: 0/1 done");
+    assert_eq!(app.state.ai.todo.total(), 1);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn code_scripts_read_diagnostics_and_update_the_todo() {
     let (mut app, dir) = fixture("x\n");
     let output = run_code(&mut app, "return tools.lsp_diagnostics({})").expect("diagnostics");
