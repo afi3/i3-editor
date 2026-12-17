@@ -71,6 +71,7 @@ impl App {
             | Command::AiClear
             | Command::AiNewContext
             | Command::AiCopy
+            | Command::AiCopyResponse
             | Command::AiWider
             | Command::AiNarrower
             | Command::AiFullscreen
@@ -146,6 +147,7 @@ impl App {
             Command::AiClear => self.clear_ai(),
             Command::AiNewContext => self.new_ai_context(),
             Command::AiCopy => self.copy_ai_transcript(),
+            Command::AiCopyResponse => self.copy_ai_response(),
             Command::AiWider => self.resize_ai(5),
             Command::AiNarrower => self.resize_ai(-5),
             Command::AiFullscreen => self.toggle_ai_fullscreen(),

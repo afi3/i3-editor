@@ -2753,6 +2753,34 @@ fn background_agent_pauses_for_a_write_and_resumes_on_approval() {
 }
 
 #[test]
+fn ctrl_c_copies_the_last_ai_response() {
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let (mut app, dir) = fixture("x\n");
+    app.dispatch(Command::AiChat).expect("ai panel");
+    app.state.ai.conversation = vec![
+        serde_json::json!({"role": "user", "content": "question"}),
+        serde_json::json!({"role": "assistant", "content": "first answer"}),
+        serde_json::json!({"role": "assistant", "content": null, "tool_calls": []}),
+        serde_json::json!({"role": "tool", "tool_call_id": "t1", "content": "tool result"}),
+        serde_json::json!({"role": "assistant", "content": "final answer\nwith code"}),
+    ];
+    app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+    assert_eq!(app.state.clipboard, "final answer\nwith code");
+
+    app.state.ai.conversation.truncate(2);
+    app.state.clipboard.clear();
+    app.dispatch(Command::AiCopyResponse)
+        .expect("copy response");
+    assert_eq!(app.state.clipboard, "first answer");
+
+    app.state.ai.conversation.clear();
+    app.dispatch(Command::AiCopyResponse)
+        .expect("nothing to copy");
+    assert_eq!(app.state.clipboard, "first answer");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn ai_panel_commands_copy_clear_resize_and_scroll() {
     let (mut app, dir) = fixture("x\n");
     app.dispatch(Command::AiChat).expect("ai panel");

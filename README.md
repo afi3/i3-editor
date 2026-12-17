@@ -676,7 +676,11 @@ is unavailable; MCP servers are not sandboxed by this option.
   explorer, panes, and terminal; `Esc` or the command restores the layout.
   `ai_wider`/`ai_narrower` resize it, `ai_clear` clears a finished
   conversation, and `ai_copy` copies the transcript to the internal and system
-  clipboards. History is session-only unless `persist_history = true`.
+  clipboards; `Ctrl+C` in the focused panel copies the newest assistant reply
+  (`ai_copy_response` does the same from the palette). History is session-only
+  unless `persist_history = true`. One user turn stops after eight model rounds
+  (`[limit] stopped after 8 model rounds`) so a tool loop cannot run away; send
+  another message to continue.
 - The transcript scrolls with `Up`/`Down`, `PageUp`/`PageDown`, `Home`/`End`,
   and the mouse wheel over the panel; `Ctrl+Left`/`Ctrl+Right` (or a horizontal
   wheel) scroll it sideways. New output follows the newest line until you scroll

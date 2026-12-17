@@ -319,10 +319,30 @@ impl App {
             self.notify("AI transcript is empty");
             return;
         }
-        self.state.clipboard = text.clone();
-        match crate::clipboard::copy_osc52(&text) {
-            Some(reason) => self.notify(format!("AI transcript copied internally ({reason})")),
-            None => self.notify("AI transcript copied"),
+        self.copy_to_clipboard(&text, "AI transcript");
+    }
+
+    /// Copy the newest assistant reply text, skipping tool-call-only replies.
+    pub(crate) fn copy_ai_response(&mut self) {
+        let text = self.state.ai.conversation.iter().rev().find_map(|message| {
+            if message.get("role").and_then(Value::as_str) != Some("assistant") {
+                return None;
+            }
+            let content = message.get("content").and_then(Value::as_str)?;
+            (!content.trim().is_empty()).then(|| content.to_string())
+        });
+        let Some(text) = text else {
+            self.notify("no AI response to copy");
+            return;
+        };
+        self.copy_to_clipboard(&text, "AI response");
+    }
+
+    fn copy_to_clipboard(&mut self, text: &str, label: &str) {
+        self.state.clipboard = text.to_string();
+        match crate::clipboard::copy_osc52(text) {
+            Some(reason) => self.notify(format!("{label} copied internally ({reason})")),
+            None => self.notify(format!("{label} copied")),
         }
     }
 
@@ -467,6 +487,10 @@ impl App {
                 }
                 KeyCode::Right => {
                     self.scroll_ai_horizontal(4);
+                    return;
+                }
+                KeyCode::Char('c') => {
+                    self.copy_ai_response();
                     return;
                 }
                 _ => {}

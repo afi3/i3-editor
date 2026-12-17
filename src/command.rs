@@ -85,6 +85,7 @@ pub enum Command {
     AiClear,
     AiNewContext,
     AiCopy,
+    AiCopyResponse,
     AiWider,
     AiNarrower,
     AiFullscreen,
@@ -343,6 +344,7 @@ impl Command {
                 "Archive this conversation and start fresh",
             ),
             Command::AiCopy => ("ai_copy", "Copy the AI transcript"),
+            Command::AiCopyResponse => ("ai_copy_response", "Copy the last AI response"),
             Command::AiWider => ("ai_wider", "Widen the AI panel"),
             Command::AiNarrower => ("ai_narrower", "Narrow the AI panel"),
             Command::AiFullscreen => ("ai_fullscreen", "Show the AI chat fullscreen"),
@@ -523,6 +525,7 @@ impl Command {
             | Command::AiClear
             | Command::AiNewContext
             | Command::AiCopy
+            | Command::AiCopyResponse
             | Command::AiWider
             | Command::AiNarrower
             | Command::AiFullscreen
@@ -819,6 +822,7 @@ impl Command {
             Command::AiClear,
             Command::AiNewContext,
             Command::AiCopy,
+            Command::AiCopyResponse,
             Command::AiWider,
             Command::AiNarrower,
             Command::AiFullscreen,
@@ -1035,6 +1039,7 @@ mod tests {
             Command::AiClear,
             Command::AiNewContext,
             Command::AiCopy,
+            Command::AiCopyResponse,
             Command::AiWider,
             Command::AiNarrower,
             Command::AiFullscreen,
