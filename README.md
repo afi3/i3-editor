@@ -971,8 +971,9 @@ The harness also exposes built-in tools, independent of MCP:
   inside a script. There is no `io`, `os`, `package`, shell, or network access.
   `print(...)` collects log lines and
   `return` yields a string verbatim or a table as JSON. Scripts are bounded by a
-  5 second budget, 128 tool calls, and 64 MiB; failed calls raise Lua errors, so
-  use `pcall` to continue. `codemode.search(query)` lists tools and snippets with
+  5 second Lua run budget (time spent inside a tool call or waiting on an MCP
+  reply is not counted), 128 tool calls, and 64 MiB; failed calls raise Lua
+  errors, so use `pcall` to continue. `codemode.search(query)` lists tools and snippets with
   one-line descriptions plus an MCP tool's capability, and
   `codemode.describe(name)` returns a tool's parameter schema or a snippet's
   input schema. The tool is read-only tier and never approves a write
@@ -986,7 +987,7 @@ The harness also exposes built-in tools, independent of MCP:
   `codemode.run(name, input)` calls a named snippet (see below). The pass runs
   on a worker thread, so `print(...)` lines appear in the panel as the script
   runs; streamed lines are not repeated in the tool result. Esc cancels a
-  running pass. Plan mode and background agents reject writes instead of asking. Every applied
+  running pass, including one waiting on an MCP reply. Plan mode and background agents reject writes instead of asking. Every applied
   write records undo state, reloads open buffers, and shows its diff in the
   transcript, with at most 16 writes per execution. Host-answered writes need
   the same approval but leave no file undo, so `ai_code_rollback` never reverts

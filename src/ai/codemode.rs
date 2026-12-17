@@ -400,6 +400,9 @@ struct Pass<'a> {
     stream: Option<&'a dyn Fn(&str)>,
     audit: Option<&'a Audit<'a>>,
     cancel: Arc<AtomicBool>,
+    /// Extended by the time a tool call blocks, so tool waits do not consume
+    /// the Lua run budget.
+    deadline: Rc<Cell<Instant>>,
     log: &'a Rc<RefCell<PassLog>>,
     effects: &'a Rc<RefCell<Effects>>,
     snippets: &'a Snippets,
@@ -469,6 +472,7 @@ pub fn run_with(
         in_step: false,
     }));
     let snippets = load_snippets(root);
+    let deadline = Rc::new(Cell::new(Instant::now() + TIME_BUDGET));
     let pass = Pass {
         root,
         git,
@@ -482,6 +486,7 @@ pub fn run_with(
         stream: frontend.log,
         audit: frontend.audit,
         cancel: Arc::clone(&frontend.cancel),
+        deadline,
         log: &log,
         effects: &effects,
         snippets: &snippets,
@@ -540,14 +545,14 @@ fn execute_pass(code: &str, pass: &Pass) -> Result<String, String> {
 
     let logs = Rc::new(RefCell::new(Vec::new()));
 
-    let deadline = Instant::now() + TIME_BUDGET;
+    let hook_deadline = Rc::clone(&pass.deadline);
     let hook_cancel = Arc::clone(&pass.cancel);
     lua.set_global_hook(
         HookTriggers::new().every_nth_instruction(INSTRUCTIONS_PER_HOOK),
         move |_, _| {
             if hook_cancel.load(Ordering::Relaxed) {
                 Err(mlua::Error::runtime("script cancelled"))
-            } else if Instant::now() >= deadline {
+            } else if Instant::now() >= hook_deadline.get() {
                 Err(mlua::Error::runtime("script time budget exceeded"))
             } else {
                 Ok(VmState::Continue)
@@ -615,6 +620,7 @@ fn execute_pass(code: &str, pass: &Pass) -> Result<String, String> {
             let tool_host = pass.host;
             let tool_mcp = pass.mcp_call;
             let tool_audit = pass.audit;
+            let tool_deadline = Rc::clone(&pass.deadline);
             let key = entry.api.clone();
             let tool_api = entry.api;
             let source = entry.source;
@@ -635,6 +641,7 @@ fn execute_pass(code: &str, pass: &Pass) -> Result<String, String> {
                 {
                     return result.map_err(mlua::Error::runtime);
                 }
+                let tool_started = Instant::now();
                 let result = match &source {
                     ReadSource::Native => {
                         call_tool(name, tool_root, tool_git, &tool_dirty, &arguments)
@@ -648,6 +655,7 @@ fn execute_pass(code: &str, pass: &Pass) -> Result<String, String> {
                         None => Err(format!("{name} is not available in this pass")),
                     },
                 };
+                tool_deadline.set(tool_deadline.get() + tool_started.elapsed());
                 if let Some(audit) = tool_audit {
                     audit(&CallRecord {
                         tool: name,
@@ -733,12 +741,15 @@ fn execute_pass(code: &str, pass: &Pass) -> Result<String, String> {
                     target: &target,
                     call: &call,
                 };
+                let tool_started = Instant::now();
                 let (result, replayed) = match gate_write(pass, &step, capability, kind, &arguments)
                 {
                     Ok(Some(replayed)) => (Ok(replayed), true),
                     Ok(None) => (execute_write(pass, &step, kind, &arguments), false),
                     Err(error) => (Err(error), false),
                 };
+                pass.deadline
+                    .set(pass.deadline.get() + tool_started.elapsed());
                 let paused = result.as_ref().is_err_and(|error| error == PAUSE);
                 if !replayed && !paused {
                     if let Some(audit) = pass.audit {
@@ -869,9 +880,10 @@ fn execute_pass(code: &str, pass: &Pass) -> Result<String, String> {
         let join_log = Rc::clone(pass.log);
         let join_calls = Rc::clone(&calls);
         let join_audit = pass.audit;
+        let join_deadline = Rc::clone(&pass.deadline);
         let join = scope.create_function(move |lua, requests: mlua::Table| {
             let items = join_items(&join_tools, &requests, &join_calls, &join_log)?;
-            let results = join_execute(&items, join_batch, &join_log, join_audit);
+            let results = join_execute(&items, join_batch, &join_log, join_audit, &join_deadline);
             let output = lua.create_table()?;
             for (index, result) in results.into_iter().enumerate() {
                 let item = lua.create_table()?;
@@ -1044,6 +1056,7 @@ fn join_execute(
     batch: Option<&McpBatch>,
     log: &Rc<RefCell<PassLog>>,
     audit: Option<&Audit>,
+    deadline: &Rc<Cell<Instant>>,
 ) -> Vec<Result<String, String>> {
     let mut results = Vec::with_capacity(items.len());
     let mut pending = Vec::new();
@@ -1073,6 +1086,7 @@ fn join_execute(
     if pending.is_empty() {
         return results;
     }
+    let started = Instant::now();
     let outcomes = match batch {
         Some(run) => run(&calls),
         None => pending
@@ -1080,6 +1094,7 @@ fn join_execute(
             .map(|_| Err("MCP is not available in this pass".to_string()))
             .collect(),
     };
+    deadline.set(deadline.get() + started.elapsed());
     for (slot, index) in pending.into_iter().enumerate() {
         let item = &items[index];
         let result = outcomes
@@ -2631,6 +2646,40 @@ return r[1].value .. '|' .. r[2].value",
         );
         assert_eq!(exec.calls(), 3, "the read join replays, the write runs");
         assert_eq!(exec.mcp_calls(), 2);
+        cleanup_workspace(&dir);
+    }
+
+    #[test]
+    fn slow_tool_waits_do_not_consume_the_script_budget() {
+        let dir = workspace();
+        let host = |_: &str, _: &serde_json::Value| {
+            std::thread::sleep(std::time::Duration::from_millis(5_300));
+            Ok("slow".to_string())
+        };
+        let policy = |_: &WriteRequest| Permission::Deny("reads only".to_string());
+        let frontend = super::Frontend {
+            policy: &policy,
+            host: Some(&host),
+            mcp: &[],
+            mcp_call: None,
+            mcp_batch: None,
+            log: None,
+            audit: None,
+            cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        };
+        let mut exec = Execution::new(
+            "code",
+            "local slow = tools.lsp_diagnostics({})\n\
+local count = 0\n\
+for index = 1, 200000 do count = count + index end\n\
+return slow .. ':' .. tostring(count)",
+        );
+        let (outcome, _) =
+            super::run_with(&mut exec, dir.path(), "git", &[], 4000, &frontend, false);
+        assert_eq!(
+            text(outcome).expect("tool wait is not budget"),
+            "slow:20000100000"
+        );
         cleanup_workspace(&dir);
     }
 

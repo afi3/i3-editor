@@ -3982,6 +3982,7 @@ impl App {
         let audit_path = super::audit::path(&self.state);
         let audit_id = execution.id.clone();
         std::thread::spawn(move || {
+            let wait_cancel = std::sync::Arc::clone(&worker_cancel);
             let policy = |request: &crate::ai::codemode::WriteRequest| {
                 let (reply, wait) = std::sync::mpsc::sync_channel(1);
                 let event = CodeEvent::Policy {
@@ -4035,8 +4036,7 @@ impl App {
                 if mcp_events.send(event).is_err() {
                     return Err("the editor stopped this script".to_string());
                 }
-                wait.recv()
-                    .unwrap_or_else(|_| Err("the editor stopped this script".to_string()))
+                recv_mcp_reply(&wait, &wait_cancel)
             };
             let batch_events = sender.clone();
             let mcp_batch = |calls: &[(String, String, Value)]| {
@@ -4058,11 +4058,14 @@ impl App {
                 }
                 replies
                     .into_iter()
-                    .map(|wait| match wait {
-                        Some(wait) => wait
-                            .recv()
-                            .unwrap_or_else(|_| Err("the editor stopped this script".to_string())),
-                        None => Err("the editor stopped this script".to_string()),
+                    .map(|wait| {
+                        if wait_cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                            return Err("script cancelled".to_string());
+                        }
+                        match wait {
+                            Some(wait) => recv_mcp_reply(&wait, &wait_cancel),
+                            None => Err("the editor stopped this script".to_string()),
+                        }
                     })
                     .collect()
             };
@@ -7432,9 +7435,46 @@ fn pause_expired(modified: std::time::SystemTime, now: std::time::SystemTime) ->
         .unwrap_or(false)
 }
 
+/// Wait for a sandbox MCP reply while honoring cancellation, so Esc does not
+/// wait for a slow or dead server.
+fn recv_mcp_reply(
+    wait: &std::sync::mpsc::Receiver<Result<String, String>>,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<String, String> {
+    loop {
+        match wait.recv_timeout(std::time::Duration::from_millis(50)) {
+            Ok(reply) => return reply,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Err("script cancelled".to_string());
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                return Err("the editor stopped this script".to_string());
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_waiting_mcp_reply_stops_on_cancel() {
+        let (sender, wait) = std::sync::mpsc::channel::<Result<String, String>>();
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = std::sync::Arc::clone(&cancel);
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        let started = std::time::Instant::now();
+        let result = recv_mcp_reply(&wait, &cancel);
+        assert_eq!(result, Err("script cancelled".to_string()));
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        drop(sender);
+    }
 
     #[test]
     fn diagnostics_format_with_one_based_positions() {
