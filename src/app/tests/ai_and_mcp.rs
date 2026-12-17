@@ -5849,6 +5849,50 @@ fn history_off_sessions_do_not_store_code_history() {
 }
 
 #[test]
+fn code_mode_calls_are_audited() {
+    let (mut app, dir) = fixture("needle\n");
+    let config = dir.join("config.toml");
+    app.state.config_path = Some(config.clone());
+    let result = run_code(&mut app, "return tools.read_file({path = 'note.txt'})");
+    assert!(result.is_ok(), "{result:?}");
+    let log = std::fs::read_to_string(config.with_file_name("audit.jsonl")).expect("audit log");
+    assert!(log.contains("\"event\":\"code_call\""), "{log}");
+    assert!(log.contains("\"tool_call_id\":\"code\""), "{log}");
+    assert!(log.contains("\"tool\":\"read_file\""), "{log}");
+    assert!(log.contains("\"target\":\"note.txt\""), "{log}");
+    assert!(log.contains("\"outcome\":\"ok\""), "{log}");
+    assert_eq!(log.matches("\"event\":\"code_call\"").count(), 1, "{log}");
+    cleanup_ai_workspace(&app, &dir);
+}
+
+#[test]
+fn replayed_code_calls_are_audited_once() {
+    let (mut app, dir) = fixture("needle\n");
+    let config = dir.join("config.toml");
+    app.state.config_path = Some(config.clone());
+    start_code(
+        &mut app,
+        "code",
+        "local text = tools.read_file({path = 'note.txt'})\n\
+         return tools.write_file({path = 'note.txt', content = text .. 'more\\n'})",
+    );
+    app.approve_code_pause(None);
+    settle_code(&mut app);
+    assert!(app.state.ai.code_run.is_none());
+    let log = std::fs::read_to_string(config.with_file_name("audit.jsonl")).expect("audit log");
+    assert_eq!(
+        log.matches("\"tool\":\"read_file\"").count(),
+        1,
+        "the replayed read is not audited again: {log}"
+    );
+    assert!(
+        log.contains("\"tool\":\"write_file\"") && log.contains("\"outcome\":\"ok\""),
+        "{log}"
+    );
+    cleanup_ai_workspace(&app, &dir);
+}
+
+#[test]
 fn code_mode_pause_survives_a_reload() {
     let (mut app, dir) = fixture("needle\n");
     app.state.config.ai.persist_history = true;

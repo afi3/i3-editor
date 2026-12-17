@@ -842,7 +842,10 @@ is unavailable; MCP servers are not sandboxed by this option.
   `destructive`.
 - Every tool decision and result is appended to
   `<config>/i3-editor/audit.jsonl`. Arguments are truncated and keys containing
-  token, secret, password, authorization, or api_key are redacted.
+  token, secret, password, authorization, or api_key are redacted. A code-mode
+  script appends one `code_call` record per executed sandbox call with the
+  execution id, tool, target, outcome, and any error text; replayed calls are
+  not repeated.
 - Each model request appends a `model_request` record with the round, model,
   sent/original message counts, estimated tokens, latency, stop reason (`reply`,
   `budget`, `error`, `cancelled`), actual prompt/completion usage, and tool-call

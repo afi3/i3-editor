@@ -2,7 +2,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
@@ -195,10 +195,38 @@ fn format_trace(value: &Value) -> String {
     )
 }
 
+/// Append one executed sandbox call of a code-mode script. Replayed calls are
+/// not recorded because they do not run again.
+pub(crate) fn code_call(
+    path: &Path,
+    id: &str,
+    tool: &str,
+    target: &str,
+    ok: bool,
+    detail: Option<&str>,
+) {
+    append(
+        path,
+        json!({
+            "time_unix": now(),
+            "event": "code_call",
+            "tool_call_id": id,
+            "tool": tool,
+            "target": target,
+            "outcome": if ok { "ok" } else { "error" },
+            "detail": detail.map(|text| crate::ai::truncate_text(text, 500)),
+        }),
+    );
+}
+
 fn write(state: &AppState, record: Value) {
     let Some(path) = audit_path(state) else {
         return;
     };
+    append(&path, record);
+}
+
+fn append(path: &Path, record: Value) {
     let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) else {
         return;
     };
@@ -210,6 +238,12 @@ fn write(state: &AppState, record: Value) {
 fn audit_path(state: &AppState) -> Option<PathBuf> {
     let config = state.config_path.as_ref()?;
     Some(config.parent()?.join("audit.jsonl"))
+}
+
+/// The audit log path for a state, so a worker thread can append to it without
+/// borrowing the state it cannot see.
+pub(crate) fn path(state: &AppState) -> Option<PathBuf> {
+    audit_path(state)
 }
 
 fn now() -> u64 {

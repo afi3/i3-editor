@@ -3979,6 +3979,8 @@ impl App {
         let mcp_catalog = self.code_mcp_catalog();
         let origin = execution.origin;
         let id = execution.id.clone();
+        let audit_path = super::audit::path(&self.state);
+        let audit_id = execution.id.clone();
         std::thread::spawn(move || {
             let policy = |request: &crate::ai::codemode::WriteRequest| {
                 let (reply, wait) = std::sync::mpsc::sync_channel(1);
@@ -4039,12 +4041,25 @@ impl App {
             let stream = |line: &str| {
                 let _ = log_events.send(CodeEvent::Log(line.to_string()));
             };
+            let audit = |record: &crate::ai::codemode::CallRecord| {
+                if let Some(path) = audit_path.as_deref() {
+                    super::audit::code_call(
+                        path,
+                        &audit_id,
+                        record.tool,
+                        record.target,
+                        record.ok,
+                        record.detail,
+                    );
+                }
+            };
             let frontend = crate::ai::codemode::Frontend {
                 policy: &policy,
                 host: Some(&host),
                 mcp: &mcp_catalog,
                 mcp_call: Some(&mcp_call),
                 log: Some(&stream),
+                audit: Some(&audit),
                 cancel: worker_cancel,
             };
             let (outcome, effects) = crate::ai::codemode::run_with(

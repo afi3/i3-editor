@@ -237,6 +237,20 @@ pub type HostCall<'a> = dyn Fn(&str, &Json) -> Result<String, String> + 'a;
 /// Calls one MCP tool; the worker waits for the result.
 pub type McpCall<'a> = dyn Fn(&str, &str, &Json) -> Result<String, String> + 'a;
 
+/// One sandbox call that ran in this pass, for the audit log.
+pub struct CallRecord<'a> {
+    /// API name, for example `read_file` or `mock__peek`.
+    pub tool: &'a str,
+    /// Path the call names, or an empty string for a call without one.
+    pub target: &'a str,
+    pub ok: bool,
+    pub detail: Option<&'a str>,
+}
+
+/// Receives one record per executed call. A replayed call is not reported
+/// because it does not run again.
+pub type Audit<'a> = dyn Fn(&CallRecord<'_>) + 'a;
+
 /// One MCP tool offered to a pass, named `server__tool`.
 #[derive(Clone, Debug)]
 pub struct McpTool {
@@ -325,6 +339,8 @@ pub struct Frontend<'a> {
     pub mcp_call: Option<&'a McpCall<'a>>,
     /// When set, print lines are streamed to the host and left out of the result.
     pub log: Option<&'a dyn Fn(&str)>,
+    /// When set, every executed call is reported here.
+    pub audit: Option<&'a Audit<'a>>,
     pub cancel: Arc<AtomicBool>,
 }
 
@@ -338,6 +354,7 @@ struct Pass<'a> {
     mcp: &'a [McpTool],
     mcp_call: Option<&'a McpCall<'a>>,
     stream: Option<&'a dyn Fn(&str)>,
+    audit: Option<&'a Audit<'a>>,
     cancel: Arc<AtomicBool>,
     log: &'a Rc<RefCell<PassLog>>,
     effects: &'a Rc<RefCell<Effects>>,
@@ -362,6 +379,7 @@ pub fn run(
         mcp: &[],
         mcp_call: None,
         log: None,
+        audit: None,
         cancel: Arc::new(AtomicBool::new(false)),
     };
     run_with(
@@ -414,6 +432,7 @@ pub fn run_with(
         mcp: frontend.mcp,
         mcp_call: frontend.mcp_call,
         stream: frontend.log,
+        audit: frontend.audit,
         cancel: Arc::clone(&frontend.cancel),
         log: &log,
         effects: &effects,
@@ -542,6 +561,7 @@ fn execute_pass(code: &str, pass: &Pass) -> Result<String, String> {
             let tool_log = Rc::clone(pass.log);
             let tool_host = pass.host;
             let tool_mcp = pass.mcp_call;
+            let tool_audit = pass.audit;
             let key = entry.api.clone();
             let tool_api = entry.api;
             let source = entry.source;
@@ -575,6 +595,14 @@ fn execute_pass(code: &str, pass: &Pass) -> Result<String, String> {
                         None => Err(format!("{name} is not available in this pass")),
                     },
                 };
+                if let Some(audit) = tool_audit {
+                    audit(&CallRecord {
+                        tool: name,
+                        target: &target,
+                        ok: result.is_ok(),
+                        detail: result.as_ref().err().map(String::as_str),
+                    });
+                }
                 if tool_log.borrow().in_step {
                     return result.map_err(mlua::Error::runtime);
                 }
@@ -645,11 +673,20 @@ fn execute_pass(code: &str, pass: &Pass) -> Result<String, String> {
                     target: &target,
                     call: &call,
                 };
-                let result = match gate_write(pass, &step, capability, kind, &arguments) {
-                    Ok(Some(replayed)) => Ok(replayed),
-                    Ok(None) => execute_write(pass, &step, kind, &arguments),
-                    Err(error) => Err(error),
+                let (result, replayed) = match gate_write(pass, &step, capability, kind, &arguments)
+                {
+                    Ok(Some(replayed)) => (Ok(replayed), true),
+                    Ok(None) => (execute_write(pass, &step, kind, &arguments), false),
+                    Err(error) => (Err(error), false),
                 };
+                if !replayed && let Some(audit) = pass.audit {
+                    audit(&CallRecord {
+                        tool: &api,
+                        target: &target,
+                        ok: result.is_ok(),
+                        detail: result.as_ref().err().map(String::as_str),
+                    });
+                }
                 result.map_err(mlua::Error::runtime)
             })?;
             tools.set(key, call)?;
@@ -2131,6 +2168,7 @@ end)",
             mcp: &[],
             mcp_call: None,
             log: Some(&log),
+            audit: None,
             cancel,
         };
         let (outcome, _) =
@@ -2165,6 +2203,7 @@ end)",
             mcp: &catalog,
             mcp_call: Some(&mcp_call),
             log: None,
+            audit: None,
             cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         };
         let mut exec = Execution::new(
@@ -2249,6 +2288,7 @@ return text .. '|' .. found[1].name .. '|' .. schema.parameters.properties.path.
             mcp: &catalog,
             mcp_call: Some(&mcp_call),
             log: None,
+            audit: None,
             cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         };
         let mut exec = Execution::new("code", "return tools.mock__echo({text = 'hi'})");
@@ -2301,6 +2341,7 @@ return text .. '|' .. found[1].name .. '|' .. schema.parameters.properties.path.
             mcp: &[],
             mcp_call: None,
             log: None,
+            audit: None,
             cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         };
         let mut exec = Execution::new(
@@ -2352,6 +2393,7 @@ return text .. '|' .. found[1].name .. '|' .. schema.parameters.properties.path.
             mcp: &[],
             mcp_call: None,
             log,
+            audit: None,
             cancel,
         };
         let (outcome, _) =
