@@ -5,25 +5,25 @@ class I3Editor < Formula
 
   on_macos do
     on_arm do
-      url "https://github.com/afi3/i3-editor/releases/download/v0.2.9/i3-editor-aarch64-apple-darwin.tar.gz"
-      sha256 "7bb2c81e9687d8fdfc14ee177d74ee088182509bde41a0634c4c688d146cd04b"
+      url "https://github.com/afi3/i3-editor/releases/download/v0.2.10/i3-editor-aarch64-apple-darwin.tar.gz"
+      sha256 "db2c9f93cfd30212a6a940bb92d63f8966f5f0a785d56916a2805d1d53160fdd"
     end
 
     on_intel do
-      url "https://github.com/afi3/i3-editor/releases/download/v0.2.9/i3-editor-x86_64-apple-darwin.tar.gz"
-      sha256 "33f03b91b32a0b4246b8ceee0ba8d0a0f5cbc59be43872add60b5da0db304b98"
+      url "https://github.com/afi3/i3-editor/releases/download/v0.2.10/i3-editor-x86_64-apple-darwin.tar.gz"
+      sha256 "ac2c1eff58c36c101f4875bbd5db3b0efd5fb6f781f532e545697db5d7ec6b3b"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/afi3/i3-editor/releases/download/v0.2.9/i3-editor-aarch64-unknown-linux-gnu.tar.gz"
-      sha256 "8b97f517f3a0f52dfab4242f2c39ac9df5d3e1c81647086693387ee0429da5b4"
+      url "https://github.com/afi3/i3-editor/releases/download/v0.2.10/i3-editor-aarch64-unknown-linux-gnu.tar.gz"
+      sha256 "b7c373bdb1c2a5ceadb0092d9cc1d49fe3f0af984b32bd5e243813326670971f"
     end
 
     on_intel do
-      url "https://github.com/afi3/i3-editor/releases/download/v0.2.9/i3-editor-x86_64-unknown-linux-gnu.tar.gz"
-      sha256 "57b8443971ad5c65ed112544de35b6e50b99cea34b5dee544fc799246eff3149"
+      url "https://github.com/afi3/i3-editor/releases/download/v0.2.10/i3-editor-x86_64-unknown-linux-gnu.tar.gz"
+      sha256 "817c0ad678e7cda89778ba3eef811ba2c207d1582c10303ddc56df4be71da33f"
     end
   end
 
