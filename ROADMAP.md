@@ -19,7 +19,11 @@ implemented and verified before the next one started.
   highlighting, a bounded `list_dir` tool, `@mention` file suggestions, and
   transcript colors with fullscreen. `v0.2.8` bundles per-model capabilities,
   multi-root skill discovery, the pinned TODO widget, and Snap/Homebrew
-  packaging. No `v0.3.0` is planned. Supported run targets are macOS and Linux.
+  packaging. `v0.2.9` adds copy-file-to-folder, delete confirmation and undo,
+  skill management, and the `ie` symlink. `v0.2.10` adds the approval-gated Lua
+  code-mode sandbox with native, host, MCP, LSP, and git tools, plus
+  project-scoped approvals, AI transcript copy, and no model-round cap. No
+  `v0.3.0` is planned. Supported run targets are macOS and Linux.
 
 ## Phase 1 — Terminal foundation and pane skeleton: done
 
@@ -1735,3 +1739,40 @@ classic confinement is blocked on publisher vetting.
 - [x] `cargo fmt --all -- --check` -> clean.
 - [x] `cargo audit` -> 0 vulnerabilities, 0 warnings.
 - [x] The aarch64 macOS asset passes its SHA-256 and reports `i3-editor 0.2.9`.
+
+## Release v0.2.10 — shipped
+
+Shipped as `v0.2.10` on 2026-12-18. A feature release centered on the
+approval-gated Lua code-mode sandbox: `native/code` composes read-only native,
+host, MCP, LSP, and git tools; writes pause for approval, replay on resume,
+support rollback, persist history and paused runs, and can be saved as snippets.
+Code-mode calls are audited and counted, live `print` lines stream to the AI
+panel, `codemode.join` batches reads, LSP code actions and `git_commit` run
+through their workers, and approval grants are project-scoped. The AI panel can
+copy its last response and no longer stops at an eight-round limit. `verify` and
+`task`/`tasks` remain unavailable inside scripts.
+
+### Delivery checklist
+
+- [x] Full suite, fmt, and clippy pass.
+- [x] README, ROADMAP, packaging notes, and the docs badge updated.
+- [x] Tag `v0.2.10` points at a commit whose `Cargo.toml` version is `0.2.10`.
+- [x] Release workflow run `50221561749` passed `ci / audit` and published four
+      assets plus checksums.
+- [x] Snap workflow run `50221561680` built amd64/arm64 and passed the classic
+      install smoke test; it uploaded nothing.
+- [x] Homebrew workflow run `50223359308` passed audit, install, and test for
+      the regenerated `0.2.10` formula; the tap formula was updated in commit
+      `a81090d`.
+- [x] Pages deployment `50221557388` ran and https://afi3.github.io/i3-editor/
+      reports v0.2.10.
+
+### Acceptance
+
+- [x] `cargo test --locked` -> 903 passed, 1 ignored (896 unit, 6 CLI, 1 PTY).
+- [x] `cargo clippy --all-targets --all-features --locked` -> 0 warnings.
+- [x] `cargo fmt --all -- --check` -> clean.
+- [x] `cargo audit` -> 0 vulnerabilities, 0 warnings (release workflow audit job).
+- [x] `forgeguard gate --changed` -> 0 errors, 0 warnings, 0 failed checks.
+- [x] The aarch64 macOS asset passes its SHA-256 and reports
+      `i3-editor 0.2.10`.
