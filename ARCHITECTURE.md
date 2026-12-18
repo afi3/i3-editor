@@ -679,6 +679,47 @@ limiting writes to the workspace and temp directories; a missing wrapper fails
 the call instead of running unsandboxed. MCP servers are not covered by this
 wrapper.
 
+**Code-mode scripts run in a resumable sandboxed pass.** `native/code` hands
+the Lua source to `ai::codemode::run_with` on a worker thread; `mlua` exposes
+`tools.<name>({...})` and the `codemode` table, while `io`, `os`, `package`,
+shell, and network access are absent. The pass is bounded to 64 KiB of source,
+64 MiB of Lua memory, 128 tool calls, 16 writes, 200 collected log lines, and a
+5 second Lua run budget that is extended by time spent inside tools or waiting
+on an MCP reply; `[ai] code_only` narrows the offered native catalog to
+`native/code` while MCP and plugin tools keep their own allow/deny policy.
+Native read-only tools run in the worker; host-answered tools run on the UI
+thread through the `CodeEvent::Host` channel, LSP and `git_commit` requests
+complete through their existing pumps, and MCP tools come from one trusted,
+allowed catalog loaded at pass start. Read-only MCP tools run immediately;
+native writes, host writes, and MCP write/destructive tools call the UI policy
+(`ai_code_write_allowed`), which rejects writes in plan mode and background
+agents and otherwise uses the same approval grants as direct tools.
+`codemode.join` validates a batch of read-only native, host, or MCP calls
+before charging the call budget, sends MCP calls without waiting, and returns
+ordered results. `codemode.step` records one value for replay and forbids
+writes; `codemode.run` loads named snippets from `<config>/i3-editor/codemode`
+then `<workspace>/.i3-editor/codemode` (project wins, 64 snippets, 64 KiB
+each, nesting 8). `print` lines stream to the panel immediately.
+
+A write that needs approval stops the pass and stores `Pending` on the
+`Execution` (`server`, `tool`, `target`, canonical `arguments`, capability, and
+call fingerprint). Approving resumes by re-running the script; recorded tool
+steps and `codemode.step` values are replayed instead of repeating side
+effects, and a changed tool, target, or arguments fails with a replay
+divergence. The worker reports each actually executed call through the audit
+closure, which appends a `code_call` record with tool, target, outcome, and up
+to 500 characters of error detail; replayed calls are not re-audited or
+counted. `Execution` tracks writes, calls, MCP calls, and accumulated Lua
+milliseconds across passes. With `persist_history`, a paused run is stored in
+the workspace AI directory as `ai_codemode.json` (mode 0600, 1 MiB cap,
+expires after 7 days) and the newest 20 history rows in
+`ai_codemode_history.json` (same permissions and cap); `ai_code_history`,
+`ai_code_rerun`, and `ai_code_rollback` use them. Native file writes are
+pushed onto `native_undo` and recorded in `CodeRollback`; rollback refuses
+unless `native_undo` ends with exactly those `(raw path, after snapshot)`
+entries, then reverts them in reverse and reloads open buffers. Host and MCP
+writes have no file undo.
+
 Non-Rust edits to an open document with a
 configured LSP server wait up to five seconds for fresh diagnostics and attach
 them to the tool result.

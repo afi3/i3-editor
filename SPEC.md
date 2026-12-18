@@ -19,6 +19,7 @@ prose documents.
 | Session persistence | `src/session.rs` |
 | External-change guard | `src/editor/document.rs`, `src/app/editing.rs` |
 | Self-update (`--update`) | `src/update.rs`, `.github/workflows/release.yml` |
+| AI harness and code-mode sandbox | `src/ai/`, `src/app/ai_ops.rs`, `src/app/audit.rs` |
 | Undo model (`MASTER` 5.3.1) | `src/editor/history.rs` |
 | Terminal cleanup (`MASTER` 12.13) | `src/terminal.rs` |
 | Atomic save | `src/editor/document.rs` (`write_atomic`) |

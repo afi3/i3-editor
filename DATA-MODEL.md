@@ -76,6 +76,32 @@ to restore when the workspace becomes active again.
 `WorkspaceManager { workspaces: Vec<Workspace>, active: usize }` — cannot close
 its last workspace.
 
+## AI code-mode — `src/ai/codemode.rs`
+
+`Execution` is one script across passes: `id`, `code`, `paused:
+Option<Pending>`, `origin`, replay `steps`, captured `step` values, `writes`,
+`calls`, `mcp_calls`, `elapsed_ms`, and process-local `applied` write
+fingerprints (`#[serde(skip)]`). `Pending` carries the `server`, `tool`,
+`target`, canonical `arguments`, capability, and call fingerprint of a write
+awaiting approval.
+
+`CodeHistoryEntry` is the newest-first copy of a finished run (`status`,
+`writes`, `calls`, `mcp_calls`, `millis`, `at`, `code`, `origin`).
+`AiPanel` owns the live `code_run`, the rollback record `code_rollback`, the
+20-row `code_history`, and the last source kept for `ai_code_snippet`.
+`CodeRollback` stores the execution id plus `(raw path, after snapshot)` pairs
+in application order.
+
+Invariants: a resume re-runs the whole script and requires recorded `steps` and
+`step` values to match; replayed calls do not increment `calls`/`mcp_calls` and
+are not audited again. `writes` counts applied writes, while host and MCP
+writes have no file undo. `CodeRollback.writes` must be the suffix of
+`native_undo` before rollback proceeds. With `persist_history`, the paused run
+is `ai_codemode.json` and the history is `ai_codemode_history.json` in the
+workspace AI directory, both mode `0600` and capped at 1 MiB; paused runs
+expire after 7 days. Snippets load from `<config>/i3-editor/codemode` then
+`<workspace>/.i3-editor/codemode`, with the project name winning.
+
 ## Application state — `src/state.rs`
 
 | Field | Purpose |
@@ -90,6 +116,7 @@ its last workspace.
 | `keymap: KeyMap` | Three binding scopes |
 | `ui: UiState` | Rect cache, status message |
 | `config: AppConfig` | Parsed TOML |
+| `ai: AiPanel` | Transcript, conversation, approvals, and code-mode run/history state |
 | `theme: Theme` | Resolved color palette |
 | `ids: Ids` | Id counters |
 | `warnings: Vec<String>` | Config and keymap problems |
