@@ -959,9 +959,12 @@ The harness also exposes built-in tools, independent of MCP:
   host-answered `todo`, `lsp_diagnostics`, `lsp_hover`, `lsp_definition`,
   `lsp_references`, `lsp_declaration`, `lsp_type_definition`,
   `lsp_implementation`, `lsp_symbols`, `lsp_workspace_symbols`,
-  `lsp_code_actions`, `lsp_workspace_diagnostics`, `git_stage`, `git_unstage`,
-  and `memory_write`; those run on the editor thread while the worker waits, so
-  they see live diagnostics, open buffers, and the pinned checklist. Read-only
+  `lsp_code_actions`, `lsp_workspace_diagnostics`, `lsp_apply_code_action`,
+  `git_stage`, `git_unstage`, and `memory_write`; those run on the editor
+  thread while the worker waits, so they see live diagnostics, open buffers,
+  and the pinned checklist. `lsp_apply_code_action` follows the write approval
+  path, applies the matching action to the open clean document, and reloads
+  the buffer. Read-only
   MCP tools
   are callable as `tools.<server>__<tool>({...})` and appear in
   `codemode.search`/`codemode.describe`; the call travels through the MCP
@@ -975,8 +978,8 @@ The harness also exposes built-in tools, independent of MCP:
   resume without repeating the calls. A write or destructive MCP tool
   follows the same pause-and-approve path as a file write, and its approval
   prompt names the server; such calls produce no file undo. The request tools
-  (`verify`, `git_commit`, `task`/`tasks`, and `lsp_apply_code_action`) are not
-  available inside a script. There is no `io`, `os`, `package`, shell, or
+  (`verify`, `git_commit`, and `task`/`tasks`) are not available inside a
+  script. There is no `io`, `os`, `package`, shell, or
   network access.
   `print(...)` collects log lines and
   `return` yields a string verbatim or a table as JSON. Scripts are bounded by a

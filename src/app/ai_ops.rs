@@ -4194,7 +4194,7 @@ impl App {
                     arguments,
                     reply,
                 }) => {
-                    if crate::ai::codemode::is_lsp_read(&tool) {
+                    if crate::ai::codemode::is_lsp_tool(&tool) {
                         self.start_code_lsp(&tool, &arguments, reply);
                     } else {
                         let result = self.run_code_host_tool(&tool, &arguments);
@@ -6540,6 +6540,18 @@ impl App {
     ) -> Result<(), String> {
         let kind = lsp_tool_kind(tool).ok_or_else(|| format!("unknown LSP tool {tool}"))?;
         let (document_id, path, cursor, query) = self.code_lsp_target(kind, arguments)?;
+        let action_title = if kind == super::LspToolKind::ApplyCodeAction {
+            let title = arguments
+                .get("title")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "title must be a non-empty string".to_string())?;
+            if title.is_empty() {
+                return Err("title must be a non-empty string".to_string());
+            }
+            Some(title.to_string())
+        } else {
+            None
+        };
         let Some(document) = self.state.documents.get(&document_id) else {
             return Err("open document disappeared".to_string());
         };
@@ -6558,7 +6570,7 @@ impl App {
             revision,
             kind,
             path: path.clone(),
-            action_title: None,
+            action_title,
             started: std::time::Instant::now(),
             code_reply: Some(reply.clone()),
         });
@@ -6584,6 +6596,7 @@ impl App {
                 | super::LspToolKind::TypeDefinition
                 | super::LspToolKind::Implementation
                 | super::LspToolKind::CodeActions
+                | super::LspToolKind::ApplyCodeAction
         );
         let needs_path = position || matches!(kind, super::LspToolKind::Symbols);
         let query = if matches!(kind, super::LspToolKind::WorkspaceSymbols) {
@@ -7227,6 +7240,7 @@ fn lsp_tool_kind(tool: &str) -> Option<super::LspToolKind> {
         "lsp_workspace_symbols" => super::LspToolKind::WorkspaceSymbols,
         "lsp_code_actions" => super::LspToolKind::CodeActions,
         "lsp_workspace_diagnostics" => super::LspToolKind::WorkspaceDiagnostics,
+        "lsp_apply_code_action" => super::LspToolKind::ApplyCodeAction,
         _ => return None,
     })
 }
@@ -7249,9 +7263,7 @@ fn send_lsp_request(
         super::LspToolKind::WorkspaceSymbols => manager.workspace_symbols(document, query),
         super::LspToolKind::CodeActions => manager.code_actions(document, cursor),
         super::LspToolKind::WorkspaceDiagnostics => manager.workspace_diagnostics(document),
-        super::LspToolKind::ApplyCodeAction => {
-            Err("code action apply uses the dedicated tool".to_string())
-        }
+        super::LspToolKind::ApplyCodeAction => manager.code_actions(document, cursor),
     }
 }
 

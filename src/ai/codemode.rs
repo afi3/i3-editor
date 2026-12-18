@@ -75,8 +75,18 @@ pub fn is_lsp_read(tool: &str) -> bool {
     )
 }
 
+/// Host-answered tools that wait on an LSP reply instead of answering synchronously.
+pub fn is_lsp_tool(tool: &str) -> bool {
+    is_lsp_read(tool) || tool == "lsp_apply_code_action"
+}
+
 /// Host-answered tools whose effects need the same approval as a file write.
-pub const HOST_WRITES: &[&str] = &["git_stage", "git_unstage", "memory_write"];
+pub const HOST_WRITES: &[&str] = &[
+    "git_stage",
+    "git_unstage",
+    "memory_write",
+    "lsp_apply_code_action",
+];
 
 const PAUSE: &str = "codemode: paused for approval";
 const TIME_BUDGET: Duration = Duration::from_secs(5);
@@ -1320,6 +1330,8 @@ fn gate_write(
     }
     if matches!(kind, WriteKind::File) {
         reject_write_target(step.tool, pass.root, arguments, pass.dirty)?;
+    } else if step.tool == "lsp_apply_code_action" {
+        reject_dirty(pass.root, arguments, pass.dirty)?;
     }
     let approved = {
         let mut log = pass.log.borrow_mut();
@@ -2160,7 +2172,7 @@ mod tests {
         let output = text(pass(&dir, &mut exec, &ask).0).expect("script runs");
         assert_eq!(
             output,
-            "edit_file,git_diff,git_log,git_stage,git_status,git_unstage,list_dir,lsp_code_actions,lsp_declaration,lsp_definition,lsp_diagnostics,lsp_hover,lsp_implementation,lsp_references,lsp_symbols,lsp_type_definition,lsp_workspace_diagnostics,lsp_workspace_symbols,memory_read,memory_write,read_file,read_output,search,todo,write_file"
+            "edit_file,git_diff,git_log,git_stage,git_status,git_unstage,list_dir,lsp_apply_code_action,lsp_code_actions,lsp_declaration,lsp_definition,lsp_diagnostics,lsp_hover,lsp_implementation,lsp_references,lsp_symbols,lsp_type_definition,lsp_workspace_diagnostics,lsp_workspace_symbols,memory_read,memory_write,read_file,read_output,search,todo,write_file"
         );
     }
 
@@ -2342,6 +2354,20 @@ end)",
             "return tools.write_file({path = 'a.txt', snapshot = 'x', content = 'bye'})",
         );
         let error = text(run_pass(&dir, &mut exec, &allow, &dirty, false).0)
+            .expect_err("dirty target is rejected");
+        assert!(error.contains("unsaved changes"), "{error}");
+        assert!(exec.paused.is_none());
+    }
+
+    #[test]
+    fn an_lsp_code_action_rejects_a_dirty_target_before_approval() {
+        let dir = workspace();
+        let dirty = vec![fs::canonicalize(dir.path().join("a.txt")).expect("canonical")];
+        let mut exec = Execution::new(
+            "code",
+            "return tools.lsp_apply_code_action({path = 'a.txt', line = 1, column = 1, title = 'Fix'})",
+        );
+        let error = text(run_pass(&dir, &mut exec, &ask, &dirty, false).0)
             .expect_err("dirty target is rejected");
         assert!(error.contains("unsaved changes"), "{error}");
         assert!(exec.paused.is_none());

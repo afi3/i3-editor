@@ -269,18 +269,21 @@ impl App {
         revision: u64,
         actions: &[crate::lsp::CodeActionInfo],
     ) -> bool {
-        let Some(wait) = self.native_lsp.as_ref() else {
-            return false;
-        };
-        if wait.kind != super::LspToolKind::ApplyCodeAction
-            || wait.document != document
-            || wait.revision != revision
-        {
-            return false;
-        }
-        let Some(title) = wait.action_title.clone() else {
-            self.finish_native_lsp("code action title is missing".to_string(), true);
-            return true;
+        let (title, allowed) = {
+            let Some(wait) = self.native_lsp.as_ref() else {
+                return false;
+            };
+            if wait.kind != super::LspToolKind::ApplyCodeAction
+                || wait.document != document
+                || wait.revision != revision
+            {
+                return false;
+            }
+            let Some(title) = wait.action_title.clone() else {
+                self.finish_native_lsp("code action title is missing".to_string(), true);
+                return true;
+            };
+            (title, wait.path.clone())
         };
         let Some(action) = actions.iter().find(|action| action.title == title) else {
             self.finish_native_lsp(format!("code action '{title}' is no longer offered"), true);
@@ -290,10 +293,24 @@ impl App {
             self.finish_native_lsp(format!("code action '{title}' has no inline edit"), true);
             return true;
         };
+        if self
+            .state
+            .documents
+            .get(&document)
+            .is_some_and(|document| document.dirty)
+        {
+            self.finish_native_lsp(
+                "file has unsaved changes; save or reload it first".to_string(),
+                true,
+            );
+            return true;
+        }
         let root = self.state.explorer.root.clone();
-        let allowed = wait.path.clone();
         match apply_workspace_edit(&root, &allowed, edit) {
-            Ok(output) => self.finish_native_lsp(output, false),
+            Ok(output) => match self.reload_document(document) {
+                Ok(()) => self.finish_native_lsp(output, false),
+                Err(error) => self.finish_native_lsp(format!("{output}\nreload: {error}"), true),
+            },
             Err(error) => self.finish_native_lsp(error, true),
         }
         true

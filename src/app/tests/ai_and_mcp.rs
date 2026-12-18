@@ -3915,6 +3915,138 @@ return tostring(r[1].ok) .. '|' .. r[1].value .. '|' .. tostring(r[2].ok) .. '|'
 }
 
 #[test]
+#[cfg(unix)]
+fn code_scripts_pause_and_apply_an_lsp_code_action() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream;
+
+    fn frame(reader: &mut impl BufRead) -> Option<Value> {
+        let mut length = None;
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).ok()? == 0 {
+                return None;
+            }
+            let line = line.trim_end();
+            if line.is_empty() {
+                break;
+            }
+            if let Some(value) = line.strip_prefix("Content-Length:") {
+                length = value.trim().parse::<usize>().ok();
+            }
+        }
+        let mut body = vec![0; length?];
+        reader.read_exact(&mut body).ok()?;
+        serde_json::from_slice(&body).ok()
+    }
+
+    fn reply(writer: &mut UnixStream, value: &Value) {
+        let body = value.to_string();
+        let _ = write!(writer, "Content-Length: {}\r\n\r\n{body}", body.len());
+    }
+
+    let (mut app, dir) = fixture("hello world\n");
+    let target = dir.join("note.txt");
+    let uri = crate::lsp::uri(&target);
+    let (stream, peer) = UnixStream::pair().expect("pair");
+    std::thread::spawn(move || {
+        let read = peer.try_clone().expect("clone");
+        let mut reader = BufReader::new(read);
+        let mut writer = peer;
+        while let Some(message) = frame(&mut reader) {
+            let result = match message.get("method").and_then(Value::as_str) {
+                Some("initialize") => Some(json!({"capabilities": {}})),
+                Some("textDocument/codeAction") => Some(json!([{
+                    "title": "Upper",
+                    "kind": "quickfix",
+                    "edit": {
+                        "changes": {
+                            uri.clone(): [{
+                                "range": {
+                                    "start": {"line": 0, "character": 0},
+                                    "end": {"line": 0, "character": 5}
+                                },
+                                "newText": "HELLO"
+                            }]
+                        }
+                    }
+                }])),
+                _ => None,
+            };
+            if let Some(result) = result {
+                reply(
+                    &mut writer,
+                    &json!({"jsonrpc": "2.0", "id": message["id"], "result": result}),
+                );
+            }
+        }
+    });
+
+    let mut lsp_config = crate::config::LspConfig::default();
+    lsp_config.servers.insert(
+        "fake".to_string(),
+        crate::config::LspServerConfig {
+            command: "fake".to_string(),
+            args: Vec::new(),
+            extensions: vec!["txt".to_string()],
+            filenames: Vec::new(),
+        },
+    );
+    app.state.config.lsp = lsp_config.clone();
+    let mut manager = crate::lsp::LspManager::new(&lsp_config, dir.clone());
+    manager.attach_for_test("fake", stream).expect("attach");
+    app.lsp = Some(manager);
+
+    assert_eq!(
+        crate::native::capability("lsp_apply_code_action"),
+        "destructive"
+    );
+    start_code(
+        &mut app,
+        "code-lsp-apply",
+        "return tools.lsp_apply_code_action({\n\
+    path = 'note.txt', line = 1, column = 1, title = 'Upper'\n\
+})",
+    );
+    let paused = app
+        .state
+        .ai
+        .code_run
+        .as_ref()
+        .and_then(|execution| execution.paused.as_ref())
+        .expect("code action is pending");
+    assert_eq!(paused.tool, "lsp_apply_code_action");
+    assert_eq!(paused.target, "note.txt");
+    assert!(!app.state.ai.entries.is_empty());
+
+    app.approve_code_pause(None);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while app.code_task.is_some() && std::time::Instant::now() < deadline {
+        app.pump_code();
+        app.pump_lsp();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(app.code_task.is_none(), "code task did not finish");
+    let (text, error) = last_tool_result(&app);
+    assert!(!error, "{text}");
+    assert!(text.contains("applied code action to note.txt"), "{text}");
+    assert_eq!(
+        std::fs::read_to_string(&target).expect("note file"),
+        "HELLO world\n"
+    );
+    assert!(
+        app.state
+            .documents
+            .values()
+            .next()
+            .is_some_and(|document| document.line_text(0) == "HELLO world"),
+        "open buffer must reload"
+    );
+    assert!(app.native_undo.is_empty(), "host writes carry no file undo");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn plugin_argument_rewrites_apply_before_approval_and_storage() {
     let (mut app, dir) = fixture("x\n");
     let plugin_dir = dir.join("plugins");
