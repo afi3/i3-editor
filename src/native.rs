@@ -32,11 +32,35 @@ pub const CHECK_TIMEOUT: Duration = Duration::from_secs(20);
 
 pub fn capability(tool: &str) -> &'static str {
     match tool {
-        "read_file" | "list_dir" | "search" | "read_output" | "git_status" | "git_diff"
-        | "git_log" | "lsp_diagnostics" | "lsp_hover" | "lsp_definition" | "lsp_references"
-        | "memory_read" | "todo" | "code" => "read-only",
+        "read_file"
+        | "list_dir"
+        | "search"
+        | "read_output"
+        | "git_status"
+        | "git_diff"
+        | "git_log"
+        | "lsp_diagnostics"
+        | "lsp_hover"
+        | "lsp_definition"
+        | "lsp_references"
+        | "lsp_declaration"
+        | "lsp_type_definition"
+        | "lsp_implementation"
+        | "lsp_symbols"
+        | "lsp_workspace_symbols"
+        | "lsp_code_actions"
+        | "lsp_workspace_diagnostics"
+        | "memory_read"
+        | "todo"
+        | "code" => "read-only",
         "git_stage" | "git_unstage" | "memory_write" => "write",
-        "edit_file" | "write_file" | "verify" | "task" | "tasks" | "git_commit" => "destructive",
+        "edit_file"
+        | "write_file"
+        | "verify"
+        | "task"
+        | "tasks"
+        | "git_commit"
+        | "lsp_apply_code_action" => "destructive",
         _ => "unknown",
     }
 }

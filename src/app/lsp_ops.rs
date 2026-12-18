@@ -460,7 +460,11 @@ impl App {
     }
 
     fn finish_native_lsp(&mut self, output: String, is_error: bool) {
-        self.native_lsp = None;
+        if let Some(reply) = self.native_lsp.take().and_then(|wait| wait.code_reply) {
+            let _ = reply.send(if is_error { Err(output) } else { Ok(output) });
+            self.dirty = true;
+            return;
+        }
         let Some(waiting) = self.state.ai.waiting.as_ref().cloned() else {
             return;
         };

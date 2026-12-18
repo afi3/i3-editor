@@ -43,7 +43,37 @@ pub const WRITE_TOOLS: &[&str] = &["write_file", "edit_file"];
 
 /// Native tools the host thread answers during a pass; they touch no file
 /// content, so a pass does not record them as file writes.
-pub const HOST_READS: &[&str] = &["todo", "lsp_diagnostics"];
+pub const HOST_READS: &[&str] = &[
+    "todo",
+    "lsp_diagnostics",
+    "lsp_hover",
+    "lsp_definition",
+    "lsp_references",
+    "lsp_declaration",
+    "lsp_type_definition",
+    "lsp_implementation",
+    "lsp_symbols",
+    "lsp_workspace_symbols",
+    "lsp_code_actions",
+    "lsp_workspace_diagnostics",
+];
+
+/// Host reads that wait on an LSP reply instead of answering synchronously.
+pub fn is_lsp_read(tool: &str) -> bool {
+    matches!(
+        tool,
+        "lsp_hover"
+            | "lsp_definition"
+            | "lsp_references"
+            | "lsp_declaration"
+            | "lsp_type_definition"
+            | "lsp_implementation"
+            | "lsp_symbols"
+            | "lsp_workspace_symbols"
+            | "lsp_code_actions"
+            | "lsp_workspace_diagnostics"
+    )
+}
 
 /// Host-answered tools whose effects need the same approval as a file write.
 pub const HOST_WRITES: &[&str] = &["git_stage", "git_unstage", "memory_write"];
@@ -2130,7 +2160,7 @@ mod tests {
         let output = text(pass(&dir, &mut exec, &ask).0).expect("script runs");
         assert_eq!(
             output,
-            "edit_file,git_diff,git_log,git_stage,git_status,git_unstage,list_dir,lsp_diagnostics,memory_read,memory_write,read_file,read_output,search,todo,write_file"
+            "edit_file,git_diff,git_log,git_stage,git_status,git_unstage,list_dir,lsp_code_actions,lsp_declaration,lsp_definition,lsp_diagnostics,lsp_hover,lsp_implementation,lsp_references,lsp_symbols,lsp_type_definition,lsp_workspace_diagnostics,lsp_workspace_symbols,memory_read,memory_write,read_file,read_output,search,todo,write_file"
         );
     }
 

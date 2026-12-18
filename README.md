@@ -956,9 +956,13 @@ The harness also exposes built-in tools, independent of MCP:
   native tools in one call. The sandbox exposes `tools.<name>({...})` for
   `read_file`, `list_dir`, `search`, `read_output`, `git_status`, `git_diff`,
   `git_log`, `memory_read`, `write_file`, and `edit_file`, plus the
-  host-answered `todo`, `lsp_diagnostics`, `git_stage`, `git_unstage`, and
-  `memory_write`; those five run on the editor thread while the worker waits,
-  so they see live diagnostics and the pinned checklist. Read-only MCP tools
+  host-answered `todo`, `lsp_diagnostics`, `lsp_hover`, `lsp_definition`,
+  `lsp_references`, `lsp_declaration`, `lsp_type_definition`,
+  `lsp_implementation`, `lsp_symbols`, `lsp_workspace_symbols`,
+  `lsp_code_actions`, `lsp_workspace_diagnostics`, `git_stage`, `git_unstage`,
+  and `memory_write`; those run on the editor thread while the worker waits, so
+  they see live diagnostics, open buffers, and the pinned checklist. Read-only
+  MCP tools
   are callable as `tools.<server>__<tool>({...})` and appear in
   `codemode.search`/`codemode.describe`; the call travels through the MCP
   server and the script waits for the reply. Any read-only native,
@@ -971,8 +975,9 @@ The harness also exposes built-in tools, independent of MCP:
   resume without repeating the calls. A write or destructive MCP tool
   follows the same pause-and-approve path as a file write, and its approval
   prompt names the server; such calls produce no file undo. The request tools
-  (`verify`, `git_commit`, `task`/`tasks`, and LSP navigation) are not available
-  inside a script. There is no `io`, `os`, `package`, shell, or network access.
+  (`verify`, `git_commit`, `task`/`tasks`, and `lsp_apply_code_action`) are not
+  available inside a script. There is no `io`, `os`, `package`, shell, or
+  network access.
   `print(...)` collects log lines and
   `return` yields a string verbatim or a table as JSON. Scripts are bounded by a
   5 second Lua run budget (time spent inside a tool call or waiting on an MCP

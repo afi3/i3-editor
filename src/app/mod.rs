@@ -178,6 +178,8 @@ pub(crate) struct LspToolWait {
     pub path: PathBuf,
     pub action_title: Option<String>,
     pub started: Instant,
+    /// Set when a code-mode script asked for the LSP result.
+    pub code_reply: Option<std::sync::mpsc::SyncSender<std::result::Result<String, String>>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

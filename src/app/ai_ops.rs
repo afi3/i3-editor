@@ -4194,8 +4194,12 @@ impl App {
                     arguments,
                     reply,
                 }) => {
-                    let result = self.run_code_host_tool(&tool, &arguments);
-                    let _ = reply.send(result);
+                    if crate::ai::codemode::is_lsp_read(&tool) {
+                        self.start_code_lsp(&tool, &arguments, reply);
+                    } else {
+                        let result = self.run_code_host_tool(&tool, &arguments);
+                        let _ = reply.send(result);
+                    }
                     self.dirty = true;
                 }
                 Poll::Event(CodeEvent::Mcp {
@@ -5595,6 +5599,7 @@ impl App {
             path: path.clone(),
             action_title: Some(title.to_string()),
             started: std::time::Instant::now(),
+            code_reply: None,
         });
         if let Err(error) = manager.code_actions(document, cursor) {
             self.native_lsp = None;
@@ -5683,6 +5688,7 @@ impl App {
             path,
             action_title: None,
             started: std::time::Instant::now(),
+            code_reply: None,
         });
         if let Err(error) = manager.workspace_diagnostics(document) {
             self.native_lsp = None;
@@ -5779,6 +5785,7 @@ impl App {
             path,
             action_title: None,
             started: std::time::Instant::now(),
+            code_reply: None,
         });
         if let Err(error) = manager.workspace_symbols(document, query.trim()) {
             self.native_lsp = None;
@@ -5857,6 +5864,7 @@ impl App {
             path: path.clone(),
             action_title: None,
             started: std::time::Instant::now(),
+            code_reply: None,
         });
         if let Err(error) = manager.symbols(document) {
             self.native_lsp = None;
@@ -5872,15 +5880,7 @@ impl App {
     }
 
     pub(crate) fn start_native_lsp(&mut self, call: &AiToolCall) {
-        let kind = match call.tool.as_str() {
-            "lsp_hover" => super::LspToolKind::Hover,
-            "lsp_definition" => super::LspToolKind::Definition,
-            "lsp_declaration" => super::LspToolKind::Declaration,
-            "lsp_type_definition" => super::LspToolKind::TypeDefinition,
-            "lsp_implementation" => super::LspToolKind::Implementation,
-            "lsp_code_actions" => super::LspToolKind::CodeActions,
-            _ => super::LspToolKind::References,
-        };
+        let kind = lsp_tool_kind(&call.tool).unwrap_or(super::LspToolKind::References);
         self.state.ai.waiting = Some(AiWaiting {
             id: call.id.clone(),
             server: call.server.clone(),
@@ -5965,26 +5965,9 @@ impl App {
             path: path.clone(),
             action_title: None,
             started: std::time::Instant::now(),
+            code_reply: None,
         });
-        let sent = match kind {
-            super::LspToolKind::Hover => manager.hover(document, cursor),
-            super::LspToolKind::Definition => manager.definition(document, cursor),
-            super::LspToolKind::References => manager.references(document, cursor),
-            super::LspToolKind::Declaration => manager.declaration(document, cursor),
-            super::LspToolKind::TypeDefinition => manager.type_definition(document, cursor),
-            super::LspToolKind::Implementation => manager.implementation(document, cursor),
-            super::LspToolKind::Symbols => manager.symbols(document),
-            super::LspToolKind::WorkspaceSymbols => {
-                Err("workspace symbols use the dedicated tool".to_string())
-            }
-            super::LspToolKind::CodeActions => manager.code_actions(document, cursor),
-            super::LspToolKind::WorkspaceDiagnostics => {
-                Err("workspace diagnostics use the dedicated tool".to_string())
-            }
-            super::LspToolKind::ApplyCodeAction => {
-                Err("code action apply uses the dedicated tool".to_string())
-            }
-        };
+        let sent = send_lsp_request(manager, kind, document, cursor, "");
         if let Err(error) = sent {
             self.native_lsp = None;
             self.native_mcp = None;
@@ -6534,6 +6517,150 @@ impl App {
         let text = self.limit_tool_text(tool_content_text(content));
         let _ = reply.send(if is_error { Err(text) } else { Ok(text) });
         true
+    }
+
+    /// Start a read-only LSP request for a sandbox pass. The reply lands when
+    /// the language server answers, the request times out, or the pass stops.
+    fn start_code_lsp(
+        &mut self,
+        tool: &str,
+        arguments: &Value,
+        reply: std::sync::mpsc::SyncSender<std::result::Result<String, String>>,
+    ) {
+        if let Err(error) = self.begin_code_lsp(tool, arguments, &reply) {
+            let _ = reply.send(Err(error));
+        }
+    }
+
+    fn begin_code_lsp(
+        &mut self,
+        tool: &str,
+        arguments: &Value,
+        reply: &std::sync::mpsc::SyncSender<std::result::Result<String, String>>,
+    ) -> Result<(), String> {
+        let kind = lsp_tool_kind(tool).ok_or_else(|| format!("unknown LSP tool {tool}"))?;
+        let (document_id, path, cursor, query) = self.code_lsp_target(kind, arguments)?;
+        let Some(document) = self.state.documents.get(&document_id) else {
+            return Err("open document disappeared".to_string());
+        };
+        let revision = document.revision;
+        let Some(manager) = self.lsp.as_mut() else {
+            return Err("language server is unavailable".to_string());
+        };
+        if !manager.supports(&path) {
+            return Err(format!(
+                "no language server is configured for {}",
+                path.display()
+            ));
+        }
+        self.native_lsp = Some(super::LspToolWait {
+            document: document_id,
+            revision,
+            kind,
+            path: path.clone(),
+            action_title: None,
+            started: std::time::Instant::now(),
+            code_reply: Some(reply.clone()),
+        });
+        if let Err(error) = send_lsp_request(manager, kind, document, cursor, query.trim()) {
+            self.native_lsp = None;
+            return Err(error);
+        }
+        self.dirty = true;
+        Ok(())
+    }
+
+    fn code_lsp_target(
+        &self,
+        kind: super::LspToolKind,
+        arguments: &Value,
+    ) -> Result<(crate::state::DocumentId, std::path::PathBuf, usize, String), String> {
+        let position = matches!(
+            kind,
+            super::LspToolKind::Hover
+                | super::LspToolKind::Definition
+                | super::LspToolKind::References
+                | super::LspToolKind::Declaration
+                | super::LspToolKind::TypeDefinition
+                | super::LspToolKind::Implementation
+                | super::LspToolKind::CodeActions
+        );
+        let needs_path = position || matches!(kind, super::LspToolKind::Symbols);
+        let query = if matches!(kind, super::LspToolKind::WorkspaceSymbols) {
+            let query = arguments
+                .get("query")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            if query.is_empty() {
+                return Err("query must be a non-empty string".to_string());
+            }
+            query
+        } else {
+            String::new()
+        };
+        let raw_path = arguments.get("path").and_then(Value::as_str);
+        if needs_path && raw_path.is_none() {
+            return Err("path must be a non-empty string".to_string());
+        }
+        let root = &self.state.explorer.root;
+        let path = match raw_path {
+            Some(raw) => Some(crate::native::resolve_path(root, raw)?),
+            None => None,
+        };
+        let document_id = match &path {
+            Some(path) => self
+                .state
+                .documents
+                .values()
+                .find(|document| {
+                    !document.read_only
+                        && document
+                            .path
+                            .as_deref()
+                            .is_some_and(|open| super::same_path(open, path))
+                })
+                .map(|document| document.id)
+                .ok_or_else(|| {
+                    format!(
+                        "{} is not open in a tab; open it before requesting LSP",
+                        raw_path.unwrap_or_default()
+                    )
+                })?,
+            None => self
+                .state
+                .active_document_id()
+                .ok_or_else(|| "no active document to choose a language server".to_string())?,
+        };
+        let Some(document) = self.state.documents.get(&document_id) else {
+            return Err("open document disappeared".to_string());
+        };
+        let path = document.path.clone().unwrap_or_default();
+        let cursor = if position {
+            let line = arguments
+                .get("line")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| "line must be a positive integer".to_string())?;
+            let column = arguments
+                .get("column")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| "column must be a positive integer".to_string())?;
+            let line_index = line.saturating_sub(1) as usize;
+            if line == 0 || line_index >= document.line_count() {
+                return Err(format!("line {line} is outside the open document"));
+            }
+            let line_len = document.line_len(line_index);
+            if column == 0 || (column as usize) > line_len.saturating_add(1) {
+                return Err(format!("column {column} is outside line {line}"));
+            }
+            document
+                .char_of_line(line_index)
+                .saturating_add((column as usize).saturating_sub(1))
+        } else {
+            0
+        };
+        Ok((document_id, path, cursor, query))
     }
 
     /// Answer one host tool call from a sandbox pass. These tools run on the UI
@@ -7086,6 +7213,46 @@ fn normalize_lexical(path: &std::path::Path) -> std::path::PathBuf {
         }
     }
     out
+}
+
+fn lsp_tool_kind(tool: &str) -> Option<super::LspToolKind> {
+    Some(match tool {
+        "lsp_hover" => super::LspToolKind::Hover,
+        "lsp_definition" => super::LspToolKind::Definition,
+        "lsp_references" => super::LspToolKind::References,
+        "lsp_declaration" => super::LspToolKind::Declaration,
+        "lsp_type_definition" => super::LspToolKind::TypeDefinition,
+        "lsp_implementation" => super::LspToolKind::Implementation,
+        "lsp_symbols" => super::LspToolKind::Symbols,
+        "lsp_workspace_symbols" => super::LspToolKind::WorkspaceSymbols,
+        "lsp_code_actions" => super::LspToolKind::CodeActions,
+        "lsp_workspace_diagnostics" => super::LspToolKind::WorkspaceDiagnostics,
+        _ => return None,
+    })
+}
+
+fn send_lsp_request(
+    manager: &mut crate::lsp::LspManager,
+    kind: super::LspToolKind,
+    document: &crate::editor::document::Document,
+    cursor: usize,
+    query: &str,
+) -> Result<(), String> {
+    match kind {
+        super::LspToolKind::Hover => manager.hover(document, cursor),
+        super::LspToolKind::Definition => manager.definition(document, cursor),
+        super::LspToolKind::References => manager.references(document, cursor),
+        super::LspToolKind::Declaration => manager.declaration(document, cursor),
+        super::LspToolKind::TypeDefinition => manager.type_definition(document, cursor),
+        super::LspToolKind::Implementation => manager.implementation(document, cursor),
+        super::LspToolKind::Symbols => manager.symbols(document),
+        super::LspToolKind::WorkspaceSymbols => manager.workspace_symbols(document, query),
+        super::LspToolKind::CodeActions => manager.code_actions(document, cursor),
+        super::LspToolKind::WorkspaceDiagnostics => manager.workspace_diagnostics(document),
+        super::LspToolKind::ApplyCodeAction => {
+            Err("code action apply uses the dedicated tool".to_string())
+        }
+    }
 }
 
 fn canonicalish(path: &std::path::Path) -> std::path::PathBuf {

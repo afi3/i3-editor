@@ -3814,6 +3814,107 @@ fn lsp_ai_tools_return_hover_and_definition_text() {
 }
 
 #[test]
+#[cfg(unix)]
+fn code_scripts_call_read_only_lsp_tools() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream;
+
+    fn frame(reader: &mut impl BufRead) -> Option<Value> {
+        let mut length = None;
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).ok()? == 0 {
+                return None;
+            }
+            let line = line.trim_end();
+            if line.is_empty() {
+                break;
+            }
+            if let Some(value) = line.strip_prefix("Content-Length:") {
+                length = value.trim().parse::<usize>().ok();
+            }
+        }
+        let mut body = vec![0; length?];
+        reader.read_exact(&mut body).ok()?;
+        serde_json::from_slice(&body).ok()
+    }
+
+    fn reply(writer: &mut UnixStream, value: &Value) {
+        let body = value.to_string();
+        let _ = write!(writer, "Content-Length: {}\r\n\r\n{body}", body.len());
+    }
+
+    let (mut app, dir) = fixture("fn main() {}\n");
+    let target = dir.join("note.txt");
+    let uri = crate::lsp::uri(&target);
+    let (stream, peer) = UnixStream::pair().expect("pair");
+    std::thread::spawn(move || {
+        let read = peer.try_clone().expect("clone");
+        let mut reader = BufReader::new(read);
+        let mut writer = peer;
+        while let Some(message) = frame(&mut reader) {
+            let result = match message.get("method").and_then(Value::as_str) {
+                Some("initialize") => Some(json!({"capabilities": {}})),
+                Some("textDocument/hover") => {
+                    Some(json!({"contents": {"kind": "plaintext", "value": "hover text"}}))
+                }
+                Some("textDocument/definition") => Some(json!([{
+                    "uri": uri,
+                    "range": {
+                        "start": {"line": 0, "character": 0},
+                        "end": {"line": 0, "character": 4}
+                    }
+                }])),
+                _ => None,
+            };
+            if let Some(result) = result {
+                reply(
+                    &mut writer,
+                    &json!({"jsonrpc": "2.0", "id": message["id"], "result": result}),
+                );
+            }
+        }
+    });
+
+    let mut lsp_config = crate::config::LspConfig::default();
+    lsp_config.servers.insert(
+        "fake".to_string(),
+        crate::config::LspServerConfig {
+            command: "fake".to_string(),
+            args: Vec::new(),
+            extensions: vec!["txt".to_string()],
+            filenames: Vec::new(),
+        },
+    );
+    app.state.config.lsp = lsp_config.clone();
+    let mut manager = crate::lsp::LspManager::new(&lsp_config, dir.clone());
+    manager.attach_for_test("fake", stream).expect("attach");
+    app.lsp = Some(manager);
+
+    app.state.ai.pending.push_back(code_call(
+        "code-lsp",
+        "local r = codemode.join({\n\
+    {tool = 'lsp_hover', arguments = {path = 'note.txt', line = 1, column = 1}},\n\
+    {tool = 'lsp_definition', arguments = {path = 'note.txt', line = 1, column = 1}},\n\
+})\n\
+return tostring(r[1].ok) .. '|' .. r[1].value .. '|' .. tostring(r[2].ok) .. '|' .. r[2].value",
+    ));
+    app.allow_ai_tool();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while app.code_task.is_some() && std::time::Instant::now() < deadline {
+        app.pump_code();
+        app.pump_lsp();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(app.code_task.is_none(), "code task did not finish");
+    let (text, error) = last_tool_result(&app);
+    assert!(!error, "{text}");
+    assert!(text.starts_with("true|hover text|true|"), "{text}");
+    assert!(text.contains("note.txt:1:1"), "{text}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn plugin_argument_rewrites_apply_before_approval_and_storage() {
     let (mut app, dir) = fixture("x\n");
     let plugin_dir = dir.join("plugins");
