@@ -84,6 +84,7 @@ pub fn is_lsp_tool(tool: &str) -> bool {
 pub const HOST_WRITES: &[&str] = &[
     "git_stage",
     "git_unstage",
+    "git_commit",
     "memory_write",
     "lsp_apply_code_action",
 ];
@@ -1516,7 +1517,12 @@ fn host_write(
     log.fresh_steps.push(step);
     drop(log);
     if result.is_ok() {
-        effects.borrow_mut().writes.push(format!("{name} {target}"));
+        let line = if target.is_empty() {
+            name.to_string()
+        } else {
+            format!("{name} {target}")
+        };
+        effects.borrow_mut().writes.push(line);
     }
     result
 }
@@ -2172,7 +2178,7 @@ mod tests {
         let output = text(pass(&dir, &mut exec, &ask).0).expect("script runs");
         assert_eq!(
             output,
-            "edit_file,git_diff,git_log,git_stage,git_status,git_unstage,list_dir,lsp_apply_code_action,lsp_code_actions,lsp_declaration,lsp_definition,lsp_diagnostics,lsp_hover,lsp_implementation,lsp_references,lsp_symbols,lsp_type_definition,lsp_workspace_diagnostics,lsp_workspace_symbols,memory_read,memory_write,read_file,read_output,search,todo,write_file"
+            "edit_file,git_commit,git_diff,git_log,git_stage,git_status,git_unstage,list_dir,lsp_apply_code_action,lsp_code_actions,lsp_declaration,lsp_definition,lsp_diagnostics,lsp_hover,lsp_implementation,lsp_references,lsp_symbols,lsp_type_definition,lsp_workspace_diagnostics,lsp_workspace_symbols,memory_read,memory_write,read_file,read_output,search,todo,write_file"
         );
     }
 

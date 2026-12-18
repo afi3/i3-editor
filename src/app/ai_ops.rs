@@ -179,6 +179,7 @@ impl App {
         if let Some(task) = self.native_git_commit.take() {
             task.cancel();
         }
+        self.code_git_commit_reply = None;
         if let Some(task) = self.native_subagent.take() {
             task.cancel();
         }
@@ -1593,6 +1594,7 @@ impl App {
         self.native_check_output = None;
         self.native_verify = None;
         self.native_git_commit = None;
+        self.code_git_commit_reply = None;
         self.native_subagent = None;
         self.native_tasks = None;
         self.objective_batch = None;
@@ -4194,7 +4196,9 @@ impl App {
                     arguments,
                     reply,
                 }) => {
-                    if crate::ai::codemode::is_lsp_tool(&tool) {
+                    if tool == "git_commit" {
+                        self.start_code_git_commit(&arguments, reply);
+                    } else if crate::ai::codemode::is_lsp_tool(&tool) {
                         self.start_code_lsp(&tool, &arguments, reply);
                     } else {
                         let result = self.run_code_host_tool(&tool, &arguments);
@@ -6132,6 +6136,11 @@ impl App {
             return;
         };
         self.native_git_commit = None;
+        if let Some(reply) = self.code_git_commit_reply.take() {
+            let _ = reply.send(result);
+            self.dirty = true;
+            return;
+        }
         let Some(waiting) = self.state.ai.waiting.take() else {
             return;
         };
@@ -6517,6 +6526,36 @@ impl App {
         let text = self.limit_tool_text(tool_content_text(content));
         let _ = reply.send(if is_error { Err(text) } else { Ok(text) });
         true
+    }
+
+    /// Start a `git_commit` request for a sandbox pass and answer the worker
+    /// when the git task finishes or the turn is cancelled.
+    fn start_code_git_commit(
+        &mut self,
+        arguments: &Value,
+        reply: std::sync::mpsc::SyncSender<std::result::Result<String, String>>,
+    ) {
+        if self.native_git_commit.is_some() {
+            let _ = reply.send(Err("another git commit is running".to_string()));
+            return;
+        }
+        let root = self.state.explorer.root.clone();
+        let binary = self.state.config.git.binary.clone();
+        match crate::native::git_commit_target(&binary, &root, arguments) {
+            Ok((repo, message)) => {
+                self.native_git_commit =
+                    Some(crate::git::CommandTask::commit(binary, repo, message));
+                self.code_git_commit_reply = Some(reply);
+                self.state
+                    .ai
+                    .entries
+                    .push("[git] committing staged changes...".to_string());
+                self.dirty = true;
+            }
+            Err(error) => {
+                let _ = reply.send(Err(error));
+            }
+        }
     }
 
     /// Start a read-only LSP request for a sandbox pass. The reply lands when

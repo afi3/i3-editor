@@ -6977,3 +6977,72 @@ fn code_scripts_stage_through_the_host_after_approval() {
     assert_eq!(String::from_utf8_lossy(&staged.stdout).trim(), "note.txt");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn code_scripts_commit_through_the_host_after_approval() {
+    use std::process::Command as Process;
+
+    if Process::new("git").arg("--version").output().is_err() {
+        eprintln!("skipping host git commit: git unavailable");
+        return;
+    }
+    let (mut app, dir) = fixture("needle\n");
+    let git = |args: &[&str]| {
+        let status = Process::new("git")
+            .args(args)
+            .current_dir(&dir)
+            .status()
+            .expect("git");
+        assert!(status.success(), "git {args:?}");
+    };
+    git(&["init", "-q"]);
+    git(&["config", "user.email", "test@example.com"]);
+    git(&["config", "user.name", "Test"]);
+    git(&["add", "note.txt"]);
+
+    start_code(
+        &mut app,
+        "commit",
+        "return tools.git_commit({message = 'script commit'})",
+    );
+    let paused = app
+        .state
+        .ai
+        .code_run
+        .as_ref()
+        .and_then(|execution| execution.paused.as_ref())
+        .expect("commit is pending");
+    assert_eq!(paused.tool, "git_commit");
+
+    app.approve_code_pause(None);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while app.code_task.is_some() && std::time::Instant::now() < deadline {
+        app.pump_code();
+        app.pump_native_git_commit();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(app.code_task.is_none(), "code task did not finish");
+    let (text, error) = last_tool_result(&app);
+    assert!(!error, "{text}");
+    let log = Process::new("git")
+        .args(["log", "--oneline"])
+        .current_dir(&dir)
+        .output()
+        .expect("git log");
+    assert!(
+        String::from_utf8_lossy(&log.stdout).contains("script commit"),
+        "{}",
+        String::from_utf8_lossy(&log.stdout)
+    );
+    assert!(app.native_undo.is_empty(), "host writes carry no file undo");
+    assert!(
+        app.state
+            .ai
+            .entries
+            .iter()
+            .any(|entry| entry == "[write] git_commit"),
+        "{:?}",
+        app.state.ai.entries
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
