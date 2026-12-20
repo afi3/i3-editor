@@ -191,6 +191,7 @@ impl App {
             }
         }
         self.code_tasks_reply = None;
+        self.code_mcp_wait = None;
         if let Some(batch) = self.objective_batch.take() {
             for (_, task) in batch.tasks {
                 task.cancel();
@@ -209,6 +210,7 @@ impl App {
                 .store(true, std::sync::atomic::Ordering::Relaxed);
         }
         self.code_mcp.clear();
+        self.code_mcp_wait = None;
         if task_origin == Some(crate::ai::codemode::Origin::User) {
             self.state.ai.entries.push("[code] cancelled".to_string());
         }
@@ -1607,6 +1609,7 @@ impl App {
         self.native_diagnostics = None;
         self.native_lsp = None;
         self.native_mcp = None;
+        self.code_mcp_wait = None;
         self.state.ai.entries.clear();
         self.state.ai.conversation.clear();
         self.state.ai.input.clear();
@@ -4297,6 +4300,8 @@ impl App {
             self.start_code_task(arguments, reply);
         } else if tool == "tasks" {
             self.start_code_tasks(arguments, reply);
+        } else if crate::ai::codemode::is_mcp_resource(tool) {
+            self.start_code_mcp_resource(tool, arguments, reply);
         } else if crate::ai::codemode::is_lsp_tool(tool) {
             self.start_code_lsp(tool, arguments, reply);
         } else {
@@ -6618,6 +6623,14 @@ impl App {
             if let Some((_, reply)) = self.code_mcp.remove(&id) {
                 let _ = reply.send(Err(message.to_string()));
             }
+        }
+        if self
+            .code_mcp_wait
+            .as_ref()
+            .is_some_and(|wait| wait.server == server)
+            && let Some(wait) = self.code_mcp_wait.take()
+        {
+            let _ = wait.reply.send(Err(message.to_string()));
         }
     }
 

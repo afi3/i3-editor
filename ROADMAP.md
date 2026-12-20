@@ -1776,3 +1776,29 @@ copy its last response and no longer stops at an eight-round limit. `verify` and
 - [x] `forgeguard gate --changed` -> 0 errors, 0 warnings, 0 failed checks.
 - [x] The aarch64 macOS asset passes its SHA-256 and reports
       `i3-editor 0.2.10`.
+
+## Post-v0.2.10 — harness and terminal follow-ups: landed
+
+Landed after the `v0.2.10` tag; not yet released.
+
+- **`verify` and `task`/`tasks` in code-mode** (2026-12-20). Lua scripts can
+  call configured `[ai.verify.<name>]` commands and run read-only or approved
+  subagents through the same approval pause and worker pumps as direct tools.
+- **Read-only MCP resources and prompts from code-mode** (2026-12-20).
+  `tools.mcp_resources`, `mcp_resource`, `mcp_resource_templates`,
+  `mcp_prompts`, and `mcp_prompt` are available to sandbox scripts, wait on the
+  trusted server reply, and stay read-only in plan mode; the same five native
+  tools now classify as `read-only`, so plan mode and write-approval policies
+  expose them consistently.
+- **Terminal output copy** (2026-12-20). Drag or right-click in the terminal
+  body to select and copy output to the internal and system clipboards;
+  Shift-drag selects when a program tracks mouse events, and `copy`/`select_all`
+  work from the palette.
+- **Documentation links and stale claims** (2026-12-20). README and the landing
+  page link the architecture, data-model, specification, and roadmap docs; the
+  README/architecture wording about the removed eight-round model cap is
+  corrected.
+
+Verification: `cargo test --locked` -> 911 passed, 1 ignored (3 suites);
+`cargo fmt --all -- --check` clean; `cargo clippy --all-targets --all-features
+--locked -- -D warnings` clean; `forgeguard gate --changed` 0 errors/warnings.

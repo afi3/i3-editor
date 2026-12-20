@@ -826,9 +826,11 @@ is unavailable; MCP servers are not sandboxed by this option.
   their tool-result messages cannot carry images. Larger or
   empty images become text placeholders. MCP `resource` results use their text
   or a descriptor, `resource_link` and `audio` become descriptors, and
-  `structuredContent` is appended as JSON text for the model. A turn stops after 8 model round
-  trips, on cancellation, or on an API/MCP error. Native edits and background agents are opt-in features; every
-  write still needs confirmation or an explicit allowlist.
+  `structuredContent` is appended as JSON text for the model. A turn keeps going until
+  the model stops calling tools, on cancellation, or on an API/MCP error; set
+  `max_session_tokens` or `max_session_cost_usd` to stop runaway tool loops. Native edits
+  and background agents are opt-in features; every write still needs confirmation or an
+  explicit allowlist.
 - Before each request the conversation is capped by the active model's
   `context_window` when declared, else `max_context_tokens`, and by
   `max_history_turns`; whole turns are dropped, and a compaction summary is
@@ -970,7 +972,8 @@ The harness also exposes built-in tools, independent of MCP:
   `lsp_implementation`, `lsp_symbols`, `lsp_workspace_symbols`,
   `lsp_code_actions`, `lsp_workspace_diagnostics`, `lsp_apply_code_action`,
   `git_stage`, `git_unstage`, `git_commit`, `memory_write`, `task`, `tasks`,
-  and configured
+  `mcp_resources`, `mcp_resource`, `mcp_resource_templates`, `mcp_prompts`,
+  `mcp_prompt`, and configured
   `verify` commands; those run on
   the editor thread while the worker waits, so they see live diagnostics, open
   buffers, and the pinned checklist. `lsp_apply_code_action` follows the write
@@ -984,7 +987,10 @@ The harness also exposes built-in tools, independent of MCP:
   `allow_write = true` enables file edits inside that subagent. `tasks` runs up
   to four read-only subagents in parallel and returns their combined reports.
   Neither call produces file undo entries. `codemode.search('task')` and
-  `codemode.describe('task')` expose their schemas.
+  `codemode.describe('task')` expose their schemas. The MCP resource and prompt
+  tools (`mcp_resources`, `mcp_resource`, `mcp_resource_templates`,
+  `mcp_prompts`, `mcp_prompt`) require an already-trusted server and wait on
+  its reply just like the direct tools; they stay read-only in plan mode.
   Read-only
   MCP tools
   are callable as `tools.<server>__<tool>({...})` and appear in

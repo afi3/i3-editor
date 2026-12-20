@@ -280,6 +280,178 @@ impl App {
         );
     }
 
+    /// Start one MCP resource or prompt request for a sandbox pass and answer
+    /// the worker when the server replies, fails, or the request times out.
+    pub(crate) fn start_code_mcp_resource(
+        &mut self,
+        tool: &str,
+        arguments: &Value,
+        reply: std::sync::mpsc::SyncSender<std::result::Result<String, String>>,
+    ) {
+        if self.code_mcp_wait.is_some() || self.native_mcp.is_some() {
+            let _ = reply.send(Err("another MCP resource request is running".to_string()));
+            return;
+        }
+        let (kind, server, target) = match self.validate_code_mcp_request(tool, arguments) {
+            Ok(request) => request,
+            Err(error) => {
+                let _ = reply.send(Err(error));
+                return;
+            }
+        };
+        let sent = {
+            let manager = self.mcp.as_mut().expect("validated MCP manager");
+            match kind {
+                super::McpToolKind::Resources => manager.list_resources(&server),
+                super::McpToolKind::Resource => {
+                    manager.read_resource(&server, target.as_deref().unwrap_or_default())
+                }
+                super::McpToolKind::ResourceTemplates => manager.list_resource_templates(&server),
+                super::McpToolKind::Prompts => manager.list_prompts(&server),
+                super::McpToolKind::Prompt => manager.get_prompt_with_args(
+                    &server,
+                    target.as_deref().unwrap_or_default(),
+                    arguments
+                        .get("arguments")
+                        .cloned()
+                        .unwrap_or_else(|| serde_json::json!({})),
+                ),
+            }
+        };
+        if let Err(error) = sent {
+            let _ = reply.send(Err(error));
+            return;
+        }
+        self.code_mcp_wait = Some(super::CodeMcpWait {
+            kind,
+            server,
+            target,
+            started: std::time::Instant::now(),
+            reply,
+        });
+        self.dirty = true;
+    }
+
+    fn validate_code_mcp_request(
+        &self,
+        tool: &str,
+        arguments: &Value,
+    ) -> Result<(super::McpToolKind, String, Option<String>), String> {
+        let kind = match tool {
+            "mcp_resources" => super::McpToolKind::Resources,
+            "mcp_resource" => super::McpToolKind::Resource,
+            "mcp_resource_templates" => super::McpToolKind::ResourceTemplates,
+            "mcp_prompts" => super::McpToolKind::Prompts,
+            _ => super::McpToolKind::Prompt,
+        };
+        let server = arguments
+            .get("server")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| "server must be a non-empty string".to_string())?
+            .to_string();
+        if !self.mcp_trusted(&server) {
+            return Err(format!("trust MCP {server} before using its resources"));
+        }
+        let Some(manager) = self.mcp.as_ref() else {
+            return Err("MCP manager is unavailable".to_string());
+        };
+        if !manager.names().contains(&server.as_str()) {
+            return Err(format!("unknown MCP server {server}"));
+        }
+        let target = match kind {
+            super::McpToolKind::Resource => Some(
+                arguments
+                    .get("uri")
+                    .and_then(Value::as_str)
+                    .filter(|value| !value.is_empty())
+                    .ok_or_else(|| "uri must be a non-empty string".to_string())?
+                    .to_string(),
+            ),
+            super::McpToolKind::Prompt => Some(
+                arguments
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .filter(|value| !value.is_empty())
+                    .ok_or_else(|| "name must be a non-empty string".to_string())?
+                    .to_string(),
+            ),
+            _ => None,
+        };
+        Ok((kind, server, target))
+    }
+
+    pub(crate) fn finish_code_mcp_event(&mut self, event: &crate::mcp::Event) -> bool {
+        let output = {
+            let Some(wait) = self.code_mcp_wait.as_ref() else {
+                return false;
+            };
+            match event {
+                crate::mcp::Event::Resources { server, resources }
+                    if wait.kind == super::McpToolKind::Resources && wait.server == *server =>
+                {
+                    Some(format_mcp_resources(resources))
+                }
+                crate::mcp::Event::Resource {
+                    server,
+                    uri,
+                    content,
+                    mime_type,
+                } if wait.kind == super::McpToolKind::Resource
+                    && wait.server == *server
+                    && wait.target.as_deref() == Some(uri.as_str()) =>
+                {
+                    Some(format!("{uri} ({mime_type})\n\n{content}"))
+                }
+                crate::mcp::Event::ResourceTemplates { server, templates }
+                    if wait.kind == super::McpToolKind::ResourceTemplates
+                        && wait.server == *server =>
+                {
+                    Some(format_mcp_templates(templates))
+                }
+                crate::mcp::Event::Prompts { server, prompts }
+                    if wait.kind == super::McpToolKind::Prompts && wait.server == *server =>
+                {
+                    Some(format_mcp_prompts(prompts))
+                }
+                crate::mcp::Event::Prompt {
+                    server,
+                    name,
+                    content,
+                } if wait.kind == super::McpToolKind::Prompt
+                    && wait.server == *server
+                    && wait.target.as_deref() == Some(name.as_str()) =>
+                {
+                    Some(content.clone())
+                }
+                _ => None,
+            }
+        };
+        let Some(output) = output else {
+            return false;
+        };
+        if let Some(wait) = self.code_mcp_wait.take() {
+            let _ = wait.reply.send(Ok(output));
+            self.dirty = true;
+        }
+        true
+    }
+
+    pub(crate) fn expire_code_mcp(&mut self) {
+        let Some(wait) = self.code_mcp_wait.as_ref() else {
+            return;
+        };
+        if wait.started.elapsed() < std::time::Duration::from_secs(5) {
+            return;
+        }
+        if let Some(wait) = self.code_mcp_wait.take() {
+            let _ = wait
+                .reply
+                .send(Err(format!("MCP request for {} timed out", wait.server)));
+            self.dirty = true;
+        }
+    }
+
     pub(crate) fn finish_native_mcp_event(&mut self, event: &crate::mcp::Event) -> bool {
         match event {
             crate::mcp::Event::Resources { server, resources } => {
@@ -389,12 +561,16 @@ impl App {
         let events = manager.pump();
         let mut refresh_tools = false;
         for event in events {
+            if self.finish_code_mcp_event(&event) {
+                continue;
+            }
             if self.finish_native_mcp_event(&event) {
                 continue;
             }
             refresh_tools |= self.handle_mcp_event(event);
         }
         self.expire_native_mcp();
+        self.expire_code_mcp();
         if !refresh_tools {
             return;
         }

@@ -50,6 +50,11 @@ pub fn capability(tool: &str) -> &'static str {
         | "lsp_workspace_symbols"
         | "lsp_code_actions"
         | "lsp_workspace_diagnostics"
+        | "mcp_resources"
+        | "mcp_resource"
+        | "mcp_resource_templates"
+        | "mcp_prompts"
+        | "mcp_prompt"
         | "memory_read"
         | "todo"
         | "code" => "read-only",
@@ -2052,6 +2057,8 @@ mod tests {
         let spill = spill_to(&dir, &text).expect("spill");
         assert_eq!(spill.chars, text.chars().count());
         assert_eq!(capability("read_output"), "read-only");
+        assert_eq!(capability("mcp_resources"), "read-only");
+        assert_eq!(capability("mcp_prompt"), "read-only");
         assert!(
             tools().iter().any(|(name, _)| *name == "read_output"),
             "read_output must be offered"

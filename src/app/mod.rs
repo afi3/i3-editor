@@ -99,6 +99,7 @@ impl App {
             native_diagnostics: None,
             native_lsp: None,
             native_mcp: None,
+            code_mcp_wait: None,
             native_tasks: None,
             objective_batch: None,
             code_task: None,
@@ -201,6 +202,15 @@ pub(crate) struct McpToolWait {
     pub server: String,
     pub target: Option<String>,
     pub started: Instant,
+}
+
+/// A code-mode MCP resource/prompt request waiting for a server reply.
+pub(crate) struct CodeMcpWait {
+    pub kind: McpToolKind,
+    pub server: String,
+    pub target: Option<String>,
+    pub started: Instant,
+    pub reply: std::sync::mpsc::SyncSender<std::result::Result<String, String>>,
 }
 
 pub(crate) struct NativeTaskBatch {
@@ -338,6 +348,8 @@ pub struct App {
     pub(crate) native_lsp: Option<LspToolWait>,
     /// MCP resource or prompt request waiting for a reply for an AI tool.
     pub(crate) native_mcp: Option<McpToolWait>,
+    /// MCP resource or prompt request waiting for a sandbox pass.
+    pub(crate) code_mcp_wait: Option<CodeMcpWait>,
     /// Parallel read-only subagents started by native/tasks.
     pub(crate) native_tasks: Option<NativeTaskBatch>,
     pub(crate) code_task: Option<crate::app::ai_ops::CodeTask>,
@@ -554,6 +566,7 @@ impl App {
             native_diagnostics: None,
             native_lsp: None,
             native_mcp: None,
+            code_mcp_wait: None,
             native_tasks: None,
             objective_batch: None,
             code_task: None,

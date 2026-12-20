@@ -177,15 +177,16 @@ fn dragging_terminal_output_selects_and_copies_it() {
     panel.write(b"printf '\\033[2J\\033[HCOPYME-123\\n'\n");
     for _ in 0..150 {
         panel.pump();
-        if panel.screen().contents().contains("COPYME-123") {
+        let screen = panel.screen().contents();
+        if screen.contains("COPYME-123") && !screen.contains("printf") {
             break;
         }
         std::thread::sleep(Duration::from_millis(20));
     }
+    let screen = panel.screen().contents();
     assert!(
-        panel.screen().contents().contains("COPYME-123"),
-        "screen: {:?}",
-        panel.screen().contents()
+        screen.contains("COPYME-123") && !screen.contains("printf"),
+        "screen: {screen:?}"
     );
     app.state.terminals.push(panel);
 
@@ -256,16 +257,17 @@ fn shift_drag_selects_terminal_text_when_the_program_tracks_mouse() {
     panel.write(b"printf '\\033[?1000h\\033[?1006h\\033[2J\\033[HCOPYME-123\\n'; cat -v\n");
     for _ in 0..150 {
         panel.pump();
-        if panel.reports_mouse() && panel.screen().contents().contains("COPYME-123") {
+        let screen = panel.screen().contents();
+        if panel.reports_mouse() && screen.contains("COPYME-123") && !screen.contains("printf") {
             break;
         }
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(panel.reports_mouse(), "program enabled mouse reporting");
+    let screen = panel.screen().contents();
     assert!(
-        panel.screen().contents().contains("COPYME-123"),
-        "screen: {:?}",
-        panel.screen().contents()
+        screen.contains("COPYME-123") && !screen.contains("printf"),
+        "screen: {screen:?}"
     );
     app.state.terminals.push(panel);
 

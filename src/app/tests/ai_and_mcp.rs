@@ -7012,6 +7012,56 @@ fn code_scripts_call_mcp_tools_with_approval() {
     assert!(!error, "{text}");
     assert_eq!(text, "hi");
 
+    app.state.ai.pending.push_back(code_call(
+        "mcp-meta",
+        "local r = tools.mcp_resources({server = 'mock'})\n\
+         local t = tools.mcp_resource_templates({server = 'mock'})\n\
+         local p = tools.mcp_prompts({server = 'mock'})\n\
+         return r .. '|' .. t .. '|' .. p",
+    ));
+    app.allow_ai_tool();
+    settle_code_mcp(&mut app);
+    let (text, error) = last_tool_result(&app);
+    assert!(!error, "{text}");
+    assert!(text.contains("mock://readme"), "{text}");
+    assert!(text.contains("mock://item/{id}"), "{text}");
+    assert!(text.contains("review"), "{text}");
+
+    app.state.ai.pending.push_back(code_call(
+        "mcp-read-resource",
+        "return tools.mcp_resource({server = 'mock', uri = 'mock://readme'})",
+    ));
+    app.allow_ai_tool();
+    settle_code_mcp(&mut app);
+    let (text, error) = last_tool_result(&app);
+    assert!(!error, "{text}");
+    assert!(text.contains("hello resource"), "{text}");
+
+    app.state.ai.pending.push_back(code_call(
+        "mcp-join-meta",
+        "local r = codemode.join({{tool = 'mcp_resource', arguments = {server = 'mock', uri = 'mock://readme'}}})\n\
+         return r[1].ok and r[1].value or r[1].error",
+    ));
+    app.allow_ai_tool();
+    settle_code_mcp(&mut app);
+    let (text, error) = last_tool_result(&app);
+    assert!(!error, "{text}");
+    assert!(text.contains("hello resource"), "{text}");
+
+    let error = run_code(&mut app, "return tools.mcp_resources({server = 'missing'})")
+        .expect_err("untrusted server is rejected");
+    assert!(error.contains("trust MCP missing"), "{error}");
+
+    app.state.ai.pending.push_back(code_call(
+        "mcp-prompt",
+        "return tools.mcp_prompt({server = 'mock', name = 'review', arguments = {path = 'a'}})",
+    ));
+    app.allow_ai_tool();
+    settle_code_mcp(&mut app);
+    let (text, error) = last_tool_result(&app);
+    assert!(!error, "{text}");
+    assert!(text.contains("review it"), "{text}");
+
     app.state.ai.plan_mode = true;
     let error = run_code(&mut app, "return tools.mock__echo({text = 'no'})")
         .expect_err("plan mode blocks MCP writes");

@@ -1,10 +1,11 @@
 //! Resumable Lua composition for the AI harness (`native/code`).
 //!
 //! The model gets one tool and writes a Lua script whose capabilities are the
-//! synchronous native tools: the read-only tools plus `write_file` and
-//! `edit_file`. There is no `io`, `os`, `package`, shell, or network access. An
-//! instruction hook bounds wall-clock time, and a tool call cap plus a memory
-//! limit bound runaway scripts.
+//! native, host-answered, MCP, LSP, git, verify, subagent, and configured
+//! snippet tools, including read-only MCP resource and prompt lookups. There is
+//! no `io`, `os`, `package`, shell, or network access. An instruction hook
+//! bounds wall-clock time, and a tool call cap plus a memory limit bound
+//! runaway scripts.
 //!
 //! An execution is resumable. A write that the host policy does not allow yet
 //! stops the pass and records a [`Pending`] action; approving it re-runs the
@@ -56,7 +57,20 @@ pub const HOST_READS: &[&str] = &[
     "lsp_workspace_symbols",
     "lsp_code_actions",
     "lsp_workspace_diagnostics",
+    "mcp_resources",
+    "mcp_resource",
+    "mcp_resource_templates",
+    "mcp_prompts",
+    "mcp_prompt",
 ];
+
+/// Host-answered read tools that wait on an MCP server reply.
+pub fn is_mcp_resource(tool: &str) -> bool {
+    matches!(
+        tool,
+        "mcp_resources" | "mcp_resource" | "mcp_resource_templates" | "mcp_prompts" | "mcp_prompt"
+    )
+}
 
 /// Host reads that wait on an LSP reply instead of answering synchronously.
 pub fn is_lsp_read(tool: &str) -> bool {
@@ -2233,7 +2247,7 @@ mod tests {
         let output = text(pass(&dir, &mut exec, &ask).0).expect("script runs");
         assert_eq!(
             output,
-            "edit_file,git_commit,git_diff,git_log,git_stage,git_status,git_unstage,list_dir,lsp_apply_code_action,lsp_code_actions,lsp_declaration,lsp_definition,lsp_diagnostics,lsp_hover,lsp_implementation,lsp_references,lsp_symbols,lsp_type_definition,lsp_workspace_diagnostics,lsp_workspace_symbols,memory_read,memory_write,read_file,read_output,search,task,tasks,todo,write_file"
+            "edit_file,git_commit,git_diff,git_log,git_stage,git_status,git_unstage,list_dir,lsp_apply_code_action,lsp_code_actions,lsp_declaration,lsp_definition,lsp_diagnostics,lsp_hover,lsp_implementation,lsp_references,lsp_symbols,lsp_type_definition,lsp_workspace_diagnostics,lsp_workspace_symbols,mcp_prompt,mcp_prompts,mcp_resource,mcp_resource_templates,mcp_resources,memory_read,memory_write,read_file,read_output,search,task,tasks,todo,write_file"
         );
     }
 

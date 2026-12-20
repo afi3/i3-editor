@@ -457,8 +457,9 @@ TLS/network dependency. The worker returns through a channel; `App::pump_ai`
 appends text or tool calls to the right-side `AiPanel`. Tool calls are resolved
 against the configured MCP server/tool map, shown for per-call confirmation, and
 executed through `McpManager`; their untrusted output is appended as a `tool`
-message before the next request. The loop is capped at 8 model round trips;
-retryable HTTP/curl failures use bounded exponential backoff, and `Esc` cancels
+message before the next request. The loop has no model-round cap;
+`max_session_tokens` and `max_session_cost_usd` stop runaway tool loops when set.
+Retryable HTTP/curl failures use bounded exponential backoff, and `Esc` cancels
 the worker by killing its `curl` child or interrupting the backoff. Cancelling an active tool
 call removes that MCP server process, because MCP has no mandatory cancellation
 acknowledgement; the next question reloads its tools. The panel holds a question
@@ -688,9 +689,11 @@ shell, and network access are absent. The pass is bounded to 64 KiB of source,
 on an MCP reply; `[ai] code_only` narrows the offered native catalog to
 `native/code` while MCP and plugin tools keep their own allow/deny policy.
 Native read-only tools run in the worker; host-answered tools run on the UI
-thread through the `CodeEvent::Host` channel, and LSP, `git_commit`, configured
-`verify`, `task`, and `tasks` requests complete through their existing pumps,
-while MCP tools come from one trusted, allowed catalog loaded at pass start. Configured
+thread through the `CodeEvent::Host` channel, and LSP, `mcp_resources`,
+`mcp_resource`, `mcp_resource_templates`, `mcp_prompts`, `mcp_prompt`,
+`git_commit`, configured `verify`, `task`, and `tasks` requests complete through
+their existing pumps, while MCP tools come from one trusted, allowed catalog
+loaded at pass start. Configured
 `[ai.verify.<name>]` names register `tools.verify({name=...})` only when the
 native/verify policy allows them and the pass is not in plan mode; its schema
 and names appear in `codemode.search`/`codemode.describe`. Read-only MCP tools
