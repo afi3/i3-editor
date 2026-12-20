@@ -11,6 +11,15 @@ cursor. Configuration lives in TOML.
 
 ![i3-editor demo](docs/demo.gif)
 
+## Documentation
+
+- [Manual](README.md) — install, keys, configuration, and tool reference
+- [Architecture](ARCHITECTURE.md) — modules and design decisions
+- [Data model](DATA-MODEL.md) — core and code-mode state types
+- [Specification](SPEC.md) — `MASTER.md` mapping and deltas
+- [Roadmap and release notes](ROADMAP.md)
+- [Landing page](https://afi3.github.io/i3-editor/)
+
 ## Install
 
 macOS (Intel and Apple Silicon) and Linux (x86_64 and aarch64):
