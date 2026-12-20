@@ -1591,11 +1591,18 @@ same command closes the panel and kills every shell in it.
   sequences; `Ctrl+[`, `Ctrl+\`, `Ctrl+]`, `Ctrl+^`, and `Ctrl+_` are forwarded.
 - Scrollback is clamped to `[terminal] scrollback`, not a fixed 2000 lines.
   Dropping a shell kills and reaps its child process.
-- Click the panel to focus it. When the program in the shell enables mouse
-  reporting (`DECSET 1000`, `1002`, or `1003`), clicks, drags, and wheel events
-  inside the panel are sent to it using the encoding it asked for (SGR, UTF-8,
-  or X10); the protocol mode gates presses, releases, and motion. Otherwise the
-  wheel scrolls `[terminal] scrollback` lines (default 2000).
+- Click the panel to focus it. Drag inside the terminal body to select output;
+  releasing the drag copies the selected text to the internal clipboard and
+  sends it to the system clipboard with OSC 52. Right-click copies the current
+  selection; the palette's `copy` does the same, and `select_all` selects the
+  visible terminal screen. Typing or scrolling clears the selection. `Ctrl+C`
+  is still forwarded to the shell as an interrupt.
+- When the program in the shell enables mouse reporting (`DECSET 1000`, `1002`,
+  or `1003`), clicks, drags, and wheel events inside the panel are sent to it
+  using the encoding it asked for (SGR, UTF-8, or X10); the protocol mode gates
+  presses, releases, and motion. Hold `Shift` while dragging to select locally
+  without forwarding the gesture. Otherwise the wheel scrolls `[terminal]
+  scrollback` lines (default 2000).
 - The panel height comes from `[terminal] height`; panes keep their minimum size,
   so the panel shrinks instead of squeezing them out.
 - Output is parsed with `vt100` (colors, bold, underline, inverse, cursor) and

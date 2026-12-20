@@ -165,6 +165,135 @@ fn shell_mouse_reports_reach_the_program() {
 }
 
 #[test]
+fn dragging_terminal_output_selects_and_copies_it() {
+    use crate::shell::ShellPanel;
+    use crate::state::Focus;
+    use ratatui::crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+    use std::time::Duration;
+
+    let (mut app, dir) = fixture("note\n");
+    app.state.ui.shell = ratatui::layout::Rect::new(0, 10, 60, 7);
+    let mut panel = ShellPanel::spawn_shell(&dir, 5, 58, "/bin/sh", 2000).expect("shell");
+    panel.write(b"printf '\\033[2J\\033[HCOPYME-123\\n'\n");
+    for _ in 0..150 {
+        panel.pump();
+        if panel.screen().contents().contains("COPYME-123") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        panel.screen().contents().contains("COPYME-123"),
+        "screen: {:?}",
+        panel.screen().contents()
+    );
+    app.state.terminals.push(panel);
+
+    // Body starts at (1, 11); select cells 0..=9 on the first row.
+    let x = 1;
+    let y = 11;
+    app.handle_mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: x,
+        row: y,
+        modifiers: KeyModifiers::NONE,
+    });
+    app.handle_mouse(MouseEvent {
+        kind: MouseEventKind::Drag(MouseButton::Left),
+        column: x + 9,
+        row: y,
+        modifiers: KeyModifiers::NONE,
+    });
+    app.handle_mouse(MouseEvent {
+        kind: MouseEventKind::Up(MouseButton::Left),
+        column: x + 9,
+        row: y,
+        modifiers: KeyModifiers::NONE,
+    });
+
+    assert_eq!(app.state.focus, Focus::Shell);
+    assert_eq!(app.state.clipboard, "COPYME-123");
+
+    app.state.clipboard.clear();
+    app.dispatch(Command::Copy)
+        .expect("copy terminal selection");
+    assert_eq!(app.state.clipboard, "COPYME-123");
+
+    app.state.clipboard.clear();
+    app.dispatch(Command::SelectAll).expect("select terminal");
+    app.dispatch(Command::Copy)
+        .expect("copy all terminal output");
+    assert!(
+        app.state.clipboard.starts_with("COPYME-123"),
+        "clipboard: {:?}",
+        app.state.clipboard
+    );
+
+    app.state.clipboard.clear();
+    if let Some(shell) = app.state.terminals.active_mut() {
+        shell.start_selection(0, 0);
+        shell.update_selection(0, 9);
+    }
+    app.handle_mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Right),
+        column: x,
+        row: y,
+        modifiers: KeyModifiers::NONE,
+    });
+    assert_eq!(app.state.clipboard, "COPYME-123");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn shift_drag_selects_terminal_text_when_the_program_tracks_mouse() {
+    use crate::shell::ShellPanel;
+    use ratatui::crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+    use std::time::Duration;
+
+    let (mut app, dir) = fixture("note\n");
+    app.state.ui.shell = ratatui::layout::Rect::new(0, 10, 60, 7);
+    let mut panel = ShellPanel::spawn_shell(&dir, 5, 58, "/bin/sh", 2000).expect("shell");
+    panel.write(b"printf '\\033[?1000h\\033[?1006h\\033[2J\\033[HCOPYME-123\\n'; cat -v\n");
+    for _ in 0..150 {
+        panel.pump();
+        if panel.reports_mouse() && panel.screen().contents().contains("COPYME-123") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(panel.reports_mouse(), "program enabled mouse reporting");
+    assert!(
+        panel.screen().contents().contains("COPYME-123"),
+        "screen: {:?}",
+        panel.screen().contents()
+    );
+    app.state.terminals.push(panel);
+
+    let x = 1;
+    let y = 11;
+    app.handle_mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: x,
+        row: y,
+        modifiers: KeyModifiers::SHIFT,
+    });
+    app.handle_mouse(MouseEvent {
+        kind: MouseEventKind::Drag(MouseButton::Left),
+        column: x + 9,
+        row: y,
+        modifiers: KeyModifiers::SHIFT,
+    });
+    app.handle_mouse(MouseEvent {
+        kind: MouseEventKind::Up(MouseButton::Left),
+        column: x + 9,
+        row: y,
+        modifiers: KeyModifiers::SHIFT,
+    });
+    assert_eq!(app.state.clipboard, "COPYME-123");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn clicking_a_document_tab_activates_it() {
     use ratatui::crossterm::event::KeyModifiers;
 

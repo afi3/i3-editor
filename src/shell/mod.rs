@@ -40,6 +40,12 @@ fn wrap_paste(text: &str) -> Vec<u8> {
     bytes
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Selection {
+    anchor: (u16, u16),
+    cursor: (u16, u16),
+}
+
 pub struct ShellPanel {
     master: Box<dyn MasterPty + Send>,
     writer: Box<dyn Write + Send>,
@@ -53,6 +59,7 @@ pub struct ShellPanel {
     title: String,
     cwd: std::path::PathBuf,
     exit_reported: bool,
+    selection: Option<Selection>,
 }
 
 impl ShellPanel {
@@ -132,6 +139,7 @@ impl ShellPanel {
             title: shell.to_string(),
             cwd: cwd.to_path_buf(),
             exit_reported: false,
+            selection: None,
         })
     }
 
@@ -161,6 +169,7 @@ impl ShellPanel {
         }
         self.rows = rows;
         self.cols = cols;
+        self.selection = None;
         let _ = self.master.resize(PtySize {
             rows,
             cols,
@@ -171,6 +180,7 @@ impl ShellPanel {
     }
 
     pub fn write(&mut self, bytes: &[u8]) {
+        self.selection = None;
         let _ = self.writer.write_all(bytes);
         let _ = self.writer.flush();
     }
@@ -212,7 +222,87 @@ impl ShellPanel {
         }
         self.scrollback = next;
         self.parser.screen_mut().set_scrollback(next);
+        self.selection = None;
         true
+    }
+    /// Start a new selection at a zero-based cell inside the visible panel.
+    pub fn start_selection(&mut self, row: u16, col: u16) {
+        let point = self.clamp_point(row, col);
+        self.selection = Some(Selection {
+            anchor: point,
+            cursor: point,
+        });
+    }
+
+    /// Extend the active selection to another zero-based panel cell.
+    pub fn update_selection(&mut self, row: u16, col: u16) {
+        let point = self.clamp_point(row, col);
+        if let Some(selection) = &mut self.selection {
+            selection.cursor = point;
+        }
+    }
+
+    /// Select the whole visible terminal screen.
+    pub fn select_all(&mut self) {
+        let rows = self.rows.max(1);
+        let cols = self.cols.max(1);
+        self.selection = Some(Selection {
+            anchor: (0, 0),
+            cursor: (rows - 1, cols - 1),
+        });
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.selection = None;
+    }
+
+    /// True when the selection spans more than the cell where the drag began.
+    pub fn selection_moved(&self) -> bool {
+        self.selection
+            .is_some_and(|selection| selection.anchor != selection.cursor)
+    }
+
+    /// Whether a cell is inside the active selection.
+    pub fn selection_contains(&self, row: u16, col: u16) -> bool {
+        let Some((start, end)) = self.selection_bounds() else {
+            return false;
+        };
+        let point = (row, col);
+        point >= start && point <= end
+    }
+
+    /// Plain text of the active selection, trimmed of trailing blank cells.
+    pub fn selected_text(&self) -> Option<String> {
+        let (start, end) = self.selection_bounds()?;
+        let cols = self.cols.max(1);
+        let end_col = end.1.saturating_add(1).min(cols);
+        if start.0 == end.0 && end_col <= start.1 {
+            return None;
+        }
+        let text = self
+            .parser
+            .screen()
+            .contents_between(start.0, start.1, end.0, end_col);
+        let trimmed = text.trim_end();
+        (!trimmed.is_empty()).then(|| trimmed.to_string())
+    }
+
+    fn clamp_point(&self, row: u16, col: u16) -> (u16, u16) {
+        (
+            row.min(self.rows.saturating_sub(1)),
+            col.min(self.cols.saturating_sub(1)),
+        )
+    }
+
+    fn selection_bounds(&self) -> Option<((u16, u16), (u16, u16))> {
+        let selection = self.selection?;
+        let first = self.clamp_point(selection.anchor.0, selection.anchor.1);
+        let second = self.clamp_point(selection.cursor.0, selection.cursor.1);
+        if first <= second {
+            Some((first, second))
+        } else {
+            Some((second, first))
+        }
     }
 
     pub fn screen(&self) -> &vt100::Screen {

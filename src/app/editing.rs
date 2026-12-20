@@ -417,7 +417,11 @@ impl App {
     pub(crate) fn select_all(&mut self) -> Result<()> {
         let pane_id = match self.state.focus {
             Focus::Pane(id) => id,
-            Focus::Explorer | Focus::Shell => return Ok(()),
+            Focus::Explorer => return Ok(()),
+            Focus::Shell => {
+                self.select_all_terminal();
+                return Ok(());
+            }
         };
         let AppState {
             documents, panes, ..
@@ -436,6 +440,13 @@ impl App {
     }
 
     pub(crate) fn copy_selection(&mut self, cut: bool) -> Result<()> {
+        if matches!(self.state.focus, Focus::Shell) {
+            if cut {
+                self.notify("cut is not available in the terminal");
+                return Ok(());
+            }
+            return self.copy_terminal_selection();
+        }
         let has_selection = self
             .state
             .focused_pane()

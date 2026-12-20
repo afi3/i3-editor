@@ -182,6 +182,34 @@ impl App {
         self.state.focus = Focus::Shell;
     }
 
+    /// Copy the selected terminal cells (visible screen) to the clipboard.
+    pub(crate) fn copy_terminal_selection(&mut self) -> Result<()> {
+        let Some(text) = self
+            .state
+            .terminals
+            .active()
+            .and_then(crate::shell::ShellPanel::selected_text)
+        else {
+            self.notify("nothing to copy");
+            return Ok(());
+        };
+        self.state.clipboard = text.clone();
+        match crate::clipboard::copy_osc52(&text) {
+            Some(reason) => self.notify(format!(
+                "copied terminal selection: internal clipboard only ({reason})"
+            )),
+            None => self.notify("copied terminal selection"),
+        }
+        Ok(())
+    }
+
+    /// Select the active terminal's visible screen for the next copy.
+    pub(crate) fn select_all_terminal(&mut self) {
+        if let Some(shell) = self.state.terminals.active_mut() {
+            shell.select_all();
+        }
+    }
+
     /// Apply a theme by preset or file name from the themes directory.
     pub(crate) fn apply_theme(&mut self, name: &str) {
         let appearance = AppearanceConfig {

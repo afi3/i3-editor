@@ -46,12 +46,37 @@ impl App {
     pub(crate) fn handle_mouse(&mut self, mouse: MouseEvent) {
         // Read-only overlays are modal for the keyboard; they own the wheel and
         // swallow clicks so the buffer underneath cannot be edited through them.
-        if self.handle_prompt_mouse(mouse)
-            || self.handle_overlay_mouse(mouse)
-            || (self.drag.is_none() && self.forward_shell_mouse(mouse))
-        {
+        if self.handle_prompt_mouse(mouse) || self.handle_overlay_mouse(mouse) {
             return;
         }
+        if self.handle_shell_gesture(mouse) {
+            return;
+        }
+        if self.drag.is_none() && self.forward_shell_mouse(mouse) {
+            return;
+        }
+        self.handle_mouse_action(mouse);
+    }
+
+    fn handle_shell_gesture(&mut self, mouse: MouseEvent) -> bool {
+        if self.shell_selecting {
+            match mouse.kind {
+                MouseEventKind::Drag(MouseButton::Left) => {
+                    self.extend_shell_selection(mouse);
+                    return true;
+                }
+                MouseEventKind::Up(MouseButton::Left) => {
+                    self.finish_shell_selection();
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        matches!(mouse.kind, MouseEventKind::Down(MouseButton::Right))
+            && self.copy_clicked_shell_selection(mouse)
+    }
+
+    fn handle_mouse_action(&mut self, mouse: MouseEvent) {
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => self.on_left_click(mouse),
             MouseEventKind::Drag(MouseButton::Left) => {
@@ -70,6 +95,7 @@ impl App {
                 self.scrollbar_drag = None;
                 self.selecting = None;
                 self.block_anchor = None;
+                self.shell_selecting = false;
             }
             MouseEventKind::ScrollUp => self.on_wheel(mouse.column, mouse.row, -1),
             MouseEventKind::ScrollDown => self.on_wheel(mouse.column, mouse.row, 1),
@@ -83,6 +109,11 @@ impl App {
     /// reporting. The panel body is the area inside its border; coordinates
     /// become zero-based before encoding.
     fn forward_shell_mouse(&mut self, mouse: MouseEvent) -> bool {
+        // Shift bypasses mouse reporting, as in terminal emulators, so the
+        // panel can select text locally from full-screen programs.
+        if mouse.modifiers.contains(KeyModifiers::SHIFT) {
+            return false;
+        }
         let Some(inner) = shell_inner(self.state.ui.shell) else {
             return false;
         };
@@ -97,6 +128,9 @@ impl App {
         }
         if matches!(mouse.kind, MouseEventKind::Down(_)) {
             self.state.focus = Focus::Shell;
+            if let Some(shell) = self.state.terminals.active_mut() {
+                shell.clear_selection();
+            }
         }
         let column = mouse.column.saturating_sub(inner.x);
         let row = mouse.row.saturating_sub(inner.y);
@@ -106,9 +140,55 @@ impl App {
             .is_some_and(|shell| shell.send_mouse(mouse, column, row))
     }
 
+    fn extend_shell_selection(&mut self, mouse: MouseEvent) {
+        let Some(inner) = shell_inner(self.state.ui.shell) else {
+            return;
+        };
+        let Some(shell) = self.state.terminals.active_mut() else {
+            return;
+        };
+        let row = mouse.row.clamp(inner.y, inner.y + inner.height - 1) - inner.y;
+        let col = mouse.column.clamp(inner.x, inner.x + inner.width - 1) - inner.x;
+        shell.update_selection(row, col);
+    }
+
+    fn finish_shell_selection(&mut self) {
+        self.shell_selecting = false;
+        if self
+            .state
+            .terminals
+            .active()
+            .is_some_and(crate::shell::ShellPanel::selection_moved)
+        {
+            let result = self.copy_terminal_selection();
+            self.finish(result);
+        } else if let Some(shell) = self.state.terminals.active_mut() {
+            shell.clear_selection();
+        }
+    }
+
+    fn copy_clicked_shell_selection(&mut self, mouse: MouseEvent) -> bool {
+        let Some(inner) = shell_inner(self.state.ui.shell) else {
+            return false;
+        };
+        if !contains(inner, mouse.column, mouse.row) {
+            return false;
+        }
+        let Some(shell) = self.state.terminals.active() else {
+            return false;
+        };
+        if !shell.selection_moved() {
+            return false;
+        }
+        let result = self.copy_terminal_selection();
+        self.finish(result);
+        true
+    }
+
     fn on_left_click(&mut self, mouse: MouseEvent) {
         let extend = mouse.modifiers.contains(KeyModifiers::SHIFT);
         self.selecting = None;
+        self.clear_shell_selection();
         if self.state.ai.visible && contains(self.state.ui.ai, mouse.column, mouse.row) {
             self.state.ai.focused = true;
             return;
@@ -143,10 +223,7 @@ impl App {
             self.drag = Some(drag);
             return;
         }
-        if !self.state.terminals.is_empty()
-            && contains(self.state.ui.shell, mouse.column, mouse.row)
-        {
-            self.state.focus = Focus::Shell;
+        if self.click_shell_panel(&mouse) {
             return;
         }
         if self.state.explorer.visible && contains(self.state.ui.explorer, mouse.column, mouse.row)
@@ -169,6 +246,35 @@ impl App {
                 self.selecting = Some(pane_id);
             }
         }
+    }
+
+    fn clear_shell_selection(&mut self) {
+        if let Some(shell) = self.state.terminals.active_mut() {
+            shell.clear_selection();
+        }
+    }
+
+    fn click_shell_panel(&mut self, mouse: &MouseEvent) -> bool {
+        if self.state.terminals.is_empty()
+            || !contains(self.state.ui.shell, mouse.column, mouse.row)
+        {
+            return false;
+        }
+        self.state.focus = Focus::Shell;
+        let Some(inner) = shell_inner(self.state.ui.shell) else {
+            return true;
+        };
+        if !contains(inner, mouse.column, mouse.row) {
+            return true;
+        }
+        if let Some(shell) = self.state.terminals.active_mut() {
+            shell.start_selection(
+                mouse.row.saturating_sub(inner.y),
+                mouse.column.saturating_sub(inner.x),
+            );
+        }
+        self.shell_selecting = true;
+        true
     }
 
     /// Read-only overlays own the wheel and swallow clicks. The draw order is

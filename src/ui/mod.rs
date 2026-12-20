@@ -625,6 +625,34 @@ mod tests {
     }
 
     #[test]
+    fn terminal_selection_is_highlighted() {
+        use ratatui::style::Modifier;
+
+        let (mut state, dir) = state("x\n");
+        let mut panel =
+            crate::shell::ShellPanel::spawn_shell(&dir, 4, 60, "/bin/sh", 50).expect("shell");
+        panel.start_selection(0, 0);
+        panel.update_selection(0, 2);
+        state.terminals.push(panel);
+        state.focus = Focus::Shell;
+
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminal");
+        terminal
+            .draw(|frame| {
+                compute_layout(&mut state, frame.area());
+                render(frame, &state);
+            })
+            .expect("draw");
+        let buffer = terminal.backend().buffer();
+        let x = state.ui.shell.x + 1;
+        let y = state.ui.shell.y + 1;
+        assert!(buffer[(x, y)].modifier.contains(Modifier::REVERSED));
+        assert!(buffer[(x + 2, y)].modifier.contains(Modifier::REVERSED));
+        assert!(!buffer[(x + 3, y)].modifier.contains(Modifier::REVERSED));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn renders_ai_panel_with_transcript_and_input() {
         let (mut state, dir) = state("x\n");
         state.ai.visible = true;

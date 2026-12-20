@@ -46,6 +46,11 @@ pub fn render(frame: &mut Frame, state: &AppState) {
             let x = inner.x.saturating_add(col);
             let y = inner.y.saturating_add(row);
             let style = cell_style(&theme, cell);
+            let style = if shell.selection_contains(row, col) {
+                style.add_modifier(Modifier::REVERSED)
+            } else {
+                style
+            };
             let contents = cell.contents();
             if contents.is_empty() {
                 buffer.set_stringn(x, y, " ", 1, style);

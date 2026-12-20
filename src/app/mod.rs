@@ -68,6 +68,7 @@ impl App {
             user_context: false,
             project_task: None,
             selecting: None,
+            shell_selecting: false,
             enhanced: false,
             recoveries: Vec::new(),
             recovery_stale: std::collections::HashSet::new(),
@@ -283,6 +284,8 @@ pub struct App {
     pub(crate) project_task: Option<crate::project_search::Task>,
     /// Pane whose text is being selected by a mouse drag.
     pub(crate) selecting: Option<crate::state::PaneId>,
+    /// True while the active terminal body is selecting text with the mouse.
+    pub(crate) shell_selecting: bool,
     /// Probe result, reused when the config is reloaded.
     pub(crate) enhanced: bool,
     /// Documents restored from swap files, resolved one prompt at a time.
@@ -520,6 +523,7 @@ impl App {
             user_context: true,
             project_task: None,
             selecting: None,
+            shell_selecting: false,
             enhanced,
             recoveries: Vec::new(),
             recovery_stale: std::collections::HashSet::new(),
