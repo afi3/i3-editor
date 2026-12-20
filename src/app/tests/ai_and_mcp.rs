@@ -5820,10 +5820,22 @@ fn verify_tool_is_registered_only_when_configured_and_allowed() {
         .ai
         .denied_tools
         .push("native/verify".to_string());
+    let tools = app.ai_tool_definitions();
     assert!(
-        !app.ai_tool_definitions()
+        !tools
             .iter()
             .any(|tool| tool["function"]["name"] == "native__verify")
+    );
+    let code = tools
+        .iter()
+        .find(|tool| tool["function"]["name"] == "native__code")
+        .expect("code tool");
+    assert!(
+        !code["function"]["description"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("tools.verify"),
+        "denied verify must stay out of the code-mode catalog"
     );
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -6975,6 +6987,129 @@ fn code_scripts_stage_through_the_host_after_approval() {
         .output()
         .expect("git diff");
     assert_eq!(String::from_utf8_lossy(&staged.stdout).trim(), "note.txt");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn code_scripts_run_a_configured_verify_command() {
+    let (mut app, dir) = fixture("x\n");
+    app.state.config.ai.verify.insert(
+        "test".to_string(),
+        crate::config::VerifyConfig {
+            command: "sh".to_string(),
+            args: vec!["-c".to_string(), "echo verified".to_string()],
+            timeout_secs: 5,
+            sandbox: false,
+        },
+    );
+    let tools = app.ai_tool_definitions();
+    let code = tools
+        .iter()
+        .find(|tool| tool["function"]["name"] == "native__code")
+        .expect("code tool");
+    let description = code["function"]["description"].as_str().unwrap_or_default();
+    assert!(
+        description.contains("Configured verification commands for tools.verify"),
+        "{description}"
+    );
+    assert!(description.contains("test"), "{description}");
+
+    start_code(&mut app, "verify", "return tools.verify({name = 'test'})");
+    let paused = app
+        .state
+        .ai
+        .code_run
+        .as_ref()
+        .and_then(|execution| execution.paused.as_ref())
+        .expect("verify is pending");
+    assert_eq!(paused.tool, "verify");
+    assert_eq!(paused.capability(), "destructive");
+    assert!(
+        app.state
+            .ai
+            .entries
+            .iter()
+            .any(|entry| entry.contains("Allow native/verify")),
+        "{:?}",
+        app.state.ai.entries
+    );
+    assert!(
+        app.state
+            .ai
+            .entries
+            .iter()
+            .any(|entry| entry.contains("[verify] sh -c echo verified")),
+        "{:?}",
+        app.state.ai.entries
+    );
+
+    app.approve_code_pause(Some((false, false)));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while app.code_task.is_some() && std::time::Instant::now() < deadline {
+        app.pump_code();
+        app.pump_native_verify();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(app.code_task.is_none(), "code task did not finish");
+    assert!(app.native_verify.is_none());
+    assert!(app.code_verify_reply.is_none());
+    let (text, error) = last_tool_result(&app);
+    assert!(!error, "{text}");
+    assert!(text.contains("verify test: passed"), "{text}");
+    assert!(text.contains("verified"), "{text}");
+    assert!(app.native_undo.is_empty(), "host writes carry no file undo");
+    assert!(
+        app.state
+            .ai
+            .entries
+            .iter()
+            .any(|entry| entry == "[write] verify"),
+        "{:?}",
+        app.state.ai.entries
+    );
+
+    app.state.ai.pending.push_back(code_call(
+        "verify-granted",
+        "return tools.verify({name = 'test'})",
+    ));
+    app.allow_ai_tool();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while app.code_task.is_some() && std::time::Instant::now() < deadline {
+        app.pump_code();
+        app.pump_native_verify();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(app.code_task.is_none(), "granted verify did not finish");
+    assert!(
+        app.state.ai.code_run.is_none(),
+        "a session grant must skip the pause"
+    );
+    let (text, error) = last_tool_result(&app);
+    assert!(!error, "{text}");
+    assert!(text.contains("verify test: passed"), "{text}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn code_scripts_reject_an_unknown_verify_command() {
+    let (mut app, dir) = fixture("x\n");
+    app.state.config.ai.verify.insert(
+        "test".to_string(),
+        crate::config::VerifyConfig {
+            command: "sh".to_string(),
+            args: vec!["-c".to_string(), "echo verified".to_string()],
+            timeout_secs: 5,
+            sandbox: false,
+        },
+    );
+    let error = run_code(&mut app, "return tools.verify({name = 'missing'})")
+        .expect_err("unknown verify command");
+    assert!(
+        error.contains("unknown verification command name"),
+        "{error}"
+    );
+    assert!(app.state.ai.code_run.is_none());
+    assert!(app.native_verify.is_none());
     std::fs::remove_dir_all(&dir).ok();
 }
 

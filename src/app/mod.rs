@@ -91,6 +91,7 @@ impl App {
             native_verify: None,
             native_git_commit: None,
             code_git_commit_reply: None,
+            code_verify_reply: None,
             native_subagent: None,
             native_diagnostics: None,
             native_lsp: None,
@@ -317,6 +318,9 @@ pub struct App {
     /// Reply channel for a code-mode `git_commit` call waiting on the git worker.
     pub(crate) code_git_commit_reply:
         Option<std::sync::mpsc::SyncSender<std::result::Result<String, String>>>,
+    /// Reply channel for a code-mode `verify` call waiting on the verify worker.
+    pub(crate) code_verify_reply:
+        Option<std::sync::mpsc::SyncSender<std::result::Result<String, String>>>,
     pub(crate) native_subagent: Option<crate::ai::subagent::SubagentTask>,
     pub(crate) native_diagnostics: Option<DiagnosticWait>,
     /// Hover or definition request waiting for an LSP reply for an AI tool.
@@ -531,6 +535,7 @@ impl App {
             native_verify: None,
             native_git_commit: None,
             code_git_commit_reply: None,
+            code_verify_reply: None,
             native_subagent: None,
             native_diagnostics: None,
             native_lsp: None,

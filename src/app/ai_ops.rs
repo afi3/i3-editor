@@ -180,6 +180,7 @@ impl App {
             task.cancel();
         }
         self.code_git_commit_reply = None;
+        self.code_verify_reply = None;
         if let Some(task) = self.native_subagent.take() {
             task.cancel();
         }
@@ -1595,6 +1596,7 @@ impl App {
         self.native_verify = None;
         self.native_git_commit = None;
         self.code_git_commit_reply = None;
+        self.code_verify_reply = None;
         self.native_subagent = None;
         self.native_tasks = None;
         self.objective_batch = None;
@@ -3182,6 +3184,7 @@ impl App {
                 }
             }
         }
+        let script_verify = self.verify_names_for_script();
         for (name, schema) in crate::native::tools() {
             if !tool_allowed(&self.state.config.ai, crate::native::SERVER, name)
                 || (plan_mode && crate::native::capability(name) != "read-only")
@@ -3194,7 +3197,7 @@ impl App {
                 (crate::native::SERVER.to_string(), name.to_string()),
             );
             let description = if name == "code" {
-                crate::ai::codemode::description(&self.state.explorer.root)
+                crate::ai::codemode::description(&self.state.explorer.root, &script_verify)
             } else {
                 crate::native::description(name).to_string()
             };
@@ -3887,6 +3890,15 @@ impl App {
         self.dirty = true;
     }
 
+    fn verify_names_for_script(&self) -> Vec<String> {
+        if self.state.ai.plan_mode
+            || !tool_policy_allows(&self.state.config.ai, crate::native::SERVER, "verify")
+        {
+            return Vec::new();
+        }
+        self.state.config.ai.verify.keys().cloned().collect()
+    }
+
     pub(crate) fn ai_approval_decision(&self, call: &AiToolCall) -> crate::ai::approval::Decision {
         let config = &self.state.config.ai;
         let mode = crate::ai::approval::Mode::parse(&config.approval_mode)
@@ -3941,12 +3953,27 @@ impl App {
         if self.background_agent {
             return Permission::Deny("background agents cannot write from a script".to_string());
         }
-        let mut arguments = arguments.clone();
-        if let (Some(object), false) = (arguments.as_object_mut(), target.is_empty()) {
-            object
-                .entry("path")
-                .or_insert_with(|| Value::String(target.to_string()));
+        if server == crate::native::SERVER
+            && tool == "verify"
+            && arguments
+                .get("name")
+                .and_then(Value::as_str)
+                .and_then(|name| self.state.config.ai.verify.get(name))
+                .is_none()
+        {
+            return Permission::Deny("unknown verification command name".to_string());
         }
+        let arguments = if server == crate::native::SERVER && tool == "verify" {
+            arguments.clone()
+        } else {
+            let mut arguments = arguments.clone();
+            if let (Some(object), false) = (arguments.as_object_mut(), target.is_empty()) {
+                object
+                    .entry("path")
+                    .or_insert_with(|| Value::String(target.to_string()));
+            }
+            arguments
+        };
         let call = AiToolCall {
             id: "code".to_string(),
             server: server.to_string(),
@@ -3995,6 +4022,7 @@ impl App {
         let policy_events = sender.clone();
         let log_events = sender.clone();
         let mcp_catalog = self.code_mcp_catalog();
+        let verify_names = self.verify_names_for_script();
         let origin = execution.origin;
         let id = execution.id.clone();
         let audit_path = super::audit::path(&self.state);
@@ -4106,6 +4134,7 @@ impl App {
                 policy: &policy,
                 host: Some(&host),
                 mcp: &mcp_catalog,
+                verify: &verify_names,
                 mcp_call: Some(&mcp_call),
                 mcp_batch: Some(&mcp_batch),
                 log: Some(&stream),
@@ -4196,14 +4225,7 @@ impl App {
                     arguments,
                     reply,
                 }) => {
-                    if tool == "git_commit" {
-                        self.start_code_git_commit(&arguments, reply);
-                    } else if crate::ai::codemode::is_lsp_tool(&tool) {
-                        self.start_code_lsp(&tool, &arguments, reply);
-                    } else {
-                        let result = self.run_code_host_tool(&tool, &arguments);
-                        let _ = reply.send(result);
-                    }
+                    self.handle_code_host(&tool, &arguments, reply);
                     self.dirty = true;
                 }
                 Poll::Event(CodeEvent::Mcp {
@@ -4231,6 +4253,24 @@ impl App {
                     return;
                 }
             }
+        }
+    }
+
+    fn handle_code_host(
+        &mut self,
+        tool: &str,
+        arguments: &Value,
+        reply: std::sync::mpsc::SyncSender<std::result::Result<String, String>>,
+    ) {
+        if tool == "git_commit" {
+            self.start_code_git_commit(arguments, reply);
+        } else if tool == "verify" {
+            self.start_code_verify(arguments, reply);
+        } else if crate::ai::codemode::is_lsp_tool(tool) {
+            self.start_code_lsp(tool, arguments, reply);
+        } else {
+            let result = self.run_code_host_tool(tool, arguments);
+            let _ = reply.send(result);
         }
     }
 
@@ -4613,6 +4653,21 @@ impl App {
 
     fn prompt_code_pause(&mut self, pending: &crate::ai::codemode::Pending) {
         let tier = crate::ai::approval::Tier::from_capability(pending.capability());
+        if pending.server == crate::native::SERVER && pending.tool == "verify" {
+            let name = pending.arguments.get("name").and_then(Value::as_str);
+            match name.and_then(|name| self.state.config.ai.verify.get(name)) {
+                Some(spec) => self.state.ai.entries.push(format!(
+                    "[verify] {} {}",
+                    spec.command,
+                    spec.args.join(" ")
+                )),
+                None => self
+                    .state
+                    .ai
+                    .entries
+                    .push("[verify] unknown command name".to_string()),
+            }
+        }
         let mut line = format!(
             "Allow {}/{} [{}]? [y] yes  [n] no  [a] session  [A] always  [d] folder  [D] always folder",
             pending.server,
@@ -6082,6 +6137,15 @@ impl App {
             return;
         };
         self.native_verify = None;
+        if let Some(reply) = self.code_verify_reply.take() {
+            let _ = reply.send(if result.success {
+                Ok(result.output)
+            } else {
+                Err(result.output)
+            });
+            self.dirty = true;
+            return;
+        }
         // The result belongs to whichever tool was awaiting it: an explicit
         // `verify` call, or the edit whose automatic pass just ran.
         let Some(waiting) = self.state.ai.waiting.take() else {
@@ -6526,6 +6590,45 @@ impl App {
         let text = self.limit_tool_text(tool_content_text(content));
         let _ = reply.send(if is_error { Err(text) } else { Ok(text) });
         true
+    }
+
+    /// Start a configured verification command for a sandbox pass and answer
+    /// the worker when the task finishes or is cancelled.
+    fn start_code_verify(
+        &mut self,
+        arguments: &Value,
+        reply: std::sync::mpsc::SyncSender<std::result::Result<String, String>>,
+    ) {
+        if self.native_verify.is_some() {
+            let _ = reply.send(Err("another verify command is running".to_string()));
+            return;
+        }
+        let name = arguments
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let spec = name
+            .as_ref()
+            .and_then(|name| self.state.config.ai.verify.get(name))
+            .cloned();
+        match (name, spec) {
+            (Some(name), Some(spec)) => {
+                let root = self.state.explorer.root.clone();
+                let max_chars = self.state.config.ai.max_tool_output_chars;
+                self.native_verify = Some(crate::native::VerifyTask::spawn(
+                    root, name, spec, max_chars,
+                ));
+                self.code_verify_reply = Some(reply);
+                self.state
+                    .ai
+                    .entries
+                    .push("[verify] running configured command...".to_string());
+                self.dirty = true;
+            }
+            _ => {
+                let _ = reply.send(Err("unknown verification command name".to_string()));
+            }
+        }
     }
 
     /// Start a `git_commit` request for a sandbox pass and answer the worker
@@ -7574,6 +7677,10 @@ fn tool_allowed(config: &crate::config::AiConfig, server: &str, tool: &str) -> b
     if config.code_only && server == crate::native::SERVER && tool != "code" {
         return false;
     }
+    tool_policy_allows(config, server, tool)
+}
+
+fn tool_policy_allows(config: &crate::config::AiConfig, server: &str, tool: &str) -> bool {
     let id = format!("{server}/{tool}");
     if config
         .denied_tools

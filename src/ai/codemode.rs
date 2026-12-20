@@ -418,6 +418,8 @@ pub struct Frontend<'a> {
     pub host: Option<&'a HostCall<'a>>,
     /// MCP tools this pass may call; read-only ones run without a decision.
     pub mcp: &'a [McpTool],
+    /// Configured verification command names for `tools.verify`.
+    pub verify: &'a [String],
     pub mcp_call: Option<&'a McpCall<'a>>,
     /// Runs the MCP calls of `codemode.join` at once; `None` reports them unavailable.
     pub mcp_batch: Option<&'a McpBatch<'a>>,
@@ -436,6 +438,7 @@ struct Pass<'a> {
     policy: &'a Policy<'a>,
     host: Option<&'a HostCall<'a>>,
     mcp: &'a [McpTool],
+    verify: &'a [String],
     mcp_call: Option<&'a McpCall<'a>>,
     mcp_batch: Option<&'a McpBatch<'a>>,
     stream: Option<&'a dyn Fn(&str)>,
@@ -465,6 +468,7 @@ pub fn run(
         policy,
         host: None,
         mcp: &[],
+        verify: &[],
         mcp_call: None,
         mcp_batch: None,
         log: None,
@@ -522,6 +526,7 @@ pub fn run_with(
         policy: frontend.policy,
         host: frontend.host,
         mcp: frontend.mcp,
+        verify: frontend.verify,
         mcp_call: frontend.mcp_call,
         mcp_batch: frontend.mcp_batch,
         stream: frontend.log,
@@ -735,6 +740,15 @@ fn execute_pass(code: &str, pass: &Pass) -> Result<String, String> {
                     .map(|name| WriteCall::native(name, WriteKind::Host)),
             )
             .collect();
+        if !pass.verify.is_empty() {
+            write_tools.push(WriteCall {
+                api: "verify".to_string(),
+                server: native::SERVER.to_string(),
+                tool: "verify".to_string(),
+                capability: native::capability("verify"),
+                kind: WriteKind::Host,
+            });
+        }
         for entry in pass
             .mcp
             .iter()
@@ -898,14 +912,19 @@ fn execute_pass(code: &str, pass: &Pass) -> Result<String, String> {
         codemode.set("run", run_snippet)?;
         let search_snippets = pass.snippets;
         let search_mcp = pass.mcp;
+        let search_verify = pass.verify;
         let search = scope.create_function(move |lua, query: String| {
-            json_to_value(lua, &search_value(&query, search_snippets, search_mcp))
+            json_to_value(
+                lua,
+                &search_value(&query, search_snippets, search_mcp, search_verify),
+            )
         })?;
         codemode.set("search", search)?;
         let describe_snippets = pass.snippets;
         let describe_mcp = pass.mcp;
+        let describe_verify = pass.verify;
         let describe = scope.create_function(move |lua, name: String| {
-            match describe_value(&name, describe_snippets, describe_mcp) {
+            match describe_value(&name, describe_snippets, describe_mcp, describe_verify) {
                 Ok(value) => json_to_value(lua, &value),
                 Err(error) => Err(mlua::Error::runtime(error)),
             }
@@ -1796,7 +1815,7 @@ fn search_score(query: &str, name: &str, description: &str) -> u8 {
     }
 }
 
-fn search_value(query: &str, snippets: &Snippets, mcp: &[McpTool]) -> Json {
+fn search_value(query: &str, snippets: &Snippets, mcp: &[McpTool], verify: &[String]) -> Json {
     let query = query.trim().to_lowercase();
     let mut hits: Vec<(u8, String, Json)> = Vec::new();
     for &name in TOOLS
@@ -1815,6 +1834,22 @@ fn search_value(query: &str, snippets: &Snippets, mcp: &[McpTool]) -> Json {
                     "kind": "tool",
                     "name": name,
                     "description": description
+                }),
+            ));
+        }
+    }
+    if !verify.is_empty() {
+        let description = format!("{}: {}", native::description("verify"), verify.join(", "));
+        let score = search_score(&query, "verify", &description);
+        if score > 0 {
+            hits.push((
+                score,
+                "verify".to_string(),
+                serde_json::json!({
+                    "kind": "tool",
+                    "name": "verify",
+                    "description": description,
+                    "capability": "destructive"
                 }),
             ));
         }
@@ -1854,7 +1889,12 @@ fn search_value(query: &str, snippets: &Snippets, mcp: &[McpTool]) -> Json {
     Json::Array(hits.into_iter().take(20).map(|(_, _, hit)| hit).collect())
 }
 
-fn describe_value(name: &str, snippets: &Snippets, mcp: &[McpTool]) -> Result<Json, String> {
+fn describe_value(
+    name: &str,
+    snippets: &Snippets,
+    mcp: &[McpTool],
+    verify: &[String],
+) -> Result<Json, String> {
     if TOOLS.contains(&name)
         || WRITE_TOOLS.contains(&name)
         || HOST_READS.contains(&name)
@@ -1865,6 +1905,15 @@ fn describe_value(name: &str, snippets: &Snippets, mcp: &[McpTool]) -> Result<Js
             "name": name,
             "description": native::description(name),
             "parameters": tool_schema(name).unwrap_or(Json::Null)
+        }));
+    }
+    if name == "verify" && !verify.is_empty() {
+        return Ok(serde_json::json!({
+            "kind": "tool",
+            "name": "verify",
+            "description": native::description("verify"),
+            "capability": "destructive",
+            "parameters": native::verify_schema(verify)
         }));
     }
     if let Some(tool) = mcp.iter().find(|tool| tool.api() == name) {
@@ -1888,8 +1937,12 @@ fn describe_value(name: &str, snippets: &Snippets, mcp: &[McpTool]) -> Result<Js
 }
 
 /// Tool description with the snippet names the model can call.
-pub fn description(root: &Path) -> String {
+pub fn description(root: &Path, verify: &[String]) -> String {
     let mut text = crate::native::description("code").to_string();
+    if !verify.is_empty() {
+        text.push_str("\nConfigured verification commands for tools.verify({name=...}): ");
+        text.push_str(&verify.join(", "));
+    }
     let snippets = load_snippets(root);
     if !snippets.entries.is_empty() {
         let listed: Vec<String> = snippets
@@ -2456,7 +2509,7 @@ end)",
             "greet",
             "-- greet the caller\nreturn function() return 1 end\n",
         );
-        let description = super::description(dir.path());
+        let description = super::description(dir.path(), &[]);
         assert!(
             description.contains("greet (greet the caller)"),
             "{description}"
@@ -2555,6 +2608,7 @@ end)",
             mcp: &[],
             mcp_call: None,
             mcp_batch: None,
+            verify: &[],
             log: Some(&log),
             audit: None,
             cancel,
@@ -2589,6 +2643,7 @@ end)",
             policy: &policy,
             host: None,
             mcp: &catalog,
+            verify: &[],
             mcp_call: Some(&mcp_call),
             mcp_batch: None,
             log: None,
@@ -2611,6 +2666,57 @@ return text .. '|' .. found[1].name .. '|' .. schema.parameters.properties.path.
     }
 
     #[test]
+    fn configured_verify_command_is_discoverable_and_gated() {
+        let dir = workspace();
+        let names = vec!["test".to_string()];
+        let host = |tool: &str, arguments: &serde_json::Value| {
+            assert_eq!(tool, "verify");
+            assert_eq!(arguments["name"], "test");
+            Ok("verify test: passed in 0.0s\nverified".to_string())
+        };
+        let policy = |_: &WriteRequest| Permission::Ask;
+        let make = || super::Frontend {
+            policy: &policy,
+            host: Some(&host),
+            mcp: &[],
+            verify: &names,
+            mcp_call: None,
+            mcp_batch: None,
+            log: None,
+            audit: None,
+            cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        };
+        let mut catalog = Execution::new(
+            "code",
+            "local tool = codemode.describe('verify')\n\
+local hits = codemode.search('verify')\n\
+return tool.parameters.properties.name.enum[1] .. '|' .. tool.capability .. '|' .. hits[1].name",
+        );
+        let (outcome, _) =
+            super::run_with(&mut catalog, dir.path(), "git", &[], 4000, &make(), false);
+        assert_eq!(text(outcome).expect("catalog"), "test|destructive|verify");
+
+        let mut exec = Execution::new("code", "return tools.verify({name = 'test'})");
+        let (outcome, _) = super::run_with(&mut exec, dir.path(), "git", &[], 4000, &make(), false);
+        let pending = match outcome {
+            Outcome::Paused(pending) => pending,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(pending.tool, "verify");
+        assert_eq!(pending.capability(), "destructive");
+        assert!(pending.target.is_empty());
+
+        let (outcome, effects) =
+            super::run_with(&mut exec, dir.path(), "git", &[], 4000, &make(), true);
+        assert_eq!(
+            text(outcome).expect("verify"),
+            "verify test: passed in 0.0s\nverified"
+        );
+        assert_eq!(effects.writes, vec!["verify".to_string()]);
+        cleanup_workspace(&dir);
+    }
+
+    #[test]
     fn calls_and_time_are_counted_but_replays_are_not() {
         let dir = workspace();
         let catalog = vec![super::McpTool {
@@ -2628,6 +2734,7 @@ return text .. '|' .. found[1].name .. '|' .. schema.parameters.properties.path.
             policy: &policy,
             host: None,
             mcp: &catalog,
+            verify: &[],
             mcp_call: Some(&mcp_call),
             mcp_batch: None,
             log: None,
@@ -2702,6 +2809,7 @@ return tools.write_file({path = 'out.txt', content = 'x'})",
             policy: &policy,
             host: None,
             mcp: &catalog,
+            verify: &[],
             mcp_call: None,
             mcp_batch: Some(&mcp_batch),
             log: None,
@@ -2777,6 +2885,7 @@ return r[1].value .. '|' .. tostring(r[2].ok) .. '|' .. r[2].error",
             policy: &policy,
             host: Some(&host),
             mcp: &catalog,
+            verify: &[],
             mcp_call: None,
             mcp_batch: Some(&mcp_batch),
             log: None,
@@ -2855,6 +2964,7 @@ return tostring(r[1].ok) .. '|' .. tostring(r[1].value:find('hello', 1, true) ~=
             policy: &policy,
             host: None,
             mcp: &catalog,
+            verify: &[],
             mcp_call: None,
             mcp_batch: Some(&mcp_batch),
             log: None,
@@ -2901,6 +3011,7 @@ return r[1].value .. '|' .. r[2].value",
             policy: &policy,
             host: Some(&host),
             mcp: &[],
+            verify: &[],
             mcp_call: None,
             mcp_batch: None,
             log: None,
@@ -2991,6 +3102,7 @@ return slow .. ':' .. tostring(count)",
             policy: &policy,
             host: None,
             mcp: &catalog,
+            verify: &[],
             mcp_call: Some(&mcp_call),
             mcp_batch: None,
             log: None,
@@ -3045,6 +3157,7 @@ return slow .. ':' .. tostring(count)",
             policy: &policy,
             host: Some(&host),
             mcp: &[],
+            verify: &[],
             mcp_call: None,
             mcp_batch: None,
             log: None,
@@ -3098,6 +3211,7 @@ return slow .. ':' .. tostring(count)",
             policy: &policy,
             host: None,
             mcp: &[],
+            verify: &[],
             mcp_call: None,
             mcp_batch: None,
             log,
