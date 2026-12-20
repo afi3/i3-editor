@@ -184,11 +184,13 @@ impl App {
         if let Some(task) = self.native_subagent.take() {
             task.cancel();
         }
+        self.code_subagent_reply = None;
         if let Some(batch) = self.native_tasks.take() {
             for task in batch.tasks {
                 task.cancel();
             }
         }
+        self.code_tasks_reply = None;
         if let Some(batch) = self.objective_batch.take() {
             for (_, task) in batch.tasks {
                 task.cancel();
@@ -1597,6 +1599,8 @@ impl App {
         self.native_git_commit = None;
         self.code_git_commit_reply = None;
         self.code_verify_reply = None;
+        self.code_subagent_reply = None;
+        self.code_tasks_reply = None;
         self.native_subagent = None;
         self.native_tasks = None;
         self.objective_batch = None;
@@ -3963,6 +3967,29 @@ impl App {
         {
             return Permission::Deny("unknown verification command name".to_string());
         }
+        if server == crate::native::SERVER && tool == "task" {
+            if arguments
+                .get("prompt")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim()
+                .is_empty()
+            {
+                return Permission::Deny("prompt must be a non-empty string".to_string());
+            }
+            if arguments
+                .get("allow_write")
+                .is_some_and(|value| !value.is_boolean())
+            {
+                return Permission::Deny("allow_write must be a boolean".to_string());
+            }
+        }
+        if server == crate::native::SERVER
+            && tool == "tasks"
+            && let Err(error) = batch_prompts(arguments)
+        {
+            return Permission::Deny(error);
+        }
         let arguments = if server == crate::native::SERVER && tool == "verify" {
             arguments.clone()
         } else {
@@ -4266,6 +4293,10 @@ impl App {
             self.start_code_git_commit(arguments, reply);
         } else if tool == "verify" {
             self.start_code_verify(arguments, reply);
+        } else if tool == "task" {
+            self.start_code_task(arguments, reply);
+        } else if tool == "tasks" {
+            self.start_code_tasks(arguments, reply);
         } else if crate::ai::codemode::is_lsp_tool(tool) {
             self.start_code_lsp(tool, arguments, reply);
         } else {
@@ -6340,6 +6371,11 @@ impl App {
             .collect::<Vec<_>>();
         let all_failed = reports.iter().all(|report| !report.success);
         let text = format_batch_reports(&reports);
+        if let Some(reply) = self.code_tasks_reply.take() {
+            let _ = reply.send(if all_failed { Err(text) } else { Ok(text) });
+            self.dirty = true;
+            return;
+        }
         let Some(waiting) = self.state.ai.waiting.take() else {
             return;
         };
@@ -6393,6 +6429,15 @@ impl App {
             return;
         };
         self.native_subagent = None;
+        if let Some(reply) = self.code_subagent_reply.take() {
+            let _ = reply.send(if result.success {
+                Ok(result.output)
+            } else {
+                Err(result.output)
+            });
+            self.dirty = true;
+            return;
+        }
         let Some(waiting) = self.state.ai.waiting.take() else {
             return;
         };
@@ -6590,6 +6635,102 @@ impl App {
         let text = self.limit_tool_text(tool_content_text(content));
         let _ = reply.send(if is_error { Err(text) } else { Ok(text) });
         true
+    }
+
+    /// Start one subagent task for a sandbox pass and answer the worker when
+    /// the subagent finishes or the turn is cancelled.
+    fn start_code_task(
+        &mut self,
+        arguments: &Value,
+        reply: std::sync::mpsc::SyncSender<std::result::Result<String, String>>,
+    ) {
+        let prompt = arguments
+            .get("prompt")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if prompt.is_empty() {
+            let _ = reply.send(Err("prompt must be a non-empty string".to_string()));
+            return;
+        }
+        let allow_write = match arguments.get("allow_write") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(value)) => *value,
+            Some(_) => {
+                let _ = reply.send(Err("allow_write must be a boolean".to_string()));
+                return;
+            }
+        };
+        if self.native_subagent.is_some() {
+            let _ = reply.send(Err("another subagent is already running".to_string()));
+            return;
+        }
+        let root = self.state.explorer.root.clone();
+        let context = self.ai_workspace_context();
+        self.native_subagent = Some(crate::ai::subagent::SubagentTask::spawn(
+            root,
+            self.state.config.ai.subagent_config(),
+            context,
+            prompt,
+            self.state.config.git.binary.clone(),
+            allow_write,
+        ));
+        self.code_subagent_reply = Some(reply);
+        self.state.ai.entries.push(if allow_write {
+            "[task] running write-enabled subagent...".to_string()
+        } else {
+            "[task] running read-only subagent...".to_string()
+        });
+        self.dirty = true;
+    }
+
+    /// Start a batch of read-only subagent tasks for a sandbox pass and answer
+    /// the worker when every report is ready or the turn is cancelled.
+    fn start_code_tasks(
+        &mut self,
+        arguments: &Value,
+        reply: std::sync::mpsc::SyncSender<std::result::Result<String, String>>,
+    ) {
+        if self.native_tasks.is_some() {
+            let _ = reply.send(Err("another task batch is already running".to_string()));
+            return;
+        }
+        let prompts = match batch_prompts(arguments) {
+            Ok(prompts) => prompts,
+            Err(error) => {
+                let _ = reply.send(Err(error));
+                return;
+            }
+        };
+        let root = self.state.explorer.root.clone();
+        let context = self.ai_workspace_context();
+        let config = self.state.config.ai.subagent_config();
+        let git = self.state.config.git.binary.clone();
+        let tasks = prompts
+            .iter()
+            .map(|prompt| {
+                crate::ai::subagent::SubagentTask::spawn(
+                    root.clone(),
+                    config.clone(),
+                    context.clone(),
+                    prompt.clone(),
+                    git.clone(),
+                    false,
+                )
+            })
+            .collect::<Vec<_>>();
+        let count = tasks.len();
+        self.native_tasks = Some(super::NativeTaskBatch {
+            tasks,
+            reports: (0..count).map(|_| None).collect(),
+        });
+        self.code_tasks_reply = Some(reply);
+        self.state
+            .ai
+            .entries
+            .push(format!("[tasks] running {count} read-only subagents..."));
+        self.dirty = true;
     }
 
     /// Start a configured verification command for a sandbox pass and answer

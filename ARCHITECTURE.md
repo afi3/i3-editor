@@ -688,9 +688,9 @@ shell, and network access are absent. The pass is bounded to 64 KiB of source,
 on an MCP reply; `[ai] code_only` narrows the offered native catalog to
 `native/code` while MCP and plugin tools keep their own allow/deny policy.
 Native read-only tools run in the worker; host-answered tools run on the UI
-thread through the `CodeEvent::Host` channel, LSP, `git_commit`, and configured
-`verify` requests complete through their existing pumps, and MCP tools come
-from one trusted, allowed catalog loaded at pass start. Configured
+thread through the `CodeEvent::Host` channel, and LSP, `git_commit`, configured
+`verify`, `task`, and `tasks` requests complete through their existing pumps,
+while MCP tools come from one trusted, allowed catalog loaded at pass start. Configured
 `[ai.verify.<name>]` names register `tools.verify({name=...})` only when the
 native/verify policy allows them and the pass is not in plan mode; its schema
 and names appear in `codemode.search`/`codemode.describe`. Read-only MCP tools

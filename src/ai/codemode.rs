@@ -87,6 +87,8 @@ pub const HOST_WRITES: &[&str] = &[
     "git_commit",
     "memory_write",
     "lsp_apply_code_action",
+    "task",
+    "tasks",
 ];
 
 const PAUSE: &str = "codemode: paused for approval";
@@ -2231,7 +2233,7 @@ mod tests {
         let output = text(pass(&dir, &mut exec, &ask).0).expect("script runs");
         assert_eq!(
             output,
-            "edit_file,git_commit,git_diff,git_log,git_stage,git_status,git_unstage,list_dir,lsp_apply_code_action,lsp_code_actions,lsp_declaration,lsp_definition,lsp_diagnostics,lsp_hover,lsp_implementation,lsp_references,lsp_symbols,lsp_type_definition,lsp_workspace_diagnostics,lsp_workspace_symbols,memory_read,memory_write,read_file,read_output,search,todo,write_file"
+            "edit_file,git_commit,git_diff,git_log,git_stage,git_status,git_unstage,list_dir,lsp_apply_code_action,lsp_code_actions,lsp_declaration,lsp_definition,lsp_diagnostics,lsp_hover,lsp_implementation,lsp_references,lsp_symbols,lsp_type_definition,lsp_workspace_diagnostics,lsp_workspace_symbols,memory_read,memory_write,read_file,read_output,search,task,tasks,todo,write_file"
         );
     }
 
@@ -2713,6 +2715,83 @@ return tool.parameters.properties.name.enum[1] .. '|' .. tool.capability .. '|' 
             "verify test: passed in 0.0s\nverified"
         );
         assert_eq!(effects.writes, vec!["verify".to_string()]);
+        cleanup_workspace(&dir);
+    }
+
+    #[test]
+    fn subagent_tools_are_discoverable_and_gated() {
+        let dir = workspace();
+        let host = |tool: &str, arguments: &serde_json::Value| match tool {
+            "task" => {
+                assert_eq!(arguments["prompt"], "research");
+                Ok("report".to_string())
+            }
+            "tasks" => {
+                assert_eq!(
+                    arguments["prompts"].as_array().map(Vec::len),
+                    Some(2),
+                    "{arguments}"
+                );
+                Ok("## Task 1\nreport 1".to_string())
+            }
+            other => panic!("unexpected host tool {other}"),
+        };
+        let policy = |_: &WriteRequest| Permission::Ask;
+        let frontend = super::Frontend {
+            policy: &policy,
+            host: Some(&host),
+            mcp: &[],
+            verify: &[],
+            mcp_call: None,
+            mcp_batch: None,
+            log: None,
+            audit: None,
+            cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        };
+        let mut catalog = Execution::new(
+            "code",
+            "local t = codemode.describe('task')\n\
+local b = codemode.describe('tasks')\n\
+local hits = codemode.search('read-only subagents')\n\
+return t.parameters.required[1] .. '|' .. tostring(b.parameters.properties.prompts.maxItems) .. '|' .. hits[1].name",
+        );
+        let (outcome, _) =
+            super::run_with(&mut catalog, dir.path(), "git", &[], 4000, &frontend, false);
+        assert_eq!(text(outcome).expect("catalog"), "prompt|4|tasks");
+
+        let mut exec = Execution::new("code", "return tools.task({prompt = 'research'})");
+        let (outcome, _) =
+            super::run_with(&mut exec, dir.path(), "git", &[], 4000, &frontend, false);
+        let pending = match outcome {
+            Outcome::Paused(pending) => pending,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(pending.tool, "task");
+        assert_eq!(pending.capability(), "destructive");
+        assert!(pending.target.is_empty());
+
+        let (outcome, effects) =
+            super::run_with(&mut exec, dir.path(), "git", &[], 4000, &frontend, true);
+        assert_eq!(text(outcome).expect("task"), "report");
+        assert_eq!(effects.writes, vec!["task".to_string()]);
+        assert!(effects.undo.is_empty());
+
+        let mut batch = Execution::new("code", "return tools.tasks({prompts = {'one', 'two'}})");
+        let (outcome, _) =
+            super::run_with(&mut batch, dir.path(), "git", &[], 4000, &frontend, false);
+        let pending = match outcome {
+            Outcome::Paused(pending) => pending,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(pending.tool, "tasks");
+        assert_eq!(pending.capability(), "destructive");
+        assert!(pending.target.is_empty());
+
+        let (outcome, effects) =
+            super::run_with(&mut batch, dir.path(), "git", &[], 4000, &frontend, true);
+        assert_eq!(text(outcome).expect("tasks"), "## Task 1\nreport 1");
+        assert_eq!(effects.writes, vec!["tasks".to_string()]);
+        assert!(effects.undo.is_empty());
         cleanup_workspace(&dir);
     }
 

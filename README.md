@@ -969,7 +969,8 @@ The harness also exposes built-in tools, independent of MCP:
   `lsp_references`, `lsp_declaration`, `lsp_type_definition`,
   `lsp_implementation`, `lsp_symbols`, `lsp_workspace_symbols`,
   `lsp_code_actions`, `lsp_workspace_diagnostics`, `lsp_apply_code_action`,
-  `git_stage`, `git_unstage`, `git_commit`, `memory_write`, and configured
+  `git_stage`, `git_unstage`, `git_commit`, `memory_write`, `task`, `tasks`,
+  and configured
   `verify` commands; those run on
   the editor thread while the worker waits, so they see live diagnostics, open
   buffers, and the pinned checklist. `lsp_apply_code_action` follows the write
@@ -979,6 +980,11 @@ The harness also exposes built-in tools, independent of MCP:
   `[ai.verify.<name>]` command name, follows the same approval path, and returns
   its output/exit status through the verify worker; `codemode.search('verify')`
   and `codemode.describe('verify')` list the configured names and schema.
+  `task` runs one subagent with the same approval pause and returns its report;
+  `allow_write = true` enables file edits inside that subagent. `tasks` runs up
+  to four read-only subagents in parallel and returns their combined reports.
+  Neither call produces file undo entries. `codemode.search('task')` and
+  `codemode.describe('task')` expose their schemas.
   Read-only
   MCP tools
   are callable as `tools.<server>__<tool>({...})` and appear in
@@ -992,8 +998,7 @@ The harness also exposes built-in tools, independent of MCP:
   tool-call budget, is audited and counted like a direct call, and replays on
   resume without repeating the calls. A write or destructive MCP tool
   follows the same pause-and-approve path as a file write, and its approval
-  prompt names the server; such calls produce no file undo. The request tools
-  (`task`/`tasks`) are not available inside a script. There is no
+  prompt names the server; such calls produce no file undo. There is no
   `io`, `os`, `package`, shell, or
   network access.
   `print(...)` collects log lines and

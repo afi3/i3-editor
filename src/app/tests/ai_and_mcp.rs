@@ -4309,6 +4309,232 @@ fn parallel_tasks_validate_prompts_and_aggregate_reports() {
 }
 
 #[test]
+fn code_scripts_run_task_and_tasks_after_approval() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn read_request(stream: &mut std::net::TcpStream) {
+        let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+        let mut request = Vec::new();
+        let mut length = 0usize;
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                return;
+            }
+            request.extend_from_slice(line.as_bytes());
+            if line == "\r\n" {
+                break;
+            }
+            if let Some(value) = line.strip_prefix("Content-Length:") {
+                length = value.trim().parse().unwrap_or(0);
+            }
+        }
+        let mut body = vec![0; length];
+        let _ = reader.read_exact(&mut body);
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+    listener.set_nonblocking(true).expect("nonblocking");
+    let address = listener.local_addr().expect("address");
+    let counter = Arc::new(AtomicUsize::new(0));
+    let server = std::thread::spawn(move || {
+        let mut workers = Vec::new();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        while workers.len() < 3 && std::time::Instant::now() < deadline {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let counter = Arc::clone(&counter);
+                    workers.push(std::thread::spawn(move || {
+                        let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                        read_request(&mut stream);
+                        let index = counter.fetch_add(1, Ordering::Relaxed);
+                        let body = format!(
+                            r#"{{"choices":[{{"message":{{"role":"assistant","content":"report {index}"}}}}]}}"#
+                        );
+                        let response = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = stream.write_all(response.as_bytes());
+                    }));
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+        for worker in workers {
+            let _ = worker.join();
+        }
+    });
+
+    fn hold_pending(app: &mut crate::app::App) {
+        app.state.ai.pending.push_back(AiToolCall {
+            id: "hold".to_string(),
+            server: crate::native::SERVER.to_string(),
+            tool: "read_file".to_string(),
+            capability: "read-only".to_string(),
+            arguments: json!({"path": "note.txt"}),
+        });
+    }
+
+    fn run_held(app: &mut crate::app::App, id: &str, code: &str) -> (String, bool) {
+        app.state.ai.pending.clear();
+        app.state.ai.pending.push_back(code_call(id, code));
+        hold_pending(app);
+        app.allow_ai_tool();
+        settle_code(app);
+        last_tool_result(app)
+    }
+
+    fn start_held(app: &mut crate::app::App, id: &str, code: &str) {
+        app.state.ai.pending.clear();
+        app.state.ai.pending.push_back(code_call(id, code));
+        hold_pending(app);
+        app.allow_ai_tool();
+        settle_code(app);
+    }
+
+    let (mut app, dir) = fixture("x\n");
+    {
+        let ai = &mut app.state.config.ai;
+        ai.base_url = format!("http://{address}/v1");
+        ai.model = "mock".to_string();
+        ai.api_key_env = String::new();
+        ai.retry_attempts = 0;
+        ai.timeout_secs = 2;
+        ai.subagent_max_rounds = 1;
+    }
+
+    let (error, is_error) = run_held(&mut app, "empty-task", "return tools.task({prompt = '  '})");
+    assert!(is_error, "{error}");
+    assert!(
+        error.contains("prompt must be a non-empty string"),
+        "{error}"
+    );
+    assert!(app.state.ai.code_run.is_none());
+
+    let (error, is_error) = run_held(
+        &mut app,
+        "bad-flag",
+        "return tools.task({prompt = 'research', allow_write = 'yes'})",
+    );
+    assert!(is_error, "{error}");
+    assert!(error.contains("allow_write must be a boolean"), "{error}");
+    assert!(app.state.ai.code_run.is_none());
+
+    let (error, is_error) = run_held(
+        &mut app,
+        "empty-batch",
+        "return tools.tasks({prompts = {''}})",
+    );
+    assert!(is_error, "{error}");
+    assert!(
+        error.contains("each task prompt must be a non-empty string"),
+        "{error}"
+    );
+    assert!(app.state.ai.code_run.is_none());
+    assert!(app.native_subagent.is_none());
+    assert!(app.native_tasks.is_none());
+
+    start_held(
+        &mut app,
+        "task",
+        "return tools.task({prompt = 'research one', allow_write = false})",
+    );
+    let paused = app
+        .state
+        .ai
+        .code_run
+        .as_ref()
+        .and_then(|execution| execution.paused.as_ref())
+        .expect("task is pending");
+    assert_eq!(paused.tool, "task");
+    assert_eq!(paused.capability(), "destructive");
+    assert!(paused.target.is_empty());
+    assert!(
+        app.state
+            .ai
+            .entries
+            .iter()
+            .any(|entry| entry.contains("Allow native/task")),
+        "{:?}",
+        app.state.ai.entries
+    );
+
+    app.approve_code_pause(Some((false, false)));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    while app.code_task.is_some() && std::time::Instant::now() < deadline {
+        app.pump_code();
+        app.pump_native_subagent();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(app.code_task.is_none(), "task code pass did not finish");
+    assert!(app.native_subagent.is_none());
+    assert!(app.code_subagent_reply.is_none());
+    let (text, error) = last_tool_result(&app);
+    assert!(!error, "{text}");
+    assert!(text.contains("report "), "{text}");
+    assert!(app.native_undo.is_empty(), "host writes carry no file undo");
+    assert!(
+        app.state
+            .ai
+            .entries
+            .iter()
+            .any(|entry| entry == "[write] task"),
+        "{:?}",
+        app.state.ai.entries
+    );
+
+    start_held(
+        &mut app,
+        "tasks",
+        "return tools.tasks({prompts = {'research two', 'research three'}})",
+    );
+    let paused = app
+        .state
+        .ai
+        .code_run
+        .as_ref()
+        .and_then(|execution| execution.paused.as_ref())
+        .expect("tasks is pending");
+    assert_eq!(paused.tool, "tasks");
+    assert_eq!(paused.capability(), "destructive");
+    assert!(paused.target.is_empty());
+
+    app.approve_code_pause(Some((false, false)));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    while app.code_task.is_some() && std::time::Instant::now() < deadline {
+        app.pump_code();
+        app.pump_native_tasks();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(app.code_task.is_none(), "tasks code pass did not finish");
+    assert!(app.native_tasks.is_none());
+    assert!(app.code_tasks_reply.is_none());
+    let (text, error) = last_tool_result(&app);
+    assert!(!error, "{text}");
+    assert!(text.contains("## Task 1"), "{text}");
+    assert!(text.contains("## Task 2"), "{text}");
+    assert!(text.contains("report "), "{text}");
+    assert!(
+        app.state
+            .ai
+            .entries
+            .iter()
+            .any(|entry| entry == "[write] tasks"),
+        "{:?}",
+        app.state.ai.entries
+    );
+    drop(server);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn ai_roles_overlay_lists_chat_summary_subagent_and_fallbacks() {
     let (mut app, dir) = fixture("x\n");
     {
